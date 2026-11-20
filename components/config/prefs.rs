@@ -607,12 +607,17 @@ impl Preferences {
             network_http_proxy_uri: String::new(),
             network_https_proxy_uri: String::new(),
             network_http_no_proxy: String::new(),
-            network_http_cache_size: 5000,
+            // Entries, not bytes. Evicted entries overflow to the disk cache when it is enabled.
+            // ponytail: count-based; switch to a byte weigher once entries are re-weighed on
+            // body completion.
+            network_http_cache_size: 400,
             network_local_directory_listing_enabled: true,
             network_use_webpki_roots: false,
             network_max_content_length: 5 * 1024 * 1024,
             perf_thread_boost_enabled: true,
-            session_history_max_length: 20,
+            // Documents kept alive per WebView for instant back/forward. Firefox and Chrome cap
+            // this at a handful across all tabs; every live document costs a full page of memory.
+            session_history_max_length: 1,
             shell_background_color_rgba: [1.0, 1.0, 1.0, 1.0],
             log_filter: String::new(),
             thread_pool_workers_max: 4,
