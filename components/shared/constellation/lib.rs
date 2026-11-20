@@ -124,6 +124,9 @@ pub enum EmbedderToConstellationMessage {
     /// Clears the session history for the `WebView` with the given `WebViewId`, leaving
     /// the `WebView` with only the current URL in its session history.
     ClearSessionHistory(WebViewId),
+    /// Close every document of the `WebView` with the given `WebViewId` that is kept alive in
+    /// the back-forward cache. Their session history entries stay and reload when traversed to.
+    DiscardInactiveDocuments(WebViewId),
     /// Inform the `Constellation` that the embedder has changed the network
     /// online state.
     SetNetworkOnlineState(bool),

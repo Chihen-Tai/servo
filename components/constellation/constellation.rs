@@ -1515,6 +1515,9 @@ where
             EmbedderToConstellationMessage::ClearSessionHistory(webview_id) => {
                 self.handle_clear_session_history(webview_id);
             },
+            EmbedderToConstellationMessage::DiscardInactiveDocuments(webview_id) => {
+                self.trim_history_to(webview_id, 0);
+            },
             EmbedderToConstellationMessage::SetNetworkOnlineState(online) => {
                 self.handle_set_network_online_state(online);
             },
@@ -5868,11 +5871,16 @@ where
 
     #[servo_tracing::instrument(skip_all)]
     fn trim_history(&mut self, webview_id: WebViewId) {
+        self.trim_history_to(webview_id, pref!(session_history_max_length) as usize);
+    }
+
+    /// Close documents kept alive in the back-forward cache more than `history_length`
+    /// steps away from the current entry, replacing them with entries that reload.
+    fn trim_history_to(&mut self, webview_id: WebViewId, history_length: usize) {
         let pipelines_to_evict = {
             let Some(webview) = self.webviews.get_mut(&webview_id) else {
                 return warn!("Not trimming history for non-existent WebView ({webview_id:}");
             };
-            let history_length = pref!(session_history_max_length) as usize;
 
             // The past is stored with older entries at the front.
             // We reverse the iter so that newer entries are at the front and then

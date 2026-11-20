@@ -1077,6 +1077,15 @@ impl WebView {
             EmbedderToConstellationMessage::ClearSessionHistory(self.id()),
         );
     }
+
+    /// Close every document of this [`WebView`] kept alive in the back-forward cache,
+    /// freeing their memory. Session history is unchanged: traversing to those entries
+    /// reloads them.
+    pub fn discard_inactive_documents(&self) {
+        self.servo().constellation_proxy().send(
+            EmbedderToConstellationMessage::DiscardInactiveDocuments(self.id()),
+        );
+    }
 }
 
 /// A structure used to expose a view of the [`WebView`] to the Servo
