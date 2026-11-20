@@ -170,9 +170,7 @@ impl Document {
             let embedder_image = EmbedderImage::new(
                 frame.width,
                 frame.height,
-                Arc::new(GenericSharedMemory::from_arc_vec(
-                    raster_image.bytes.clone(),
-                )),
+                Arc::new(GenericSharedMemory::from_arc_vec(raster_image.bytes())),
                 raster_image.frames[0].byte_range.clone(),
                 format,
             );

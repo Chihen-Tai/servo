@@ -74,7 +74,7 @@ fn test_decoded_image_premultiplication() {
     let rgb = encode_png(&[10, 20, 30, 40, 50, 60], 2, ExtendedColorType::Rgb8);
     let rgb = load_from_memory(&rgb, CorsStatus::Safe).expect("encoded PNG decodes");
     assert!(rgb.is_opaque, "an image without alpha is opaque");
-    assert_eq!(*rgb.bytes, [10, 20, 30, 255, 40, 50, 60, 255]);
+    assert_eq!(*rgb.bytes(), [10, 20, 30, 255, 40, 50, 60, 255]);
 
     let [r, g, b, a] = [200, 100, 50, 128];
     let rgba = encode_png(&[r, g, b, a, 1, 2, 3, 255], 2, ExtendedColorType::Rgba8);
@@ -84,7 +84,7 @@ fn test_decoded_image_premultiplication() {
         "an image with a translucent pixel is not opaque"
     );
     assert_eq!(
-        *rgba.bytes,
+        *rgba.bytes(),
         [
             multiply_u8_color(r, a),
             multiply_u8_color(g, a),
@@ -96,4 +96,24 @@ fn test_decoded_image_premultiplication() {
             255
         ]
     );
+}
+
+#[test]
+fn test_discarded_image_decodes_again() {
+    let png = std::sync::Arc::new(encode_png(
+        &RED.repeat(1024),
+        1024,
+        ExtendedColorType::Rgba8,
+    ));
+    let mut image = load_from_memory(&png, CorsStatus::Safe).expect("encoded PNG decodes");
+    let decoded = image.bytes();
+    assert!(
+        !image.discard(),
+        "an image without its source keeps its pixels"
+    );
+
+    image.set_encoded_source(png);
+    assert!(image.discard());
+    assert!(!image.discard(), "discarding twice drops nothing");
+    assert_eq!(image.bytes(), decoded);
 }

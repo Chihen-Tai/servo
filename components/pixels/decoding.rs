@@ -290,7 +290,7 @@ pub(crate) fn decode_static_image(
         },
         format: PixelFormat::RGBA8,
         frames: vec![frame],
-        bytes: Arc::new(rgba.into_vec()),
+        bytes: Arc::new(rgba.into_vec()).into(),
         id: None,
         cors_status,
         load_time: None,
@@ -375,7 +375,7 @@ where
         frames,
         id: None,
         format: PixelFormat::RGBA8,
-        bytes: Arc::new(bytes),
+        bytes: Arc::new(bytes).into(),
         is_opaque,
         loop_count: Some(loop_count),
     })
