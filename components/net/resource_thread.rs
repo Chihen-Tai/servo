@@ -244,6 +244,8 @@ fn create_http_states(
         embedder_proxy,
     };
 
+    crate::content_blocker::start(config_dir, http_state.client.clone());
+
     (Arc::new(http_state), Arc::new(private_http_state))
 }
 

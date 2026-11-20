@@ -550,13 +550,19 @@ pub async fn main_fetch(
     let current_url = request.current_url();
     let current_scheme = current_url.scheme();
 
-    // Intercept the request and maybe override the response.
-    context
-        .request_interceptor
-        .lock()
-        .await
-        .intercept_request(request, &mut response, &fetch_params.timing_info)
-        .await;
+    if crate::content_blocker::should_block(request) {
+        response = Some(Response::network_error(NetworkError::ResourceLoadError(
+            "Blocked by content blocking".into(),
+        )));
+    } else {
+        // Intercept the request and maybe override the response.
+        context
+            .request_interceptor
+            .lock()
+            .await
+            .intercept_request(request, &mut response, &fetch_params.timing_info)
+            .await;
+    }
 
     let mut response = match response {
         Some(response) => response,
