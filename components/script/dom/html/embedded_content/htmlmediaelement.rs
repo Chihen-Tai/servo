@@ -3011,6 +3011,11 @@ impl HTMLMediaElement {
                 if self.ready_state.get() == ReadyState::HaveMetadata {
                     self.change_ready_state(cx, ReadyState::HaveEnoughData);
                 }
+                // Playback that starts while the document is hidden (e.g. autoplay of a
+                // video created in a background tab) is suspended right away.
+                if self.owner_window().throttled() && self.is::<HTMLVideoElement>() {
+                    self.set_video_decoding_suspended(true);
+                }
             },
             PlaybackState::Buffering => {
                 // Do not send the media session playback state change event
