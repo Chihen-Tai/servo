@@ -149,6 +149,7 @@ gilrs = { workspace = true }
 glow = { workspace = true }
 headers = { workspace = true }
 itertools = { workspace = true }
+memmap2 = { workspace = true }
 rfd = { workspace = true }
 serde_json = { workspace = true }
 # For optional feature servo-allocator/use-jemalloc and servo-allocator/allocation-tracking

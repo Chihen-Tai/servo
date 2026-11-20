@@ -127,12 +127,16 @@ fn load_cjk_fonts(font_candidates: &[(&str, &str)]) -> FontDefinitions {
     for (path_str, font_name) in font_candidates.iter() {
         let font_path = Path::new(path_str);
         if font_path.exists() {
-            match fs::read(font_path) {
-                Ok(bytes) => {
+            // Map instead of read: these fonts are ~55 MB each and only a few glyphs are ever
+            // touched, so mapped pages stay clean and reclaimable instead of dirty heap.
+            // SAFETY: system font files are not modified while the browser runs.
+            match fs::File::open(font_path).and_then(|file| unsafe { memmap2::Mmap::map(&file) }) {
+                Ok(map) => {
                     if !fonts.font_data.contains_key(*font_name) {
+                        let bytes: &'static [u8] = Box::leak(Box::new(map));
                         fonts
                             .font_data
-                            .insert(font_name.to_string(), Arc::new(FontData::from_owned(bytes)));
+                            .insert(font_name.to_string(), Arc::new(FontData::from_static(bytes)));
                         loaded_font_names.push(font_name.to_string());
                         info!("Loaded font: {}", font_name);
                     }
