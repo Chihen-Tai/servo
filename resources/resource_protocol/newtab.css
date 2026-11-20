@@ -24,6 +24,10 @@ img {
   width: 25vw;
 }
 
+.logo {
+  width: 96px;
+}
+
 form {
   margin: 1em;
   display: flex;
