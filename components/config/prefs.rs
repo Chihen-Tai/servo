@@ -380,6 +380,8 @@ pub struct Preferences {
     pub network_content_blocking_enabled: bool,
     /// Realtime `AudioContext`s start only after user activation (Firefox/Chrome autoplay policy).
     pub media_autoplay_webaudio_requires_user_activation: bool,
+    /// Audible media playback starts only after user activation (Firefox's default policy).
+    pub media_autoplay_audible_requires_user_activation: bool,
     pub network_http_cache_disabled: bool,
     /// The path to a disk cache file. Empty string disables the disk cache.
     pub network_http_disk_cache: String,
@@ -623,6 +625,7 @@ impl Preferences {
             network_enforce_tls_onion: false,
             network_content_blocking_enabled: true,
             media_autoplay_webaudio_requires_user_activation: true,
+            media_autoplay_audible_requires_user_activation: true,
             network_http_cache_disabled: false,
             network_http_disk_cache: String::new(),
             network_http_disk_cache_size: 1024 * 1024 * 100, // Roughtly 100MB

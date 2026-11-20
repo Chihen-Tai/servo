@@ -969,8 +969,16 @@ impl HTMLMediaElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#allowed-to-play>
+    /// Firefox's default autoplay policy: audible playback needs prior user activation.
     fn is_allowed_to_play(&self) -> bool {
-        true
+        !pref!(media_autoplay_audible_requires_user_activation) ||
+            self.Muted() ||
+            self.volume.get() == 0.0 ||
+            (self.ready_state.get() >= ReadyState::HaveMetadata &&
+                self.audio_tracks_list
+                    .get()
+                    .is_none_or(|tracks| tracks.len() == 0)) ||
+            self.owner_window().has_sticky_activation()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#notify-about-playing>
@@ -1615,10 +1623,13 @@ impl HTMLMediaElement {
             !document.has_active_sandboxing_flag(
                 SandboxingFlagSet::SANDBOXED_AUTOMATIC_FEATURES_BROWSING_CONTEXT_FLAG,
             )
-        }
+        } &&
 
         // its node document is allowed to use the "autoplay" feature.
         // TODO: Feature policy: https://html.spec.whatwg.org/iframe-embed-object.html#allowed-to-use
+
+        // and the user agent allows it to play.
+        self.is_allowed_to_play()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
@@ -3464,8 +3475,15 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
     fn Play(&self, cx: &mut CurrentRealm) -> RootedPromise {
         let promise = Promise::new_in_realm(cx);
 
-        // TODO Step 1. If the media element is not allowed to play, then return a promise rejected
+        // Step 1. If the media element is not allowed to play, then return a promise rejected
         // with a "NotAllowedError" DOMException.
+        if !self.is_allowed_to_play() {
+            promise.reject_error(
+                cx,
+                Error::NotAllowed(Some("Audible playback requires user activation".into())),
+            );
+            return promise;
+        }
 
         // Step 2. If the media element's error attribute is not null and its code is
         // MEDIA_ERR_SRC_NOT_SUPPORTED, then return a promise rejected with a "NotSupportedError"
