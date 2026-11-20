@@ -235,9 +235,13 @@ def package_gstreamer_dylibs(binary_path: str, library_target_directory: str, ta
         # Collect all the initial binary dependencies for Servo and the plugins that it uses,
         # which are loaded dynamically at runtime and don't appear in `otool` output.
         binary_dependencies = set(find_non_system_dependencies_with_otool(binary_path))
-        binary_dependencies.update(
-            [os.path.join(gstreamer_root_libs, "gstreamer-1.0", plugin) for plugin in macos_plugins()]
-        )
+        plugin_paths = [os.path.join(gstreamer_root_libs, "gstreamer-1.0", plugin) for plugin in macos_plugins()]
+        missing = [p for p in plugin_paths if not os.path.exists(p)]
+        if missing and gstreamer_root != servo.platform.macos.GSTREAMER_ROOT:
+            # Non-official GStreamer (e.g. conda) may lack some optional plugins.
+            print(" • Skipping missing GStreamer plugins: " + ", ".join(os.path.basename(p) for p in missing))
+            plugin_paths = [p for p in plugin_paths if p not in missing]
+        binary_dependencies.update(plugin_paths)
 
         rewrite_dependencies_to_be_relative(binary_path, binary_dependencies, relative_path)
 
