@@ -70,6 +70,10 @@ use webrender_api::units::DevicePixel;
 pub struct WebViewState {
     /// The [`WebViewId`] of this `WebView`.
     pub id: WebViewId,
+    /// Identifies this `WebView`'s browsing context group: the [`WebViewId`] of the `WebView`
+    /// whose creation created the group. Unrelated `WebView`s can share an `EventLoop`, so
+    /// script uses this to keep group-scoped lookups within the group.
+    pub browsing_context_group_id: WebViewId,
     /// The platform [`Theme`] to use for this `WebView`.
     pub theme: Cell<Theme>,
     /// Whether or not the `WebView` has system focus. More than one `WebView` may have

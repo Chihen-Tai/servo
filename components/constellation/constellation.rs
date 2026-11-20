@@ -248,37 +248,9 @@ struct WebRenderWGPU {
 /// A browsing context group.
 ///
 /// <https://html.spec.whatwg.org/multipage/#browsing-context-group>
-#[derive(Default)]
 pub(crate) struct BrowsingContextGroup {
-    /// The set of all event loops in this BrowsingContextGroup.
-    /// We store the event loops in a map
-    /// indexed by registered domain name (as a `Host`) to event loops.
-    /// It is important that scripts with the same eTLD+1,
-    /// who are part of the same browsing-context group
-    /// share an event loop, since they can use `document.domain`
-    /// to become same-origin, at which point they can share DOM objects.
-    event_loops: HashMap<Host, Weak<EventLoop>>,
-
-    /// The set of all WebGPU channels in this BrowsingContextGroup.
-    #[cfg(feature = "webgpu")]
-    webgpus: HashMap<Host, WebGPU>,
-}
-
-impl Drop for BrowsingContextGroup {
-    fn drop(&mut self) {
-        #[cfg(feature = "webgpu")]
-        for webgpu in self.webgpus.values() {
-            // Request that the WebGPU exit, but do not wait for it to do so. We are explicitly
-            // avoiding a synchronous wait here in the middle of Constellation operation. If
-            // it becomes necessary in the future these receivers could be waited on asynchronously
-            // via polling.
-            if let Some((sender, _)) = generic_channel::oneshot() &&
-                let Err(error) = webgpu.exit(sender)
-            {
-                warn!("Failed to request WebGPU exit: {error}.");
-            }
-        }
-    }
+    /// The [`WebViewId`] of the `WebView` whose creation created this group.
+    pub(crate) id: WebViewId,
 }
 
 struct WorkerAnimationFrameProvider {
@@ -319,6 +291,13 @@ pub struct Constellation<STF, SWF> {
     /// This will be cleaned up periodically. This stores weak references so that [`EventLoop`]s
     /// can be stopped when they are no longer used.
     event_loops: Vec<Weak<EventLoop>>,
+
+    /// The [`EventLoop`] of each site, keyed by browsing context group (`None` when same-site
+    /// event loops are shared by all groups), registered domain (`None` for blank documents
+    /// without a creator) and private mode. Scripts of the
+    /// same site and group must share an event loop, since they can use `document.domain` to
+    /// become same-origin, at which point they can share DOM objects.
+    site_event_loops: HashMap<(Option<WebViewId>, Option<Host>, bool), Weak<EventLoop>>,
 
     /// An IPC channel for script threads to send messages to the constellation.
     /// This is the script threads' view of `script_receiver`.
@@ -697,6 +676,7 @@ where
 
                 let mut constellation: Constellation<STF, SWF> = Constellation {
                     event_loops: Default::default(),
+                    site_event_loops: Default::default(),
                     sw_manager_sender,
                     sw_manager_receiver,
                     service_workers_pending_update: Default::default(),
@@ -874,83 +854,48 @@ where
             .map(ConstellationWebView::browsing_context_group)
     }
 
-    fn get_event_loop(
+    fn site_event_loop_key(
         &self,
-        host: &Host,
+        site: Option<Host>,
         webview_id: &WebViewId,
-    ) -> Result<Weak<EventLoop>, &'static str> {
-        let Some(browsing_context_group) = self.browsing_context_group_for_webview_id(webview_id)
-        else {
-            return Err("Trying to get an event-loop for an unknown WebView");
+        is_private: bool,
+    ) -> Option<(Option<WebViewId>, Option<Host>, bool)> {
+        let group = if pref!(process_model_share_same_site_event_loops) {
+            None
+        } else {
+            Some(self.browsing_context_group_for_webview_id(webview_id)?.borrow().id)
         };
-        browsing_context_group
-            .borrow()
-            .event_loops
-            .get(host)
-            .ok_or("Trying to get an event-loop from an unknown browsing context group")
-            .cloned()
+        Some((group, site, is_private))
     }
 
-    fn set_event_loop(&mut self, event_loop: &Rc<EventLoop>, host: Host, webview_id: &WebViewId) {
-        let Some(browsing_context_group) = self.browsing_context_group_for_webview_id(webview_id)
-        else {
-            return warn!("Trying to add an event loop to an unknown WebView ({webview_id})");
-        };
-
-        if browsing_context_group
-            .borrow_mut()
-            .event_loops
-            .insert(host.clone(), Rc::downgrade(event_loop))
-            .is_some_and(|old_event_loop| old_event_loop.strong_count() != 0)
-        {
-            warn!("Double-setting an event loop for {host:?} in {webview_id:?}");
+    /// The maximum number of event loops: `process_model_max_event_loops`, or one per GiB of
+    /// physical memory (at least four) when that is 0.
+    fn max_event_loops() -> usize {
+        match pref!(process_model_max_event_loops) {
+            0 => servo_allocator::physical_memory().map_or(8, |bytes| (bytes >> 30).max(4)) as usize,
+            max => max as usize,
         }
     }
 
-    fn get_event_loop_for_new_pipeline(
-        &self,
-        load_data: &LoadData,
-        webview_id: WebViewId,
-        parent_pipeline_id: Option<PipelineId>,
-        registered_domain_name: &Option<Host>,
-    ) -> Option<Rc<EventLoop>> {
-        // Never reuse an existing EventLoop when requesting a sandboxed origin.
-        if load_data
-            .creation_sandboxing_flag_set
-            .contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
-        {
+    /// When the maximum number of event loops is running in single-process mode, the least
+    /// loaded existing event loop, which a new site then joins. Multiprocess mode keeps site
+    /// isolation and never merges sites, so this is always `None` there.
+    fn event_loop_to_join_at_capacity(&self, is_private: bool) -> Option<Rc<EventLoop>> {
+        if opts::get().multiprocess {
             return None;
         }
-
-        // If this is an about:blank or about:srcdoc load, it must share the creator's
-        // event loop. This must match the logic in the ScriptThread when determining
-        // the proper origin.
-        if load_data.url.as_str() == "about:blank" || load_data.url.as_str() == "about:srcdoc" {
-            if let Some(parent) =
-                parent_pipeline_id.and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
-            {
-                return Some(parent.event_loop.clone());
-            }
-
-            if let Some(creator) = load_data
-                .creator_pipeline_id
-                .and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
-            {
-                return Some(creator.event_loop.clone());
-            }
-
-            // This might happen if a new Pipeline is requested and in the meantime the parent
-            // Pipeline has shut down. In this case, just make a new ScriptThread.
+        let event_loops = self.event_loops();
+        if event_loops.len() < Self::max_event_loops() {
             return None;
         }
-
-        let Some(registered_domain_name) = registered_domain_name else {
-            return None;
-        };
-
-        self.get_event_loop(registered_domain_name, &webview_id)
-            .ok()?
-            .upgrade()
+        let mut pipeline_counts: HashMap<_, usize> = HashMap::new();
+        for pipeline in self.pipelines.values() {
+            *pipeline_counts.entry(pipeline.event_loop.id()).or_default() += 1;
+        }
+        event_loops
+            .into_iter()
+            .filter(|event_loop| event_loop.is_private() == is_private)
+            .min_by_key(|event_loop| pipeline_counts.get(&event_loop.id()).copied().unwrap_or(0))
     }
 
     fn get_or_create_event_loop_for_new_pipeline(
@@ -960,27 +905,57 @@ where
         load_data: &LoadData,
         is_private: bool,
     ) -> Result<Rc<EventLoop>, SendError> {
-        let registered_domain_name = if load_data
+        // Never reuse an existing EventLoop when requesting a sandboxed origin.
+        if load_data
             .creation_sandboxing_flag_set
             .contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
         {
-            None
-        } else {
-            registered_domain_name(&load_data.url)
-        };
+            return EventLoop::spawn(self, is_private);
+        }
 
-        if let Some(event_loop) = self.get_event_loop_for_new_pipeline(
-            load_data,
-            webview_id,
-            parent_pipeline_id,
-            &registered_domain_name,
-        ) {
+        // If this is an about:blank or about:srcdoc load, it must share the creator's
+        // event loop. This must match the logic in the ScriptThread when determining
+        // the proper origin.
+        let is_blank =
+            load_data.url.as_str() == "about:blank" || load_data.url.as_str() == "about:srcdoc";
+        if is_blank {
+            if let Some(parent) =
+                parent_pipeline_id.and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
+            {
+                return Ok(parent.event_loop.clone());
+            }
+
+            if let Some(creator) = load_data
+                .creator_pipeline_id
+                .and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
+            {
+                return Ok(creator.event_loop.clone());
+            }
+        }
+
+        // Otherwise use the event loop of the site. Blank documents without a parent or creator
+        // (new and unloaded `WebView`s) have unique opaque origins, so they all share one.
+        let site = if is_blank {
+            Some(None)
+        } else {
+            registered_domain_name(&load_data.url).map(Some)
+        };
+        let key = site.and_then(|site| self.site_event_loop_key(site, &webview_id, is_private));
+        if let Some(event_loop) = key
+            .as_ref()
+            .and_then(|key| self.site_event_loops.get(key)?.upgrade())
+        {
             return Ok(event_loop);
         }
 
-        let event_loop = EventLoop::spawn(self, is_private)?;
-        if let Some(registered_domain_name) = registered_domain_name {
-            self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
+        let event_loop = match self.event_loop_to_join_at_capacity(is_private) {
+            Some(event_loop) => event_loop,
+            None => EventLoop::spawn(self, is_private)?,
+        };
+        if let Some(key) = key {
+            self.site_event_loops
+                .retain(|_, event_loop| event_loop.strong_count() != 0);
+            self.site_event_loops.insert(key, Rc::downgrade(&event_loop));
         }
         Ok(event_loop)
     }
@@ -2048,14 +2023,12 @@ where
             #[cfg(feature = "webgpu")]
             ScriptToConstellationMessage::RequestAdapter(response_sender, options, ids) => self
                 .handle_wgpu_request(
-                    webview_id,
                     source_pipeline_id,
                     ScriptToConstellationMessage::RequestAdapter(response_sender, options, ids),
                 ),
             #[cfg(feature = "webgpu")]
             ScriptToConstellationMessage::GetWebGPUChan(response_sender) => self
                 .handle_wgpu_request(
-                    webview_id,
                     source_pipeline_id,
                     ScriptToConstellationMessage::GetWebGPUChan(response_sender),
                 ),
@@ -2173,59 +2146,45 @@ where
 
     /// Returns `None` on every failure path, so callers can always reply to script.
     #[cfg(feature = "webgpu")]
-    fn webgpu_chan_for_pipeline(
-        &self,
-        webview_id: WebViewId,
-        source_pipeline_id: PipelineId,
-    ) -> Option<WebGPU> {
+    fn webgpu_chan_for_pipeline(&self, source_pipeline_id: PipelineId) -> Option<WebGPU> {
         use webgpu::start_webgpu_thread;
 
-        let Some(browsing_context_group) = self.browsing_context_group_for_webview_id(&webview_id)
-        else {
-            warn!("WebView ({webview_id:?}) not found when handling WebGPU request");
-            return None;
-        };
         let Some(source_pipeline) = self.pipelines.get(&source_pipeline_id) else {
             warn!("{source_pipeline_id}: ScriptMsg from closed pipeline");
             return None;
         };
-        let Some(host) = registered_domain_name(&source_pipeline.url) else {
-            warn!("Invalid host url");
-            return None;
-        };
-
-        let mut browsing_context_group = browsing_context_group.borrow_mut();
-        match browsing_context_group.webgpus.entry(host) {
-            Entry::Vacant(v) => start_webgpu_thread(
-                self.paint_proxy.cross_process_paint_api.clone(),
-                self.webrender_wgpu
-                    .webrender_external_image_id_manager
-                    .clone(),
-                self.webrender_wgpu.wgpu_image_map.clone(),
-            )
-            .map(|webgpu| {
-                let msg = ScriptThreadMessage::SetWebGPUPort(webgpu.1);
-                if let Err(e) = source_pipeline.event_loop.send(msg) {
-                    warn!(
-                        "{}: Failed to send SetWebGPUPort to pipeline ({:?})",
-                        source_pipeline_id, e
-                    );
-                }
-                v.insert(webgpu.0).clone()
-            }),
-            Entry::Occupied(o) => Some(o.get().clone()),
+        // A ScriptThread has a single WebGPU port, so the WebGPU thread is per EventLoop.
+        if let Some(webgpu) = source_pipeline.event_loop.webgpu() {
+            return Some(webgpu);
         }
+        let (webgpu, port) = start_webgpu_thread(
+            self.paint_proxy.cross_process_paint_api.clone(),
+            self.webrender_wgpu
+                .webrender_external_image_id_manager
+                .clone(),
+            self.webrender_wgpu.wgpu_image_map.clone(),
+        )?;
+        if let Err(e) = source_pipeline
+            .event_loop
+            .send(ScriptThreadMessage::SetWebGPUPort(port))
+        {
+            warn!(
+                "{}: Failed to send SetWebGPUPort to pipeline ({:?})",
+                source_pipeline_id, e
+            );
+        }
+        source_pipeline.event_loop.set_webgpu(webgpu.clone());
+        Some(webgpu)
     }
 
     #[servo_tracing::instrument(skip_all)]
     #[cfg(feature = "webgpu")]
     fn handle_wgpu_request(
         &mut self,
-        webview_id: WebViewId,
         source_pipeline_id: PipelineId,
         request: ScriptToConstellationMessage,
     ) {
-        let webgpu_chan = self.webgpu_chan_for_pipeline(webview_id, source_pipeline_id);
+        let webgpu_chan = self.webgpu_chan_for_pipeline(source_pipeline_id);
         match request {
             ScriptToConstellationMessage::RequestAdapter(response_sender, options, adapter_id) => {
                 match webgpu_chan {
@@ -2999,15 +2958,10 @@ where
         #[cfg(feature = "webgpu")]
         {
             let receivers: Vec<_> = self
-                .webviews
-                .values()
-                .flat_map(|webview| {
-                    // This `take` is necessary as it ensures that WebViews that
-                    // share a BrowsingContextGroup don't have their WebGPU
-                    // entries processed more than once.
-                    std::mem::take(&mut webview.browsing_context_group().borrow_mut().webgpus)
-                })
-                .filter_map(|(_, webgpu)| {
+                .event_loops()
+                .iter()
+                .filter_map(|event_loop| event_loop.take_webgpu())
+                .filter_map(|webgpu| {
                     let (sender, receiver) =
                         generic_channel::oneshot().expect("Failed to create IPC channel!");
                     webgpu.exit(sender).is_ok().then_some(receiver)
@@ -3490,7 +3444,7 @@ where
         let mut new_webview = ConstellationWebView::new(
             webview_id,
             // https://html.spec.whatwg.org/multipage/#creating-a-new-browsing-context-group
-            Rc::new(RefCell::new(BrowsingContextGroup::default())),
+            Rc::new(RefCell::new(BrowsingContextGroup { id: webview_id })),
             browsing_context_id,
             user_content_manager_id,
         );

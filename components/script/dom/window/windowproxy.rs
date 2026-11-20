@@ -374,6 +374,7 @@ impl WindowProxy {
         let new_pipeline_info = NewPipelineInfo {
             webview_state: WebViewState {
                 id: response.new_webview_id,
+                browsing_context_group_id: window.webview_state().browsing_context_group_id,
                 // Use the current `WebView`'s theme initially, but the embedder may change
                 // this later.
                 theme: Cell::new(window.webview_theme()),
@@ -861,9 +862,11 @@ impl WindowProxy {
         // Step 5. Let currentTopLevelBrowsingContext be currentNavigable's active
         // browsing context's top-level browsing context.
         // Step 6. Let group be currentTopLevelBrowsingContext's group.
-        //
-        // TODO: Servo doesn't have a concept of the browsing context group in script, so
-        // we just look through all top-level WindowProxy instances.
+        let group_id = self
+            .document()?
+            .window()
+            .webview_state()
+            .browsing_context_group_id;
         let mut top_level_window_proxies = self.script_window_proxies.top_level_window_proxies();
 
         // Step 7. For each topLevelBrowsingContext of group's browsing context set, in an
@@ -880,6 +883,14 @@ impl WindowProxy {
             // Step 7.1. If currentTopLevelBrowsingContext is topLevelBrowsingContext, then
             // continue.
             if &*window_proxy == top {
+                continue;
+            }
+            // This event loop can also host other browsing context groups.
+            if window_proxy
+                .document()
+                .map(|document| document.window().webview_state().browsing_context_group_id) !=
+                Some(group_id)
+            {
                 continue;
             }
             // Step 7.2. Let documentToSearch be topLevelBrowsingContext's active document.

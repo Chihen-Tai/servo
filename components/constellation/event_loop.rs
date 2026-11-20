@@ -6,6 +6,8 @@
 //! view of a script thread. When an `EventLoop` is dropped, an `ExitScriptThread`
 //! message is sent to the script thread, asking it to shut down.
 
+#[cfg(feature = "webgpu")]
+use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -18,6 +20,8 @@ use log::error;
 use media::WindowGLContext;
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "webgpu")]
+use servo_base::generic_channel;
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
 use servo_base::id::ScriptEventLoopId;
 #[cfg(feature = "multiprocess")]
@@ -25,6 +29,8 @@ use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
 use servo_config::prefs::{self, Preferences};
 use servo_constellation_traits::ServiceWorkerManagerFactory;
+#[cfg(feature = "webgpu")]
+use webgpu_traits::WebGPU;
 
 use crate::Constellation;
 
@@ -36,6 +42,11 @@ pub struct EventLoop {
     /// on the other side of the process boundary. When running in the same process, the
     /// BackgroundHangMonitor is shared among all [`EventLoop`]s so this will be `None`.
     background_hang_monitor_sender: Option<GenericSender<BackgroundHangMonitorControlMsg>>,
+    /// Whether this event loop uses the private resource and storage threads.
+    is_private: bool,
+    /// The WebGPU thread of this event loop, started on first use.
+    #[cfg(feature = "webgpu")]
+    webgpu: RefCell<Option<WebGPU>>,
     dont_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -45,6 +56,16 @@ impl Drop for EventLoop {
 
         if let Err(error) = self.script_chan.send(ScriptThreadMessage::ExitScriptThread) {
             error!("Did not successfully request EventLoop exit: {error}");
+        }
+
+        // Request that the WebGPU thread exit, but do not wait for it to do so, to avoid a
+        // synchronous wait in the middle of Constellation operation.
+        #[cfg(feature = "webgpu")]
+        if let Some(webgpu) = self.take_webgpu() &&
+            let Some((sender, _)) = generic_channel::oneshot() &&
+            let Err(error) = webgpu.exit(sender)
+        {
+            error!("Failed to request WebGPU exit: {error}.");
         }
     }
 }
@@ -104,14 +125,15 @@ impl EventLoop {
         };
 
         #[cfg(feature = "multiprocess")]
-        let event_loop = if opts::get().multiprocess {
+        let mut event_loop = if opts::get().multiprocess {
             Self::spawn_in_process(constellation, initial_script_state)?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state)
         };
         #[cfg(not(feature = "multiprocess"))]
-        let event_loop = Self::spawn_in_thread(constellation, initial_script_state);
+        let mut event_loop = Self::spawn_in_thread(constellation, initial_script_state);
 
+        event_loop.is_private = is_private;
         let event_loop = Rc::new(event_loop);
         constellation.add_event_loop(&event_loop);
         Ok(event_loop)
@@ -139,6 +161,9 @@ impl EventLoop {
             script_chan,
             id,
             background_hang_monitor_sender: None,
+            is_private: false,
+            #[cfg(feature = "webgpu")]
+            webgpu: Default::default(),
             dont_send_or_sync: PhantomData,
         }
     }
@@ -177,12 +202,34 @@ impl EventLoop {
             script_chan,
             id,
             background_hang_monitor_sender: Some(background_hand_monitor_sender),
+            is_private: false,
+            #[cfg(feature = "webgpu")]
+            webgpu: Default::default(),
             dont_send_or_sync: PhantomData,
         })
     }
 
     pub(crate) fn id(&self) -> ScriptEventLoopId {
         self.id
+    }
+
+    pub(crate) fn is_private(&self) -> bool {
+        self.is_private
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn webgpu(&self) -> Option<WebGPU> {
+        self.webgpu.borrow().clone()
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn set_webgpu(&self, webgpu: WebGPU) {
+        *self.webgpu.borrow_mut() = Some(webgpu);
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn take_webgpu(&self) -> Option<WebGPU> {
+        self.webgpu.borrow_mut().take()
     }
 
     /// Send a message to the event loop.

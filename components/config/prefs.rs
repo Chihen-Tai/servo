@@ -396,6 +396,13 @@ pub struct Preferences {
     /// and/or priority of critical servo threads to optimize performance.
     #[doc(hidden)]
     pub perf_thread_boost_enabled: bool,
+    /// The maximum number of script event loops. In single-process mode, new sites join the
+    /// least loaded existing event loop at this limit; multiprocess mode never merges sites.
+    /// 0 means one per GiB of physical memory, at least four.
+    pub process_model_max_event_loops: u64,
+    /// Whether `WebView`s in different browsing context groups share the event loop of a site,
+    /// instead of each group running its own.
+    pub process_model_share_same_site_event_loops: bool,
     /// The length of the session history, in navigations, for each `WebView. Back-forward
     /// cache entries that are more than `session_history_max_length` steps in the future or
     /// `session_history_max_length` steps in the past will be discarded. Navigating forward
@@ -615,6 +622,8 @@ impl Preferences {
             network_use_webpki_roots: false,
             network_max_content_length: 5 * 1024 * 1024,
             perf_thread_boost_enabled: true,
+            process_model_max_event_loops: 0,
+            process_model_share_same_site_event_loops: true,
             // Documents kept alive per WebView for instant back/forward. Firefox and Chrome cap
             // this at a handful across all tabs; every live document costs a full page of memory.
             session_history_max_length: 1,

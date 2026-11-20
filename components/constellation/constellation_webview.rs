@@ -158,6 +158,7 @@ impl ConstellationWebView {
     pub(crate) fn state(&self) -> WebViewState {
         WebViewState {
             id: self.webview_id,
+            browsing_context_group_id: self.browsing_context_group.borrow().id,
             theme: Cell::new(self.theme),
             has_system_focus: Cell::new(self.has_system_focus),
         }
