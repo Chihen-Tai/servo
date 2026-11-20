@@ -1180,6 +1180,9 @@ pub struct NewWebViewDetails {
     pub webview_id: WebViewId,
     pub viewport_details: ViewportDetails,
     pub user_content_manager_id: Option<UserContentManagerId>,
+    /// Whether the `WebView` uses private browsing: separate, non-persistent network and storage
+    /// state. Ignored for auxiliary `WebView`s, which inherit this from their opener.
+    pub is_private: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

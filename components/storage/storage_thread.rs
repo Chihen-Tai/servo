@@ -50,12 +50,9 @@ pub fn new_storage_threads(
     config_dir: Option<PathBuf>,
     temporary_storage: bool,
 ) -> (StorageThreads, StorageThreads) {
-    let private_storage_threads = new_storage_thread_group(
-        mem_profiler_chan.clone(),
-        config_dir.clone(),
-        temporary_storage,
-        "private",
-    );
+    // Private browsing state lives in memory and a throwaway directory, never in the profile.
+    let private_storage_threads =
+        new_storage_thread_group(mem_profiler_chan.clone(), None, true, "private");
     let public_storage_threads =
         new_storage_thread_group(mem_profiler_chan, config_dir, temporary_storage, "public");
 

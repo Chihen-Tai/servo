@@ -214,6 +214,7 @@ impl WebView {
             webview_id: webview.id(),
             viewport_details,
             user_content_manager_id,
+            is_private: builder.is_private,
         };
 
         // There are two possibilities here. Either the WebView is a new toplevel
@@ -1131,6 +1132,7 @@ pub struct WebViewBuilder {
     #[cfg(feature = "gamepad")]
     gamepad_delegate: Option<Rc<dyn GamepadDelegate>>,
     geolocation_delegate: Option<Rc<dyn GeolocationDelegate>>,
+    is_private: bool,
 }
 
 impl WebViewBuilder {
@@ -1151,6 +1153,7 @@ impl WebViewBuilder {
             #[cfg(feature = "gamepad")]
             gamepad_delegate: None,
             geolocation_delegate: None,
+            is_private: false,
         }
     }
 
@@ -1168,6 +1171,13 @@ impl WebViewBuilder {
     /// in the [`WebView`] being created.
     pub fn delegate(mut self, delegate: Rc<dyn WebViewDelegate>) -> Self {
         self.delegate = delegate;
+        self
+    }
+
+    /// Use private browsing for the [`WebView`] being created: its cookies, cache and storage
+    /// are kept apart from other `WebView`s and are never written to disk.
+    pub fn private(mut self, is_private: bool) -> Self {
+        self.is_private = is_private;
         self
     }
 
