@@ -274,8 +274,11 @@ impl RunningAppState {
                 },
                 // This is only received when start new session.
                 WebDriverCommandMsg::GetWebViewSelectedForInteraction(sender) => {
+                    // Without OS focus (e.g. another app is frontmost) use the first window
+                    // instead of letting the session open a second one.
                     let selected_webview = self
                         .focused_window()
+                        .or_else(|| self.windows().first().cloned())
                         .and_then(|window| window.active_webview())
                         .map(|webview| webview.id());
                     if let Err(error) = sender.send(selected_webview) {
