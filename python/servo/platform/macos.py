@@ -25,6 +25,13 @@ GSTREAMER_DEVEL_URL = f"{URL_BASE}/{GSTREAMER_DEVEL_FILENAME}"
 GSTREAMER_ROOT = "/Library/Frameworks/GStreamer.framework/Versions/1.0"
 
 
+def _conda_gstreamer_root() -> Optional[str]:
+    prefix = os.environ.get("CONDA_PREFIX")
+    if prefix and os.path.exists(os.path.join(prefix, "lib", "pkgconfig", "gstreamer-1.0.pc")):
+        return prefix
+    return None
+
+
 class MacOS(Base):
     def __init__(self, *args: str, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -32,13 +39,15 @@ class MacOS(Base):
 
     def gstreamer_root(self, target: BuildTarget) -> Optional[str]:
         # We do not support building with gstreamer while cross-compiling on MacOS.
-        if target.is_cross_build() or not os.path.exists(GSTREAMER_ROOT):
+        if target.is_cross_build():
             return None
-        return GSTREAMER_ROOT
+        if os.path.exists(GSTREAMER_ROOT):
+            return GSTREAMER_ROOT
+        return _conda_gstreamer_root()
 
     def is_gstreamer_installed(self, target: BuildTarget) -> bool:
         # Servo only supports the official GStreamer distribution on MacOS.
-        return not target.is_cross_build() and os.path.exists(GSTREAMER_ROOT)
+        return self.gstreamer_root(target) is not None
 
     def _platform_bootstrap(self, force: bool, yes: bool) -> bool:
         installed_something = False
