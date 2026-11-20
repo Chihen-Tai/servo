@@ -196,7 +196,7 @@ pub fn default_config_dir() -> Option<PathBuf> {
 /// preferences file and then overriding these preferences with the ones from the `--prefs-file`
 /// command-line argument, if given.
 fn default_tab_memory_budget() -> Option<u64> {
-    crate::memory::physical_memory().map(|bytes| bytes / 8)
+    servo_allocator::physical_memory().map(|bytes| bytes / 8)
 }
 
 fn get_preferences(prefs_files: &[PathBuf], config_dir: &Option<PathBuf>) -> Preferences {

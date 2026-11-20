@@ -60,6 +60,20 @@ pub fn release_free_memory() {
     release_system_malloc();
 }
 
+/// Installed physical memory in bytes.
+#[cfg(not(any(windows, target_env = "ohos")))]
+pub fn physical_memory() -> Option<u64> {
+    // SAFETY: sysconf has no preconditions.
+    let (pages, page_size) =
+        unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    (pages > 0 && page_size > 0).then(|| pages as u64 * page_size as u64)
+}
+
+#[cfg(any(windows, target_env = "ohos"))]
+pub fn physical_memory() -> Option<u64> {
+    None
+}
+
 #[cfg(target_vendor = "apple")]
 fn release_system_malloc() {
     unsafe extern "C" {

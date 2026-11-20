@@ -41,27 +41,13 @@ pub(crate) fn footprint() -> Option<u64> {
     None
 }
 
-/// Installed physical memory in bytes.
-#[cfg(unix)]
-pub(crate) fn physical_memory() -> Option<u64> {
-    // SAFETY: sysconf has no preconditions.
-    let (pages, page_size) =
-        unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
-    (pages > 0 && page_size > 0).then(|| pages as u64 * page_size as u64)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn physical_memory() -> Option<u64> {
-    None
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn footprint_is_plausible() {
         let footprint = super::footprint().unwrap();
-        let physical = super::physical_memory().unwrap();
+        let physical = servo_allocator::physical_memory().unwrap();
         assert!(footprint > 1 << 20 && footprint < physical);
     }
 }
