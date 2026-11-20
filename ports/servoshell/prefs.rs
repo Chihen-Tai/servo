@@ -91,6 +91,9 @@ pub(crate) struct ServoShellPreferences {
     pub exit_after_stable_image: bool,
     /// Discard the document of background tabs hidden longer than this. `None` disables it.
     pub unload_tabs_after: Option<std::time::Duration>,
+    /// Unload the least recently shown background tab while the process footprint exceeds
+    /// this many bytes. `None` disables it.
+    pub tab_memory_budget: Option<u64>,
     /// Where to load userscripts from, if any.
     /// and if the option isn't passed userscripts won't be loaded.
     pub userscripts_directory: Option<PathBuf>,
@@ -130,6 +133,7 @@ impl Default for ServoShellPreferences {
             output_image_path: None,
             exit_after_stable_image: false,
             unload_tabs_after: Some(std::time::Duration::from_secs(30 * 60)),
+            tab_memory_budget: default_tab_memory_budget(),
             userscripts_directory: None,
             user_stylesheets: Default::default(),
             webdriver_port: Cell::new(None),
@@ -184,6 +188,10 @@ pub fn default_config_dir() -> Option<PathBuf> {
 /// Get a Servo [`Preferences`] to use when initializing Servo by first reading the user
 /// preferences file and then overriding these preferences with the ones from the `--prefs-file`
 /// command-line argument, if given.
+fn default_tab_memory_budget() -> Option<u64> {
+    crate::memory::physical_memory().map(|bytes| bytes / 8)
+}
+
 fn get_preferences(prefs_files: &[PathBuf], config_dir: &Option<PathBuf>) -> Preferences {
     // Do not read any preferences files from the disk when testing as we do not want it
     // to throw off test results.
@@ -205,6 +213,13 @@ fn get_preferences(prefs_files: &[PathBuf], config_dir: &Option<PathBuf>) -> Pre
         };
 
     let mut preferences = Preferences::default();
+    // Keep the HTTP cache on disk by default, like other browsers, so the memory cache can stay small.
+    if let Some(config_dir) = config_dir {
+        preferences.network_http_disk_cache = config_dir
+            .join("cache.sqlite3")
+            .to_string_lossy()
+            .into_owned();
+    }
     apply_preferences(&mut preferences, user_prefs_hash);
     for pref_file_path in prefs_files.iter() {
         apply_preferences(&mut preferences, read_prefs_file(pref_file_path))
@@ -439,6 +454,11 @@ struct CmdArgs {
     /// Unload background tabs hidden for this many seconds (default 1800, 0 disables).
     #[bpaf(long, argument("1800"))]
     unload_tabs_after: Option<u64>,
+
+    /// Unload least recently used background tabs while memory use exceeds this many MB
+    /// (default: 1/8 of physical memory, 0 disables).
+    #[bpaf(long, argument("MB"))]
+    tab_memory_budget_mb: Option<u64>,
 
     // Use ipc_channel in singleprocess mode.
     #[bpaf(short('I'), long("force-ipc"))]
@@ -743,6 +763,11 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
             Some(0) => None,
             Some(seconds) => Some(std::time::Duration::from_secs(seconds)),
             None => Some(std::time::Duration::from_secs(30 * 60)),
+        },
+        tab_memory_budget: match cmd_args.tab_memory_budget_mb {
+            Some(0) => None,
+            Some(megabytes) => Some(megabytes * 1024 * 1024),
+            None => default_tab_memory_budget(),
         },
         userscripts_directory: cmd_args.userscripts,
         user_stylesheets: cmd_args.user_stylesheet,

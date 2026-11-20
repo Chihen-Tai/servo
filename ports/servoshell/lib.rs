@@ -18,6 +18,7 @@ mod egl;
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 mod panic_hook;
 mod parser;
+mod memory;
 mod prefs;
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 mod resources;

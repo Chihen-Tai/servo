@@ -91,6 +91,10 @@ pub(crate) enum UnloadState {
     Unloaded(Option<String>),
 }
 
+/// How often to compare the process footprint against the tab memory budget, while there are
+/// hidden tabs that could be unloaded.
+const BUDGET_CHECK_INTERVAL: Duration = Duration::from_secs(15);
+
 /// Pages with edited form fields or playing media are never unloaded.
 const UNLOAD_BUSY_CHECK: &str = "[...document.querySelectorAll('input,textarea')]\
     .some(e => e.value !== e.defaultValue) || \
@@ -199,6 +203,20 @@ impl WebViewCollection {
         }
     }
 
+    /// The least recently shown hidden tab that still holds a web page.
+    fn oldest_loaded_hidden(&self) -> Option<(Instant, WebView)> {
+        self.hidden_since
+            .iter()
+            .filter(|(id, _)| !self.unload_state.contains_key(id))
+            .filter_map(|(id, since)| Some((*since, self.webviews.get(id)?.clone())))
+            .filter(|(_, webview)| {
+                webview
+                    .url()
+                    .is_some_and(|url| matches!(url.scheme(), "http" | "https"))
+            })
+            .min_by_key(|(since, _)| *since)
+    }
+
     /// Hidden tabs past `after` that are not unloaded yet, plus the earliest future deadline.
     fn unload_candidates(&self, after: Duration) -> (Vec<WebView>, Option<Instant>) {
         let now = Instant::now();
@@ -284,6 +302,12 @@ pub(crate) struct RunningAppState {
     /// for the `exit_after_stable_image` option.
     pub(crate) achieved_stable_image: Rc<Cell<bool>>,
 
+    /// When the process footprint was last compared against the tab memory budget.
+    last_budget_check: Cell<Option<Instant>>,
+
+    /// When to hand freed memory back to the OS after discarding pages.
+    release_memory_at: Cell<Option<Instant>>,
+
     /// The [`UserContentManager`] for all `WebView`s created.
     pub(crate) user_content_manager: Rc<UserContentManager>,
 
@@ -357,6 +381,8 @@ impl RunningAppState {
             servoshell_preferences,
             servo,
             achieved_stable_image: Default::default(),
+            last_budget_check: Default::default(),
+            release_memory_at: Default::default(),
             exit_scheduled: Default::default(),
             user_content_manager,
             experimental_preferences_enabled,
@@ -445,53 +471,102 @@ impl RunningAppState {
         self.gamepad_delegate.clone()
     }
 
-    /// Discard the documents of tabs hidden longer than the configured limit, so their
-    /// memory is freed. Returns when the next tab becomes due, to schedule a wakeup.
+    /// Discard the documents of background tabs that were hidden longer than the configured
+    /// limit, or, while the process is over its memory budget, of the least recently shown
+    /// hidden tab. Returns when to check again, to schedule a wakeup.
     pub(crate) fn unload_idle_tabs(&self) -> Option<Instant> {
-        let after = self.servoshell_preferences.unload_tabs_after?;
         let mut next: Option<Instant> = None;
-        for window in self.windows.borrow().iter() {
-            let (due, window_next) = window.webview_collection().unload_candidates(after);
-            next = match (next, window_next) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            for webview in due {
-                if !webview
-                    .url()
-                    .is_some_and(|url| matches!(url.scheme(), "http" | "https"))
-                {
-                    continue;
+        let mut earliest = |deadline: Option<Instant>| {
+            if let Some(deadline) = deadline {
+                next = Some(next.map_or(deadline, |n| n.min(deadline)));
+            }
+        };
+        let windows: Vec<_> = self.windows.borrow().iter().cloned().collect();
+
+        if let Some(at) = self.release_memory_at.get() {
+            if Instant::now() >= at {
+                self.release_memory_at.set(None);
+                servo_allocator::release_free_memory();
+            } else {
+                earliest(Some(at));
+            }
+        }
+
+        if let Some(after) = self.servoshell_preferences.unload_tabs_after {
+            for window in &windows {
+                let (due, window_next) = window.webview_collection().unload_candidates(after);
+                earliest(window_next);
+                for webview in due {
+                    Self::start_unload(window, webview);
                 }
-                let id = webview.id();
-                window
-                    .webview_collection_mut()
-                    .unload_state
-                    .insert(id, UnloadState::Pending);
-                let weak_window: Weak<ServoShellWindow> = Rc::downgrade(window);
-                let target = webview.clone();
-                webview.evaluate_javascript(UNLOAD_BUSY_CHECK, move |result| {
-                    let Some(window) = weak_window.upgrade() else {
-                        return;
-                    };
-                    let mut collection = window.webview_collection_mut();
-                    if collection.unload_state.get(&id) != Some(&UnloadState::Pending) {
-                        return;
+            }
+        }
+
+        if let Some(budget) = self.servoshell_preferences.tab_memory_budget {
+            let oldest = windows
+                .iter()
+                .filter_map(|window| {
+                    let (since, webview) = window.webview_collection().oldest_loaded_hidden()?;
+                    Some((since, window, webview))
+                })
+                .min_by_key(|(since, ..)| *since);
+            if let Some((_, window, webview)) = oldest {
+                let now = Instant::now();
+                let check_due = self
+                    .last_budget_check
+                    .get()
+                    .is_none_or(|last| now >= last + BUDGET_CHECK_INTERVAL);
+                if check_due {
+                    self.last_budget_check.set(Some(now));
+                    if crate::memory::footprint().is_some_and(|footprint| footprint > budget) {
+                        info!("Over the {budget} byte memory budget; unloading a background tab");
+                        Self::start_unload(window, webview);
                     }
-                    if matches!(result, Ok(JSValue::Boolean(false))) {
-                        collection
-                            .unload_state
-                            .insert(id, UnloadState::Unloaded(target.page_title()));
-                        drop(collection);
-                        target.load(Url::parse("about:blank").expect("about:blank is valid"));
-                    } else {
-                        collection.unload_state.remove(&id);
-                        collection.hidden_since.insert(id, Instant::now());
-                    }
-                });
+                }
+                earliest(
+                    self.last_budget_check
+                        .get()
+                        .map(|last| last + BUDGET_CHECK_INTERVAL),
+                );
             }
         }
         next
+    }
+
+    /// Ask the page whether it is safe to discard, then navigate it to about:blank.
+    fn start_unload(window: &Rc<ServoShellWindow>, webview: WebView) {
+        if !webview
+            .url()
+            .is_some_and(|url| matches!(url.scheme(), "http" | "https"))
+        {
+            return;
+        }
+        let id = webview.id();
+        window
+            .webview_collection_mut()
+            .unload_state
+            .insert(id, UnloadState::Pending);
+        let weak_window: Weak<ServoShellWindow> = Rc::downgrade(window);
+        let target = webview.clone();
+        webview.evaluate_javascript(UNLOAD_BUSY_CHECK, move |result| {
+            let Some(window) = weak_window.upgrade() else {
+                return;
+            };
+            let mut collection = window.webview_collection_mut();
+            if collection.unload_state.get(&id) != Some(&UnloadState::Pending) {
+                return;
+            }
+            if matches!(result, Ok(JSValue::Boolean(false))) {
+                collection
+                    .unload_state
+                    .insert(id, UnloadState::Unloaded(target.page_title()));
+                drop(collection);
+                target.load(Url::parse("about:blank").expect("about:blank is valid"));
+            } else {
+                collection.unload_state.remove(&id);
+                collection.hidden_since.insert(id, Instant::now());
+            }
+        });
     }
 
     pub(crate) fn schedule_exit(&self) {
@@ -919,7 +994,23 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        self.window_for_webview(&webview).set_needs_update();
+        let window = self.window_for_webview(&webview);
+        window.set_needs_update();
+
+        // An unloaded tab has committed about:blank: free the page it replaced, which the
+        // back-forward cache would otherwise keep alive.
+        if status == LoadStatus::Complete &&
+            webview.url().is_some_and(|url| url.as_str() == "about:blank") &&
+            window
+                .webview_collection()
+                .unloaded_title(webview.id())
+                .is_some()
+        {
+            webview.discard_inactive_documents();
+            // Give the discarded pipeline time to shut down before releasing its memory.
+            self.release_memory_at
+                .set(Some(Instant::now() + Duration::from_secs(10)));
+        }
 
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.maybe_request_screenshot(webview);
