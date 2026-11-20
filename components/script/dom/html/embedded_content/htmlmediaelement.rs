@@ -2395,6 +2395,46 @@ impl HTMLMediaElement {
         }
     }
 
+    /// Stop (or resume) decoding video frames while the document is hidden.
+    /// Silent video is paused at the player level without changing the element's `paused`
+    /// state (what Chrome does for background video-only playback); audible video keeps
+    /// playing and only asks the backend to drop its video track.
+    pub(crate) fn set_video_decoding_suspended(&self, suspended: bool) {
+        let Some(ref player) = *self.player.borrow() else {
+            return;
+        };
+        let audible = !self.Muted() &&
+            self.volume.get() > 0.0 &&
+            self.audio_tracks_list
+                .get()
+                .is_some_and(|tracks| tracks.len() > 0);
+        if !audible {
+            if self.Paused() {
+                return;
+            }
+            let player = player.lock().unwrap();
+            let result = if suspended {
+                player.pause()
+            } else {
+                player.play()
+            };
+            if let Err(error) = result {
+                warn!("Could not suspend background video: {error:?}");
+            }
+            return;
+        }
+        // ponytail: GStreamer ignores this mid-playback today, so audible background video
+        // still decodes; fixing it needs track selection in the media backend (M2).
+        let index = self
+            .video_tracks_list
+            .get()
+            .and_then(|tracks| tracks.selected_index())
+            .unwrap_or(0);
+        if let Err(error) = player.lock().unwrap().set_video_track(index as i32, !suspended) {
+            warn!("Could not set video track: {error:?}");
+        }
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#direction-of-playback>
     fn direction_of_playback(&self) -> PlaybackDirection {
         // If the element's playbackRate is positive or zero, then the direction of playback is
@@ -2771,6 +2811,11 @@ impl HTMLMediaElement {
 
         let global = self.global();
         let window = global.as_window();
+
+        // A player created while the document is hidden starts with video decoding suspended.
+        if window.throttled() && self.is::<HTMLVideoElement>() {
+            self.set_video_decoding_suspended(true);
+        }
 
         // Update the media session metadata title with the obtained metadata.
         window.Navigator(cx).MediaSession(cx).update_title(

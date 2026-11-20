@@ -176,6 +176,7 @@ use crate::dom::messageevent::MessageEvent;
 use crate::dom::navigator::Navigator;
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeDamage, NodeTraits, from_untrusted_node_address};
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::performance::performance::Performance;
 use crate::dom::performanceresourcetiming::InitiatorType;
 use crate::dom::promise::RootedPromise;
@@ -189,7 +190,9 @@ use crate::dom::storage::Storage;
 #[cfg(feature = "bluetooth")]
 use crate::dom::testrunner::TestRunner;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
-use crate::dom::types::{FontFace, ImageBitmap, SVGSVGElement, UIEvent};
+use crate::dom::types::{
+    FontFace, HTMLMediaElement, HTMLVideoElement, ImageBitmap, SVGSVGElement, UIEvent,
+};
 use crate::dom::visualviewport::{VisualViewport, VisualViewportChanges};
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
@@ -3819,11 +3822,25 @@ impl Window {
 
     /// Set whether to use less resources by running timers at a heavily limited rate.
     pub(crate) fn set_throttled(&self, throttled: bool) {
-        self.throttled.set(throttled);
+        if self.throttled.replace(throttled) == throttled {
+            return;
+        }
         if throttled {
             self.as_global_scope().slow_down_timers();
         } else {
             self.as_global_scope().speed_up_timers();
+        }
+        // Hidden documents keep playing audio but stop decoding and converting video frames.
+        let document = self.Document();
+        for node in document
+            .upcast::<Node>()
+            .traverse_preorder(ShadowIncluding::Yes)
+        {
+            if let Some(video) = node.downcast::<HTMLVideoElement>() {
+                video
+                    .upcast::<HTMLMediaElement>()
+                    .set_video_decoding_suspended(throttled);
+            }
         }
     }
 

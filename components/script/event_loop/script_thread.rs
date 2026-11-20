@@ -1161,10 +1161,11 @@ impl ScriptThread {
             // Remove from docs any Document object doc for which any of the following are true:
             if
             // doc is render-blocked;
-            document.is_render_blocked()
+            document.is_render_blocked() ||
             // doc's visibility state is "hidden";
-            // TODO: Currently, this would mean that the script thread does nothing, since
-            // documents aren't currently correctly set to the visible state when navigating
+            // Visibility state is not tracked reliably across navigations yet, so use the
+            // throttled flag, which the constellation sets exactly for hidden WebViews.
+            document.window().throttled()
 
             // doc's rendering is suppressed for view transitions; or
             // TODO
