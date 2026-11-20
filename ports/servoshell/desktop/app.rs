@@ -162,6 +162,7 @@ impl App {
         }
 
         self.state = AppState::Running(running_state);
+        super::exit_signals::install(self.waker.clone());
     }
 
     #[servo::servo_tracing::instrument(level = "debug", skip_all)]
@@ -206,6 +207,10 @@ impl App {
         let AppState::Running(state) = &self.state else {
             return false;
         };
+
+        if super::exit_signals::take_exit_request() {
+            state.schedule_exit();
+        }
 
         let create_platform_window = |url: Url| self.create_platform_window(url, active_event_loop);
         if !state.spin_event_loop(Some(&create_platform_window)) {
