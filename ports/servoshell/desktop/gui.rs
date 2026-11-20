@@ -335,7 +335,8 @@ impl Gui {
         webview: WebView,
         favicon_texture: Option<egui::load::SizedTexture>,
     ) {
-        let label = match (webview.page_title(), webview.url()) {
+        let unloaded_title = window.webview_collection().unloaded_title(webview.id());
+        let label = match (unloaded_title.flatten().or_else(|| webview.page_title()), webview.url()) {
             (Some(title), _) if !title.is_empty() => title,
             (_, Some(url)) => url.to_string(),
             _ => "New Tab".into(),

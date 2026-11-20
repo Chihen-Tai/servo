@@ -6,7 +6,8 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use euclid::Rect;
@@ -74,7 +75,26 @@ pub struct WebViewCollection {
 
     /// Whether or not the active WebView in this collection has system focus.
     has_system_focus: bool,
+
+    /// When each hidden [`WebView`] was hidden, for background tab unloading.
+    hidden_since: HashMap<WebViewId, Instant>,
+
+    /// Tabs that are being or have been unloaded.
+    unload_state: HashMap<WebViewId, UnloadState>,
 }
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum UnloadState {
+    /// Waiting for the page to report whether it is safe to unload.
+    Pending,
+    /// The document was discarded; keep showing its title until the tab is activated.
+    Unloaded(Option<String>),
+}
+
+/// Pages with edited form fields or playing media are never unloaded.
+const UNLOAD_BUSY_CHECK: &str = "[...document.querySelectorAll('input,textarea')]\
+    .some(e => e.value !== e.defaultValue) || \
+    [...document.querySelectorAll('audio,video')].some(m => !m.paused)";
 
 impl WebViewCollection {
     pub fn add(&mut self, webview: WebView) {
@@ -87,6 +107,8 @@ impl WebViewCollection {
     /// [`WebView`] then the next newest [`WebView`] will be activated.
     pub fn remove(&mut self, id: WebViewId) -> Option<WebView> {
         self.creation_order.retain(|&webview_id| webview_id != id);
+        self.hidden_since.remove(&id);
+        self.unload_state.remove(&id);
         let removed_webview = self.webviews.remove(&id);
 
         if self.active_webview_id == Some(id) {
@@ -138,12 +160,28 @@ impl WebViewCollection {
         assert!(self.creation_order.contains(&id_to_activate));
 
         self.active_webview_id = Some(id_to_activate);
+        let now = Instant::now();
+        for webview_id in self.creation_order.clone() {
+            if id_to_activate == webview_id {
+                self.hidden_since.remove(&webview_id);
+            } else {
+                self.hidden_since.entry(webview_id).or_insert(now);
+            }
+        }
+        let restore = matches!(
+            self.unload_state.remove(&id_to_activate),
+            Some(UnloadState::Unloaded(_))
+        );
         for (webview_id, webview) in self.all_in_creation_order() {
             if id_to_activate == webview_id {
                 if self.has_system_focus {
                     webview.set_focused(true);
                 }
                 webview.show();
+                if restore {
+                    // The unloaded document is one history entry back.
+                    webview.go_back(1);
+                }
             } else {
                 if self.has_system_focus {
                     webview.set_focused(false);
@@ -151,6 +189,33 @@ impl WebViewCollection {
                 webview.hide();
             }
         }
+    }
+
+    /// The title to show for an unloaded tab.
+    pub(crate) fn unloaded_title(&self, id: WebViewId) -> Option<Option<String>> {
+        match self.unload_state.get(&id) {
+            Some(UnloadState::Unloaded(title)) => Some(title.clone()),
+            _ => None,
+        }
+    }
+
+    /// Hidden tabs past `after` that are not unloaded yet, plus the earliest future deadline.
+    fn unload_candidates(&self, after: Duration) -> (Vec<WebView>, Option<Instant>) {
+        let now = Instant::now();
+        let mut due = Vec::new();
+        let mut next: Option<Instant> = None;
+        for (id, since) in &self.hidden_since {
+            if self.unload_state.contains_key(id) {
+                continue;
+            }
+            let deadline = *since + after;
+            if deadline <= now {
+                due.extend(self.webviews.get(id).cloned());
+            } else {
+                next = Some(next.map_or(deadline, |n| n.min(deadline)));
+            }
+        }
+        (due, next)
     }
 
     pub(crate) fn activate_webview_by_index(&mut self, index: usize) {
@@ -380,6 +445,55 @@ impl RunningAppState {
         self.gamepad_delegate.clone()
     }
 
+    /// Discard the documents of tabs hidden longer than the configured limit, so their
+    /// memory is freed. Returns when the next tab becomes due, to schedule a wakeup.
+    pub(crate) fn unload_idle_tabs(&self) -> Option<Instant> {
+        let after = self.servoshell_preferences.unload_tabs_after?;
+        let mut next: Option<Instant> = None;
+        for window in self.windows.borrow().iter() {
+            let (due, window_next) = window.webview_collection().unload_candidates(after);
+            next = match (next, window_next) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            for webview in due {
+                if !webview
+                    .url()
+                    .is_some_and(|url| matches!(url.scheme(), "http" | "https"))
+                {
+                    continue;
+                }
+                let id = webview.id();
+                window
+                    .webview_collection_mut()
+                    .unload_state
+                    .insert(id, UnloadState::Pending);
+                let weak_window: Weak<ServoShellWindow> = Rc::downgrade(window);
+                let target = webview.clone();
+                webview.evaluate_javascript(UNLOAD_BUSY_CHECK, move |result| {
+                    let Some(window) = weak_window.upgrade() else {
+                        return;
+                    };
+                    let mut collection = window.webview_collection_mut();
+                    if collection.unload_state.get(&id) != Some(&UnloadState::Pending) {
+                        return;
+                    }
+                    if matches!(result, Ok(JSValue::Boolean(false))) {
+                        collection
+                            .unload_state
+                            .insert(id, UnloadState::Unloaded(target.page_title()));
+                        drop(collection);
+                        target.load(Url::parse("about:blank").expect("about:blank is valid"));
+                    } else {
+                        collection.unload_state.remove(&id);
+                        collection.hidden_since.insert(id, Instant::now());
+                    }
+                });
+            }
+        }
+        next
+    }
+
     pub(crate) fn schedule_exit(&self) {
         // When explicitly required to shutdown, unset webdriver port
         // which allows normal shutdown.
@@ -487,6 +601,8 @@ impl RunningAppState {
         if self.servoshell_preferences.exit_after_stable_image && self.achieved_stable_image.get() {
             self.schedule_exit();
         }
+
+        self.unload_idle_tabs();
 
         self.close_empty_windows();
 

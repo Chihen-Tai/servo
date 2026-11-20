@@ -89,6 +89,8 @@ pub(crate) struct ServoShellPreferences {
     pub output_image_path: Option<String>,
     /// Whether or not to exit after Servo detects a stable output image in all WebViews.
     pub exit_after_stable_image: bool,
+    /// Discard the document of background tabs hidden longer than this. `None` disables it.
+    pub unload_tabs_after: Option<std::time::Duration>,
     /// Where to load userscripts from, if any.
     /// and if the option isn't passed userscripts won't be loaded.
     pub userscripts_directory: Option<PathBuf>,
@@ -127,6 +129,7 @@ impl Default for ServoShellPreferences {
             url: None,
             output_image_path: None,
             exit_after_stable_image: false,
+            unload_tabs_after: Some(std::time::Duration::from_secs(30 * 60)),
             userscripts_directory: None,
             user_stylesheets: Default::default(),
             webdriver_port: Cell::new(None),
@@ -433,6 +436,10 @@ struct CmdArgs {
     #[bpaf(short('x'), long)]
     exit: bool,
 
+    /// Unload background tabs hidden for this many seconds (default 1800, 0 disables).
+    #[bpaf(long, argument("1800"))]
+    unload_tabs_after: Option<u64>,
+
     // Use ipc_channel in singleprocess mode.
     #[bpaf(short('I'), long("force-ipc"))]
     force_ipc: bool,
@@ -732,6 +739,11 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         webdriver_port: Cell::new(cmd_args.webdriver_port),
         output_image_path: cmd_args.output.map(|p| p.to_string_lossy().into_owned()),
         exit_after_stable_image: cmd_args.exit,
+        unload_tabs_after: match cmd_args.unload_tabs_after {
+            Some(0) => None,
+            Some(seconds) => Some(std::time::Duration::from_secs(seconds)),
+            None => Some(std::time::Duration::from_secs(30 * 60)),
+        },
         userscripts_directory: cmd_args.userscripts,
         user_stylesheets: cmd_args.user_stylesheet,
         experimental_preferences_enabled: cmd_args.enable_experimental_web_platform_features,

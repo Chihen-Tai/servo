@@ -171,6 +171,16 @@ impl App {
         )
     }
 
+    /// Block until the next event, or until a background tab is due to be unloaded.
+    fn control_flow(&self) -> ControlFlow {
+        match &self.state {
+            AppState::Running(state) => state
+                .unload_idle_tabs()
+                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+            _ => ControlFlow::Wait,
+        }
+    }
+
     pub fn pump_servo_event_loop(&mut self, active_event_loop: Option<&ActiveEventLoop>) -> bool {
         let AppState::Running(state) = &self.state else {
             return false;
@@ -219,7 +229,7 @@ impl ApplicationHandler<AppEvent> for App {
             event_loop.exit();
         }
         // Block until the window gets an event
-        event_loop.set_control_flow(ControlFlow::Wait);
+        event_loop.set_control_flow(self.control_flow());
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, app_event: AppEvent) {
@@ -253,7 +263,16 @@ impl ApplicationHandler<AppEvent> for App {
         }
 
         // Block until the window gets an event
-        event_loop.set_control_flow(ControlFlow::Wait);
+        event_loop.set_control_flow(self.control_flow());
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
+            if !self.pump_servo_event_loop(event_loop.into()) {
+                event_loop.exit();
+            }
+            event_loop.set_control_flow(self.control_flow());
+        }
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
