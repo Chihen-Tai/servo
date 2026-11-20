@@ -398,6 +398,9 @@ pub(crate) struct RunningAppState {
     /// When the process footprint was last compared against the tab memory budget.
     last_budget_check: Cell<Option<Instant>>,
 
+    /// Whether memory pressure was signalled since the footprint last exceeded the budget.
+    memory_pressure_signalled: Cell<bool>,
+
     /// When to hand freed memory back to the OS after discarding pages.
     release_memory_at: Cell<Option<Instant>>,
 
@@ -481,6 +484,7 @@ impl RunningAppState {
             servo,
             achieved_stable_image: Default::default(),
             last_budget_check: Default::default(),
+            memory_pressure_signalled: Default::default(),
             release_memory_at: Default::default(),
             save_session_at: Default::default(),
             saved_session: Default::default(),
@@ -644,7 +648,8 @@ impl RunningAppState {
 
     /// Discard the documents of background tabs that were hidden longer than the configured
     /// limit, or, while the process is over its memory budget, of the least recently shown
-    /// hidden tab. Returns when to check again, to schedule a wakeup.
+    /// hidden tab, once signalling memory pressure did not bring it back under the budget.
+    /// Returns when to check again, to schedule a wakeup.
     pub(crate) fn unload_idle_tabs(&self) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut earliest = |deadline: Option<Instant>| {
@@ -657,7 +662,7 @@ impl RunningAppState {
         if let Some(at) = self.release_memory_at.get() {
             if Instant::now() >= at {
                 self.release_memory_at.set(None);
-                servo_allocator::release_free_memory();
+                self.servo.notify_memory_pressure();
             } else {
                 earliest(Some(at));
             }
@@ -689,7 +694,12 @@ impl RunningAppState {
                     .is_none_or(|last| now >= last + BUDGET_CHECK_INTERVAL);
                 if check_due {
                     self.last_budget_check.set(Some(now));
-                    if crate::memory::footprint().is_some_and(|footprint| footprint > budget) {
+                    if crate::memory::footprint().is_none_or(|footprint| footprint <= budget) {
+                        self.memory_pressure_signalled.set(false);
+                    } else if !self.memory_pressure_signalled.replace(true) {
+                        info!("Over the {budget} byte memory budget; signalling memory pressure");
+                        self.servo.notify_memory_pressure();
+                    } else {
                         info!("Over the {budget} byte memory budget; unloading a background tab");
                         Self::start_unload(window, webview);
                     }
