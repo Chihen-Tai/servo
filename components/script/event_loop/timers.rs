@@ -920,7 +920,7 @@ impl JsTimers {
     // see step 13 of https://html.spec.whatwg.org/multipage/#timer-initialisation-steps
     fn user_agent_pad(&self, current_duration: Duration) -> Duration {
         match self.min_duration.get() {
-            Some(min_duration) => min_duration.max(current_duration),
+            Some(min_duration) => align_throttled(min_duration.max(current_duration), min_duration),
             None => current_duration,
         }
     }
@@ -955,6 +955,18 @@ impl JsTimers {
             .or_insert(JsTimerEntry { oneshot_handle });
         entry.oneshot_handle = oneshot_handle;
     }
+}
+
+/// Extend `duration` so the timer fires on a multiple of `step` of a process-wide clock. All
+/// throttled (hidden) pages then wake up together instead of at scattered times, as Chrome
+/// and Firefox do for background timers.
+fn align_throttled(duration: Duration, step: Duration) -> Duration {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let step_ms = step.as_millis().max(1);
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    let fire_at_ms = (Instant::now() + duration).duration_since(epoch).as_millis();
+    let aligned_ms = fire_at_ms.div_ceil(step_ms) * step_ms;
+    duration + Duration::from_millis((aligned_ms - fire_at_ms) as u64)
 }
 
 /// Step 5 of <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
