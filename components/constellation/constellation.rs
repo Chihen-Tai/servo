@@ -1493,6 +1493,12 @@ where
             EmbedderToConstellationMessage::DiscardInactiveDocuments(webview_id) => {
                 self.trim_history_to(webview_id, 0);
             },
+            EmbedderToConstellationMessage::MemoryPressure => {
+                for event_loop in self.event_loops() {
+                    let _ = event_loop.send(ScriptThreadMessage::TriggerGarbageCollection);
+                }
+                servo_allocator::release_free_memory();
+            },
             EmbedderToConstellationMessage::SetNetworkOnlineState(online) => {
                 self.handle_set_network_online_state(online);
             },

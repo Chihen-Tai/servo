@@ -1205,8 +1205,9 @@ impl Document {
                 }
                 // Step 4.6.2 Set document's page showing flag to true.
                 document.page_showing.set(true);
-                // Step 4.6.3 Update the visibility state of document to "visible".
-                document.update_visibility_state(cx, DocumentVisibilityState::Visible);
+                // Step 4.6.3 Update the visibility state of document to "visible", unless
+                // its `WebView` is hidden.
+                document.update_visibility_state(cx, document.system_visibility_state());
                 // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                 // global object with true.
                 let event = PageTransitionEvent::new(
@@ -5405,6 +5406,34 @@ impl Document {
     }
     pub(crate) fn set_declarative_refresh(&self, refresh: DeclarativeRefresh) {
         *self.declarative_refresh.borrow_mut() = Some(refresh);
+    }
+
+    /// "hidden" while the `WebView` of this document is hidden, which throttles its window.
+    fn system_visibility_state(&self) -> DocumentVisibilityState {
+        if self.window.throttled() {
+            DocumentVisibilityState::Hidden
+        } else {
+            DocumentVisibilityState::Visible
+        }
+    }
+
+    /// Queue a task to update the visibility state of this showing document after its
+    /// `WebView` was hidden or shown. The task also wakes the event loop to run tasks held
+    /// back while the document was frozen.
+    pub(crate) fn queue_visibility_state_update(&self) {
+        if !self.page_showing.get() {
+            return;
+        }
+        let document = Trusted::new(self);
+        self.owner_global()
+            .task_manager()
+            .user_interaction_task_source()
+            .queue(task!(update_visibility_state: move |cx| {
+                let document = document.root();
+                if document.page_showing.get() {
+                    document.update_visibility_state(cx, document.system_visibility_state());
+                }
+            }));
     }
 
     /// <https://html.spec.whatwg.org/multipage/#visibility-state>

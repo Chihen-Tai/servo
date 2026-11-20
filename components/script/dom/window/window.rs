@@ -117,6 +117,7 @@ use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
     DocumentMethods, DocumentReadyState, NamedPropertyValue,
 };
 use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
+use crate::dom::bindings::codegen::Bindings::HTMLMediaElementBinding::HTMLMediaElementMethods;
 use crate::dom::bindings::codegen::Bindings::HistoryBinding::History_Binding::HistoryMethods;
 use crate::dom::bindings::codegen::Bindings::ImageBitmapBinding::{
     ImageBitmapOptions, ImageBitmapSource,
@@ -459,6 +460,16 @@ pub(crate) struct Window {
     /// and timers will be slowed down. [`Window`]s become throttled when their [`Document`] is
     /// no longer active or when the `WebView` that contains them is hidden.
     throttled: Cell<bool>,
+
+    /// When this [`Window`] was last throttled, while it is.
+    throttled_since: Cell<Option<Instant>>,
+
+    /// Whether the shrinking garbage collection for this throttled [`Window`] is still due.
+    needs_hidden_shrink: Cell<bool>,
+
+    /// Whether this [`Window`]'s timers and tasks are suspended because its `WebView` has been
+    /// hidden for a long time.
+    frozen: Cell<bool>,
 
     /// A shared marker for the validity of any cached layout values. A value of true
     /// indicates that any such values remain valid; any new layout that invalidates
@@ -3683,8 +3694,10 @@ impl Window {
     }
 
     pub(crate) fn suspend(&self, cx: &mut JSContext) {
-        // Suspend timer events.
-        self.as_global_scope().suspend();
+        // Suspend timer events, unless freezing already did.
+        if !self.frozen.replace(false) {
+            self.as_global_scope().suspend();
+        }
 
         // Set the window proxy to be a cross-origin window.
         if self.window_proxy().currently_active() == Some(self.global().pipeline_id()) {
@@ -3825,13 +3838,19 @@ impl Window {
         if self.throttled.replace(throttled) == throttled {
             return;
         }
+        self.throttled_since.set(throttled.then(Instant::now));
+        self.needs_hidden_shrink.set(throttled);
         if throttled {
             self.as_global_scope().slow_down_timers();
         } else {
             self.as_global_scope().speed_up_timers();
+            if self.frozen.replace(false) {
+                self.as_global_scope().resume();
+            }
         }
         // Hidden documents keep playing audio but stop decoding and converting video frames.
         let document = self.Document();
+        document.queue_visibility_state_update();
         for node in document
             .upcast::<Node>()
             .traverse_preorder(ShadowIncluding::Yes)
@@ -3846,6 +3865,38 @@ impl Window {
 
     pub(crate) fn throttled(&self) -> bool {
         self.throttled.get()
+    }
+
+    pub(crate) fn throttled_since(&self) -> Option<Instant> {
+        self.throttled_since.get()
+    }
+
+    /// Returns whether a shrinking garbage collection is due for this throttled [`Window`],
+    /// marking it done.
+    pub(crate) fn take_needs_hidden_shrink(&self) -> bool {
+        self.needs_hidden_shrink.replace(false)
+    }
+
+    pub(crate) fn frozen(&self) -> bool {
+        self.frozen.get()
+    }
+
+    /// Suspend the timers and, by being excluded from the fully active documents, the tasks of
+    /// this hidden [`Window`] until it is unthrottled. Windows playing media are not frozen.
+    // ponytail: only media opts a page out; held tasks of open WebSockets grow until shown and
+    // dedicated workers keep running. Exempt connections and freeze workers if that bites.
+    pub(crate) fn freeze(&self) {
+        if self.frozen.get() ||
+            self.Document()
+                .upcast::<Node>()
+                .traverse_preorder(ShadowIncluding::Yes)
+                .filter_map(DomRoot::downcast::<HTMLMediaElement>)
+                .any(|media| !media.Paused())
+        {
+            return;
+        }
+        self.frozen.set(true);
+        self.as_global_scope().suspend();
     }
 
     pub(crate) fn unminified_css_dir(&self) -> Option<String> {
@@ -4297,6 +4348,9 @@ impl Window {
             user_scripts,
             player_context,
             throttled: Cell::new(false),
+            throttled_since: Default::default(),
+            needs_hidden_shrink: Cell::new(false),
+            frozen: Cell::new(false),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
             current_event: MutNullableDom::new(None),
             trusted_types: Default::default(),

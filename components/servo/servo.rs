@@ -1200,6 +1200,15 @@ impl Servo {
             .send(EmbedderToConstellationMessage::WebDriverCommand(command));
     }
 
+    /// Tell Servo that the system is low on memory. Every script thread runs a shrinking
+    /// garbage collection, discarding JIT code, and free memory is returned to the operating
+    /// system.
+    pub fn notify_memory_pressure(&self) {
+        self.0
+            .constellation_proxy
+            .send(EmbedderToConstellationMessage::MemoryPressure);
+    }
+
     pub fn set_preference(&self, name: &str, value: PrefValue) {
         let mut preferences = prefs::get().clone();
         preferences.set_value(name, value);

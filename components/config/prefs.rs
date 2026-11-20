@@ -167,6 +167,9 @@ pub struct Preferences {
     pub dom_fullscreen_test: bool,
     // feature: Gamepad API | #10977 | Web/API/Gamepad_API
     pub dom_gamepad_enabled: bool,
+    /// Milliseconds after which the timers and task sources of documents in a hidden `WebView`
+    /// are suspended until it is shown again. 0 never freezes them.
+    pub dom_hidden_freeze_delay_ms: u64,
     // feature: Geolocation API | #38903 | Web/API/Geolocation_API
     pub dom_geolocation_enabled: bool,
     /// Make the built-in geolocation backend report a fixed position instead of reporting that
@@ -301,6 +304,9 @@ pub struct Preferences {
     /// See <https://github.com/servo/servo/issues/7621>.
     pub js_mem_gc_incremental_enabled: bool,
     pub js_mem_gc_incremental_slice_ms: u64,
+    /// Milliseconds after a `WebView` is hidden at which its script thread runs a shrinking
+    /// garbage collection and returns free memory to the OS. 0 disables it.
+    pub js_mem_gc_hidden_shrink_delay_ms: u64,
     pub js_mem_gc_low_frequency_heap_growth: u64,
     pub js_mem_gc_malloc_threshold_base_mb: u64,
     pub js_mem_gc_per_zone_enabled: bool,
@@ -471,6 +477,7 @@ impl Preferences {
             dom_fontface_enabled: false,
             dom_fullscreen_test: false,
             dom_gamepad_enabled: true,
+            dom_hidden_freeze_delay_ms: 5 * 60 * 1000,
             dom_geolocation_enabled: false,
             dom_geolocation_test_position_enabled: false,
             dom_geolocation_test_accuracy: 0.0,
@@ -572,6 +579,7 @@ impl Preferences {
             js_mem_gc_high_frequency_time_limit_ms: 1000,
             js_mem_gc_incremental_enabled: false,
             js_mem_gc_incremental_slice_ms: 10,
+            js_mem_gc_hidden_shrink_delay_ms: 30 * 1000,
             js_mem_gc_low_frequency_heap_growth: 150,
             js_mem_gc_malloc_threshold_base_mb: 38,
             js_mem_gc_per_zone_enabled: false,

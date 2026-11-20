@@ -127,6 +127,7 @@ script_traits = { workspace = true }
 selectors = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
+servo-allocator = { workspace = true }
 servo-background-hang-monitor-api = { workspace = true }
 servo-base = { workspace = true }
 servo-bluetooth-traits = { workspace = true, optional = true }

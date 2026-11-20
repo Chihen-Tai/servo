@@ -358,7 +358,8 @@ pub enum ScriptThreadMessage {
     SetAccessibilityActive(PipelineId, bool, Epoch),
     /// Forward the given [`accesskit::ActionRequest`] to the given pipeline.
     ForwardAccessibilityAction(PipelineId, ActionRequest),
-    /// Force a garbage collection in this script thread.
+    /// Run a shrinking garbage collection in this script thread and return free memory to the
+    /// operating system.
     TriggerGarbageCollection,
     /// Inform the `ScriptThread` that the embedder has indicated that the network has gone
     /// online or offline.

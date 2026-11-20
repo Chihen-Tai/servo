@@ -127,6 +127,9 @@ pub enum EmbedderToConstellationMessage {
     /// Close every document of the `WebView` with the given `WebViewId` that is kept alive in
     /// the back-forward cache. Their session history entries stay and reload when traversed to.
     DiscardInactiveDocuments(WebViewId),
+    /// The system is low on memory: every event loop runs a shrinking garbage collection and
+    /// returns free memory to the operating system.
+    MemoryPressure,
     /// Inform the `Constellation` that the embedder has changed the network
     /// online state.
     SetNetworkOnlineState(bool),

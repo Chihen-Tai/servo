@@ -55,10 +55,12 @@ use hyper_serde::Serde;
 use jiff::ZonedDateTime;
 use js::context::{JSContext, NoGC};
 use js::glue::GetWindowProxyClass;
-use js::jsapi::{GCReason, JSContext as UnsafeJSContext};
+use js::jsapi::{
+    GCOptions, GCReason, JSContext as UnsafeJSContext, NonIncrementalGC, PrepareForFullGC,
+};
 use js::jsval::UndefinedValue;
 use js::rust::ParentRuntime;
-use js::rust::wrappers2::{JS_AddInterruptCallback, JS_GC, SetWindowProxyClass};
+use js::rust::wrappers2::{JS_AddInterruptCallback, SetWindowProxyClass};
 use layout_api::{LayoutConfig, LayoutFactory, RestyleReason, ScriptThreadFactory};
 use media::WindowGLContext;
 use metrics::MAX_TASK_NS;
@@ -424,6 +426,10 @@ pub struct ScriptThread {
     /// change that requires a rendering update.
     needs_rendering_update: Arc<AtomicBool>,
 
+    /// Whether the freeze or shrinking garbage collection delay of a hidden document may have
+    /// passed. See [`Self::handle_hidden_document_deadlines`].
+    hidden_document_deadline_due: Arc<AtomicBool>,
+
     #[cfg(feature = "devtools")]
     debugger_global: Option<Dom<DebuggerGlobalScope>>,
 
@@ -756,7 +762,7 @@ impl ScriptThread {
             .borrow()
             .iter()
             .filter_map(|(id, document)| {
-                if document.is_fully_active() {
+                if document.is_fully_active() && !document.window().frozen() {
                     Some(id)
                 } else {
                     None
@@ -1017,6 +1023,7 @@ impl ScriptThread {
                     layout_factory,
                     scheduled_update_the_rendering: Default::default(),
                     needs_rendering_update: Arc::new(AtomicBool::new(false)),
+                    hidden_document_deadline_due: Arc::new(AtomicBool::new(false)),
                     #[cfg(feature = "devtools")]
                     debugger_global: debugger_global
                         .map(|debugger_global| debugger_global.as_traced()),
@@ -1471,6 +1478,13 @@ impl ScriptThread {
             window
                 .upcast::<GlobalScope>()
                 .perform_a_dom_garbage_collection_checkpoint();
+        }
+
+        if self
+            .hidden_document_deadline_due
+            .swap(false, Ordering::Relaxed)
+        {
+            self.handle_hidden_document_deadlines(cx);
         }
 
         let built_any_display_lists =
@@ -2022,9 +2036,7 @@ impl ScriptThread {
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
             },
-            ScriptThreadMessage::TriggerGarbageCollection => unsafe {
-                JS_GC(cx, GCReason::API);
-            },
+            ScriptThreadMessage::TriggerGarbageCollection => self.shrink_memory(cx),
             ScriptThreadMessage::SetNetworkOnlineState(online) => {
                 self.handle_set_network_online_state(online);
             },
@@ -2889,7 +2901,7 @@ impl ScriptThread {
         let window = self.documents.borrow().find_window(pipeline_id);
         match window {
             Some(window) => {
-                window.set_throttled(throttled);
+                self.set_window_throttled(&window, throttled);
                 return;
             },
             None => {
@@ -2905,6 +2917,68 @@ impl ScriptThread {
         }
 
         warn!("SetThrottled sent to nonexistent pipeline");
+    }
+
+    /// Throttle or unthrottle a [`Window`], and when throttling, schedule the checks that
+    /// freeze it and shrink this script thread's memory once it stays hidden long enough.
+    fn set_window_throttled(&self, window: &Window, throttled: bool) {
+        window.set_throttled(throttled);
+        if !throttled {
+            return;
+        }
+        for delay in [
+            pref!(dom_hidden_freeze_delay_ms),
+            pref!(js_mem_gc_hidden_shrink_delay_ms),
+        ] {
+            if delay == 0 {
+                continue;
+            }
+            let deadline_due = self.hidden_document_deadline_due.clone();
+            self.schedule_timer(TimerEventRequest {
+                callback: Box::new(move || deadline_due.store(true, Ordering::Relaxed)),
+                duration: Duration::from_millis(delay),
+            });
+        }
+    }
+
+    /// Freeze the documents that have been hidden for `dom_hidden_freeze_delay_ms`, and shrink
+    /// memory once for each document hidden for `js_mem_gc_hidden_shrink_delay_ms`.
+    fn handle_hidden_document_deadlines(&self, cx: &mut JSContext) {
+        let freeze_delay = Duration::from_millis(pref!(dom_hidden_freeze_delay_ms));
+        let shrink_delay = Duration::from_millis(pref!(js_mem_gc_hidden_shrink_delay_ms));
+        let windows: Vec<_> = self
+            .documents
+            .borrow()
+            .iter()
+            .filter(|(_, document)| document.is_fully_active())
+            .map(|(_, document)| DomRoot::from_ref(document.window()))
+            .collect();
+        let mut shrink = false;
+        for window in windows {
+            let Some(hidden_since) = window.throttled_since() else {
+                continue;
+            };
+            let hidden_for = hidden_since.elapsed();
+            if !shrink_delay.is_zero() && hidden_for >= shrink_delay {
+                shrink |= window.take_needs_hidden_shrink();
+            }
+            if !freeze_delay.is_zero() && hidden_for >= freeze_delay {
+                window.freeze();
+            }
+        }
+        if shrink {
+            self.shrink_memory(cx);
+        }
+    }
+
+    /// Run a non-incremental shrinking garbage collection, which also discards JIT code, and
+    /// return the freed memory to the operating system.
+    fn shrink_memory(&self, cx: &mut JSContext) {
+        unsafe {
+            PrepareForFullGC(cx.raw_cx());
+            NonIncrementalGC(cx.raw_cx(), GCOptions::Shrink, GCReason::MEM_PRESSURE);
+        }
+        servo_allocator::release_free_memory();
     }
 
     /// Handles activity change message
@@ -3909,7 +3983,7 @@ impl ScriptThread {
         }
 
         if incomplete.throttled {
-            window.set_throttled(true);
+            self.set_window_throttled(&window, true);
         }
 
         document
