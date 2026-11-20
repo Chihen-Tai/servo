@@ -40,6 +40,48 @@ pub struct HeapReport {
 
 pub use crate::platform::*;
 
+/// jemalloc options on macOS. jemalloc purges with MADV_FREE there, which does not lower the
+/// process footprint; with `retain:false` unused extents are unmapped instead, so freed memory
+/// (e.g. from a discarded page) actually leaves the footprint. Overridable with
+/// `_RJEM_MALLOC_CONF`.
+#[cfg(all(jemalloc_enabled, target_os = "macos"))]
+#[used]
+#[unsafe(export_name = "_rjem_malloc_conf")]
+pub static JEMALLOC_CONF: &u8 = &b"retain:false,muzzy_decay_ms:0\0"[0];
+
+/// Return free pages held by the allocators to the operating system.
+///
+/// Allocators keep freed memory dirty for reuse, and that memory still counts toward the
+/// process footprint (macOS keeps freed "small" malloc regions until memory pressure).
+/// Call this after large frees, such as discarding a page.
+pub fn release_free_memory() {
+    #[cfg(jemalloc_enabled)]
+    crate::platform::purge_all_arenas();
+    release_system_malloc();
+}
+
+#[cfg(target_vendor = "apple")]
+fn release_system_malloc() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+    }
+    // SAFETY: a null zone means "all zones"; a goal of 0 releases as much as possible.
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn release_system_malloc() {
+    // SAFETY: malloc_trim has no preconditions.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+#[cfg(not(any(target_vendor = "apple", all(target_os = "linux", target_env = "gnu"))))]
+fn release_system_malloc() {}
+
 type EnclosingSizeFn = unsafe extern "C" fn(*const c_void) -> usize;
 
 /// # Safety
@@ -88,6 +130,20 @@ mod platform {
                 size: jemalloc_stat(c"stats.mapped"),
             },
         ]
+    }
+
+    /// Purge unused dirty pages of all arenas (`MALLCTL_ARENAS_ALL` is 4096).
+    pub(crate) fn purge_all_arenas() {
+        // SAFETY: "arena.<i>.purge" takes no input or output.
+        unsafe {
+            mallctl(
+                c"arena.4096.purge".as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+            );
+        }
     }
 
     fn jemalloc_stat(value_name: &CStr) -> Option<usize> {

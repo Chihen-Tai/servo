@@ -30,6 +30,12 @@ libc = { workspace = true }
 
 [target.'cfg(not(any(windows, target_env = "ohos", sanitizer = "address", sanitizer = "memory", sanitizer = "thread")))'.dependencies]
 tikv-jemalloc-sys = { workspace = true, optional = true, features = ["stats"] }
+
+# On macOS, register jemalloc as the default malloc zone so C/C++ allocations (SpiderMonkey,
+# GStreamer, ...) are purgeable too; the system zone never returns freed pages to the
+# footprint without memory pressure.
+[target.'cfg(target_os = "macos")'.dependencies]
+tikv-jemalloc-sys = { workspace = true, optional = true, features = ["stats", "override_allocator_on_supported_platforms"] }
 tikv-jemallocator = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
