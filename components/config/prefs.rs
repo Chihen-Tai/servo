@@ -274,6 +274,9 @@ pub struct Preferences {
     /// Whether or not subpixel antialiasing is enabled for text rendering.
     pub gfx_subpixel_text_antialiasing_enabled: bool,
     pub gfx_texture_swizzling_enabled: bool,
+    /// Drop the decoded pixels of images in documents hidden for this many milliseconds; they
+    /// are decoded again when shown. 0 disables discarding.
+    pub image_discard_hidden_after_ms: u64,
     /// The amount of image keys we request per batch for the image cache.
     pub image_key_batch_size: u64,
     /// Whether or not the DOM inspector should show shadow roots of user-agent shadow trees
@@ -558,6 +561,7 @@ impl Preferences {
             gfx_text_antialiasing_enabled: true,
             gfx_subpixel_text_antialiasing_enabled: true,
             gfx_texture_swizzling_enabled: true,
+            image_discard_hidden_after_ms: 60000,
             image_key_batch_size: 10,
             inspector_show_servo_internal_shadow_roots: false,
             intl_locale_override: String::new(),

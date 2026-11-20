@@ -3847,6 +3847,7 @@ impl Window {
             if self.frozen.replace(false) {
                 self.as_global_scope().resume();
             }
+            self.image_cache().restore_decoded_images();
         }
         // Hidden documents keep playing audio but stop decoding and converting video frames.
         let document = self.Document();

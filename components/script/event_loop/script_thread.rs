@@ -2036,7 +2036,14 @@ impl ScriptThread {
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
             },
-            ScriptThreadMessage::TriggerGarbageCollection => self.shrink_memory(cx),
+            ScriptThreadMessage::TriggerGarbageCollection => {
+                for (_, document) in self.documents.borrow().iter() {
+                    if document.window().throttled() {
+                        document.window().image_cache().discard_decoded_images();
+                    }
+                }
+                self.shrink_memory(cx)
+            },
             ScriptThreadMessage::SetNetworkOnlineState(online) => {
                 self.handle_set_network_online_state(online);
             },
@@ -2929,6 +2936,7 @@ impl ScriptThread {
         for delay in [
             pref!(dom_hidden_freeze_delay_ms),
             pref!(js_mem_gc_hidden_shrink_delay_ms),
+            pref!(image_discard_hidden_after_ms),
         ] {
             if delay == 0 {
                 continue;
@@ -2941,11 +2949,13 @@ impl ScriptThread {
         }
     }
 
-    /// Freeze the documents that have been hidden for `dom_hidden_freeze_delay_ms`, and shrink
-    /// memory once for each document hidden for `js_mem_gc_hidden_shrink_delay_ms`.
+    /// Freeze the documents that have been hidden for `dom_hidden_freeze_delay_ms`, shrink
+    /// memory once for each document hidden for `js_mem_gc_hidden_shrink_delay_ms`, and drop the
+    /// decoded images of documents hidden for `image_discard_hidden_after_ms`.
     fn handle_hidden_document_deadlines(&self, cx: &mut JSContext) {
         let freeze_delay = Duration::from_millis(pref!(dom_hidden_freeze_delay_ms));
         let shrink_delay = Duration::from_millis(pref!(js_mem_gc_hidden_shrink_delay_ms));
+        let discard_delay = Duration::from_millis(pref!(image_discard_hidden_after_ms));
         let windows: Vec<_> = self
             .documents
             .borrow()
@@ -2959,6 +2969,9 @@ impl ScriptThread {
                 continue;
             };
             let hidden_for = hidden_since.elapsed();
+            if !discard_delay.is_zero() && hidden_for >= discard_delay {
+                window.image_cache().discard_decoded_images();
+            }
             if !shrink_delay.is_zero() && hidden_for >= shrink_delay {
                 shrink |= window.take_needs_hidden_shrink();
             }

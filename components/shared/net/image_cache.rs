@@ -288,4 +288,12 @@ pub trait ImageCache: Sync + Send {
 
     /// Clear the image cache.
     fn clear(&self);
+
+    /// Drop the decoded pixels of the completed images that can be decoded again from their
+    /// encoded data, and remove them from WebRender. Their metadata stays available.
+    fn discard_decoded_images(&self);
+
+    /// Decode the images dropped by [`ImageCache::discard_decoded_images`] again, in the
+    /// background, and add them back to WebRender.
+    fn restore_decoded_images(&self);
 }

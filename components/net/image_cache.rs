@@ -98,7 +98,7 @@ fn parse_svg_document_in_memory(
 
 fn decode_bytes_sync(
     key: LoadKey,
-    bytes: &[u8],
+    bytes: Arc<Vec<u8>>,
     cors: CorsStatus,
     content_type: Option<Mime>,
     usvg_options: Arc<usvg::Options>,
@@ -112,7 +112,7 @@ fn decode_bytes_sync(
     });
 
     let image = if is_svg_document {
-        parse_svg_document_in_memory(bytes, usvg_options)
+        parse_svg_document_in_memory(&bytes, usvg_options)
             .ok()
             .map(|svg_tree| {
                 DecodedImage::Vector(VectorImageData {
@@ -121,7 +121,10 @@ fn decode_bytes_sync(
                 })
             })
     } else {
-        load_from_memory(bytes, cors).map(DecodedImage::Raster)
+        load_from_memory(&bytes, cors).map(|mut image| {
+            image.set_encoded_source(bytes);
+            DecodedImage::Raster(image)
+        })
     };
 
     DecoderMsg { key, image }
@@ -531,6 +534,9 @@ struct ImageCacheStore {
     /// Main struct to handle the cache of `WebRenderImageKey` and
     /// images that do not have a key yet.
     key_cache: KeyCache,
+
+    /// Keys of the completed images whose pixels were discarded and removed from WebRender.
+    discarded: FxHashSet<WebRenderImageKey>,
 }
 
 impl ImageCacheStore {
@@ -733,7 +739,8 @@ impl ImageCacheStore {
             self.completed_loads
                 .remove(&(url.clone(), origin.clone(), *cors_setting)) &&
             let ImageResponse::Loaded(Image::Raster(image), _) = loaded_image.image_response &&
-            let Some(id) = image.id
+            let Some(id) = image.id &&
+            !self.discarded.remove(&id)
         {
             self.paint_api.update_images(
                 self.webview_id.into(),
@@ -869,6 +876,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
                 webview_id,
                 key_cache: KeyCache::new(),
                 svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
+                discarded: Default::default(),
             })),
             svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
             broken_image_icon_data: self.broken_image_icon_data.clone(),
@@ -1175,7 +1183,7 @@ impl ImageCache for ImageCacheImpl {
                     },
                     format: PixelFormat::RGBA8,
                     frames: vec![frame],
-                    bytes: Arc::new(bytes),
+                    bytes: Arc::new(bytes).into(),
                     id: None,
                     cors_status: vector_image.cors_status,
                     load_time: None,
@@ -1333,7 +1341,7 @@ impl ImageCache for ImageCacheImpl {
                         self.thread_pool.spawn(move || {
                             let msg = decode_bytes_sync(
                                 key,
-                                &bytes,
+                                bytes,
                                 cors_status,
                                 content_type,
                                 usvg_options,
@@ -1372,6 +1380,81 @@ impl ImageCache for ImageCacheImpl {
         });
     }
 
+    fn discard_decoded_images(&self) {
+        let mut store = self.store.lock();
+        let store = &mut *store;
+        let deletions: smallvec::SmallVec<_> = store
+            .completed_loads
+            .values()
+            .filter_map(|load| match &load.image_response {
+                ImageResponse::Loaded(Image::Raster(image), _) if image.discard() => image.id,
+                _ => None,
+            })
+            .inspect(|id| {
+                store.discarded.insert(*id);
+            })
+            .map(ImageUpdate::DeleteImage)
+            .collect();
+        if !deletions.is_empty() {
+            store
+                .paint_api
+                .update_images(store.webview_id.into(), deletions);
+        }
+    }
+
+    fn restore_decoded_images(&self) {
+        let mut store = self.store.lock();
+        if store.discarded.is_empty() {
+            return;
+        }
+        let discarded = mem::take(&mut store.discarded);
+        for load in store.completed_loads.values() {
+            let ImageResponse::Loaded(Image::Raster(image), _) = &load.image_response else {
+                continue;
+            };
+            let Some(key) = image.id.filter(|id| discarded.contains(id)) else {
+                continue;
+            };
+            let image = image.clone();
+            let store = self.store.clone();
+            self.thread_pool.spawn(move || {
+                let (descriptor, data, _) = image.webrender_image_descriptor_and_data_for_frame(0);
+                let (_, update, _) = image.webrender_image_descriptor_and_data_for_frame(0);
+                let store = store.lock();
+                // Skip images evicted or discarded again while decoding; holding the lock
+                // orders this addition before any later deletion.
+                let still_loaded = store.completed_loads.values().any(|load| {
+                    matches!(&load.image_response,
+                        ImageResponse::Loaded(Image::Raster(loaded), _) if Arc::ptr_eq(loaded, &image))
+                });
+                if still_loaded && !store.discarded.contains(&key) {
+                    // Re-adding alone leaves WebRender's current frame and picture cache tiles
+                    // valid; the update bumps the image generation, which invalidates them.
+                    store.paint_api.update_images(
+                        key.into(),
+                        [
+                            ImageUpdate::AddImage(
+                                key,
+                                descriptor,
+                                SerializableImageData::Raw(data),
+                                false,
+                            ),
+                            ImageUpdate::UpdateImage(
+                                key,
+                                descriptor,
+                                SerializableImageData::Raw(update),
+                                None,
+                            ),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    );
+                    store.paint_api.generate_frame(vec![key.into()]);
+                }
+            });
+        }
+    }
+
     fn clear(&self) {
         self.store.lock().clear();
         *self.svg_id_image_id_map.lock() = Default::default();
@@ -1406,9 +1489,10 @@ impl ImageCacheStore {
             .completed_loads
             .values()
             .filter_map(|load| match &load.image_response {
-                ImageResponse::Loaded(Image::Raster(image), _) => {
-                    image.id.map(ImageUpdate::DeleteImage)
-                },
+                ImageResponse::Loaded(Image::Raster(image), _) => image
+                    .id
+                    .filter(|id| !self.discarded.contains(id))
+                    .map(ImageUpdate::DeleteImage),
                 _ => None,
             })
             .chain(
@@ -1437,6 +1521,7 @@ impl ImageCacheStore {
         self.svg_rasterization_task_store = Default::default();
         self.pending_loads = Default::default();
         self.key_cache = Default::default();
+        self.discarded = Default::default();
 
         let _ = self.broken_image_icon_image.take();
     }
