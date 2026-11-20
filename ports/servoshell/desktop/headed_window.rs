@@ -132,6 +132,12 @@ impl HeadedWindow {
         #[cfg(target_os = "linux")]
         let window_attr = window_attr.with_name("org.ferrule.Ferrule", "Ferrule");
 
+        // The system tab bar would take Ctrl+Tab and friends from the tab strip.
+        #[cfg(target_os = "macos")]
+        winit::platform::macos::ActiveEventLoopExtMacOS::set_allows_automatic_window_tabbing(
+            event_loop, false,
+        );
+
         #[allow(deprecated)]
         let winit_window = event_loop
             .create_window(window_attr)
@@ -346,8 +352,18 @@ impl HeadedWindow {
             return false;
         };
 
+        let cycle_tab = |forward: bool| {
+            if let Some(index) = window.get_active_webview_index() {
+                let len = window.tab_count();
+                let offset = if forward { 1 } else { len - 1 };
+                window.activate_webview_by_index((index + offset) % len);
+            }
+        };
+        let next_tab = || cycle_tab(true);
+        let previous_tab = || cycle_tab(false);
+
         let mut handled = true;
-        ShortcutMatcher::from_event(key_event.event.clone())
+        shortcut_matcher(&key_event.event)
             .shortcut(CMD_OR_CONTROL, 'W', || {
                 window.close_webview(active_webview.id());
             })
@@ -402,21 +418,34 @@ impl HeadedWindow {
             .shortcut(CMD_OR_CONTROL, '8', || window.activate_webview_by_index(7))
             // Cmd/Ctrl 9 is a bit different in that it focuses the last tab instead of the 9th
             .shortcut(CMD_OR_CONTROL, '9', || {
-                let len = window.webviews().len();
+                let len = window.tab_count();
                 if len > 0 {
                     window.activate_webview_by_index(len - 1)
                 }
             })
-            .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::PageDown), || {
-                if let Some(index) = window.get_active_webview_index() {
-                    window.activate_webview_by_index((index + 1) % window.webviews().len())
-                }
+            .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::PageDown), next_tab)
+            .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::Tab), next_tab)
+            .shortcut(
+                Modifiers::CONTROL,
+                Key::Named(NamedKey::PageUp),
+                previous_tab,
+            )
+            .shortcut(
+                Modifiers::CONTROL | Modifiers::SHIFT,
+                Key::Named(NamedKey::Tab),
+                previous_tab,
+            )
+            .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'T', || {
+                window.queue_user_interface_command(UserInterfaceCommand::ReopenClosedTab);
             })
-            .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::PageUp), || {
-                if let Some(index) = window.get_active_webview_index() {
-                    let len = window.webviews().len();
-                    window.activate_webview_by_index((index + len - 1) % len);
-                }
+            .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'P', || {
+                window.queue_user_interface_command(UserInterfaceCommand::NewPrivateWindow);
+            })
+            .shortcut(CMD_OR_CONTROL, 'N', || {
+                let url = Url::parse("servo:newtab").expect("'servo:newtab' should be valid");
+                window.queue_user_interface_command(UserInterfaceCommand::NewWindow(
+                    TopLevelWebViewCreationRequest::WithUrl(url),
+                ));
             })
             .shortcut(CMD_OR_CONTROL, 'T', || {
                 let url = Url::parse("servo:newtab")
@@ -554,6 +583,22 @@ impl HeadedWindow {
         };
 
         // Handle the event
+        // Browser shortcuts come before egui, which would take Ctrl+Tab for focus navigation,
+        // unless the user is typing into an egui text field.
+        if let WindowEvent::KeyboardInput {
+            event: ref key_event,
+            ..
+        } = event &&
+            !self.gui.borrow().text_edit_focused() &&
+            self.handle_intercepted_key_bindings(
+                state.clone(),
+                &window,
+                &keyboard_event_from_winit(key_event, self.modifiers_state.get()),
+            )
+        {
+            return;
+        }
+
         let mut consumed = false;
         match event {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -856,6 +901,10 @@ impl PlatformWindow for HeadedWindow {
                 || INITIAL_WINDOW_TITLE.to_string(),
                 |title| format!("{title} \u{2014} {INITIAL_WINDOW_TITLE}"),
             );
+        let title = match window.is_private() {
+            true => format!("{title} (Private Browsing)"),
+            false => title,
+        };
         if title != *self.last_title.borrow() {
             self.winit_window.set_title(&title);
             *self.last_title.borrow_mut() = title;
@@ -1055,7 +1104,7 @@ impl PlatformWindow for HeadedWindow {
             return;
         }
 
-        ShortcutMatcher::from_event(keyboard_event.event)
+        shortcut_matcher(&keyboard_event.event)
             .shortcut(CMD_OR_CONTROL, '=', || {
                 webview.set_page_zoom(webview.page_zoom() + 0.1);
             })
@@ -1159,6 +1208,22 @@ impl PlatformWindow for HeadedWindow {
             .borrow_mut()
             .notify_accessibility_tree_update(tree_update);
     }
+}
+
+/// Match shortcuts on the Latin letter or digit of the physical key when the keyboard layout
+/// types something else, such as Zhuyin, Cyrillic or Greek, so that e.g. Cmd+T keeps working.
+fn shortcut_matcher<T>(event: &keyboard_types::KeyboardEvent) -> ShortcutMatcher<T> {
+    let key = match &event.key {
+        Key::Character(text) if !text.is_ascii() => {
+            let code = event.code.to_string();
+            code.strip_prefix("Key")
+                .or_else(|| code.strip_prefix("Digit"))
+                .filter(|latin| latin.len() == 1)
+                .map_or_else(|| event.key.clone(), |latin| Key::Character(latin.into()))
+        },
+        key => key.clone(),
+    };
+    ShortcutMatcher::new(event.state, key, event.modifiers)
 }
 
 fn winit_phase_to_touch_event_type(phase: TouchPhase) -> TouchEventType {

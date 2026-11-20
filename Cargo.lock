@@ -10062,6 +10062,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "rustls",
+ "serde",
  "serde_json",
  "servo",
  "servo-allocator",

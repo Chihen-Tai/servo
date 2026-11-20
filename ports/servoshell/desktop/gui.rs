@@ -47,7 +47,7 @@ use log::info;
 use log::warn;
 use servo::{
     DeviceIndependentPixel, DevicePixel, Image, LoadStatus, OffscreenRenderingContext, PixelFormat,
-    RenderingContext, WebView, WebViewId,
+    RenderingContext, WebViewId,
 };
 use url::Url;
 use winit::event::WindowEvent;
@@ -57,7 +57,7 @@ use winit::window::Window;
 use crate::desktop::event_loop::AppEvent;
 use crate::desktop::headed_window;
 use crate::desktop::webview_widget::WebViewWidget;
-use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
+use crate::running_app_state::{RunningAppState, Tab, UserInterfaceCommand};
 use crate::window::{ServoShellWindow, TopLevelWebViewCreationRequest};
 
 /// The user interface of a headed servoshell. Currently this is implemented via
@@ -105,6 +105,9 @@ pub struct Gui {
     webview_widget_focused: bool,
 }
 
+/// The accent that marks private browsing windows.
+const PRIVATE_BROWSING_COLOR: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x3b, 0x8f);
+
 fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {
     if input.chars().count() > max_length {
         let truncated: String = input.chars().take(max_length.saturating_sub(1)).collect();
@@ -134,9 +137,10 @@ fn load_cjk_fonts(font_candidates: &[(&str, &str)]) -> FontDefinitions {
                 Ok(map) => {
                     if !fonts.font_data.contains_key(*font_name) {
                         let bytes: &'static [u8] = Box::leak(Box::new(map));
-                        fonts
-                            .font_data
-                            .insert(font_name.to_string(), Arc::new(FontData::from_static(bytes)));
+                        fonts.font_data.insert(
+                            font_name.to_string(),
+                            Arc::new(FontData::from_static(bytes)),
+                        );
                         loaded_font_names.push(font_name.to_string());
                         info!("Loaded font: {}", font_name);
                     }
@@ -292,6 +296,11 @@ impl Gui {
         self.webview_widget_focused
     }
 
+    /// Whether the user is typing into an egui text field, such as the location bar.
+    pub(crate) fn text_edit_focused(&self) -> bool {
+        self.context.egui_ctx.text_edit_focused()
+    }
+
     /// See [`webview_widget_focused`](#structfield.webview_widget_focused)
     pub(crate) fn set_webview_widget_focused(&mut self, focused: bool) {
         self.webview_widget_focused = focused;
@@ -326,25 +335,40 @@ impl Gui {
             .min_size(Vec2 { x: 20.0, y: 20.0 })
     }
 
-    /// Draws a browser tab, checking for clicks and queues appropriate [`UserInterfaceCommand`]s.
-    /// Using a custom widget here would've been nice, but it doesn't seem as though egui
-    /// supports that, so we arrange multiple Widgets in a way that they look connected.
+    /// Draws the browser tab at `index`, checking for clicks and queues appropriate
+    /// [`UserInterfaceCommand`]s. Using a custom widget here would've been nice, but it doesn't
+    /// seem as though egui supports that, so we arrange multiple Widgets in a way that they look
+    /// connected.
     fn browser_tab(
         ui: &mut egui::Ui,
         window: &ServoShellWindow,
-        webview: WebView,
-        favicon_texture: Option<egui::load::SizedTexture>,
+        index: usize,
+        tab: Tab,
+        favicon_textures: &HashMap<WebViewId, (egui::TextureHandle, egui::load::SizedTexture)>,
     ) {
-        let unloaded_title = window.webview_collection().unloaded_title(webview.id());
-        let label = match (unloaded_title.flatten().or_else(|| webview.page_title()), webview.url()) {
+        let (title, url, active, favicon_texture) = match &tab {
+            Tab::Live(id) => {
+                let Some(webview) = window.webview_by_id(*id) else {
+                    return;
+                };
+                let unloaded_title = window.webview_collection().unloaded_title(*id);
+                (
+                    unloaded_title.flatten().or_else(|| webview.page_title()),
+                    webview.url().map(|url| url.to_string()),
+                    window.webview_collection().active_id() == Some(*id),
+                    favicon_textures.get(id).map(|(_, favicon)| *favicon),
+                )
+            },
+            Tab::Restored(saved) => (saved.title.clone(), Some(saved.url.clone()), false, None),
+        };
+        let label = match (title, url) {
             (Some(title), _) if !title.is_empty() => title,
-            (_, Some(url)) => url.to_string(),
+            (_, Some(url)) => url,
             _ => "New Tab".into(),
         };
 
         let inactive_bg_color = ui.visuals().window_fill;
         let active_bg_color = ui.visuals().widgets.active.weak_bg_fill;
-        let active = window.active_webview().map(|webview| webview.id()) == Some(webview.id());
 
         // Setup a tab frame that will contain the favicon, title and close button
         let mut tab_frame = egui::Frame::NONE.corner_radius(4).begin(ui);
@@ -394,10 +418,9 @@ impl Gui {
                 info
             });
             if close_button.clicked() || close_button.middle_clicked() || tab.middle_clicked() {
-                window
-                    .queue_user_interface_command(UserInterfaceCommand::CloseWebView(webview.id()));
+                window.queue_user_interface_command(UserInterfaceCommand::CloseTab(index));
             } else if !active && tab.clicked() {
-                window.activate_webview(webview.id());
+                window.activate_webview_by_index(index);
             }
         }
 
@@ -439,14 +462,34 @@ impl Gui {
             // when not displaying the URL bar: https://github.com/servo/servo/issues/32443
             // Show toolbar unless fullscreen is from document (web API)
             if !headed_window.is_fullscreen_from_document() {
-                let frame = egui::Frame::default()
-                    .fill(ctx.style().visuals.window_fill)
-                    .inner_margin(4.0);
+                let toolbar_fill = match window.is_private() {
+                    true => ctx
+                        .style()
+                        .visuals
+                        .window_fill
+                        .lerp_to_gamma(PRIVATE_BROWSING_COLOR, 0.3),
+                    false => ctx.style().visuals.window_fill,
+                };
+                let frame = egui::Frame::default().fill(toolbar_fill).inner_margin(4.0);
                 Panel::top("toolbar").frame(frame).show_inside(ctx, |ui| {
                     ui.allocate_ui_with_layout(
                         ui.available_size(),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
+                            if window.is_private() {
+                                egui::Frame::new()
+                                    .fill(PRIVATE_BROWSING_COLOR)
+                                    .corner_radius(4)
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.colored_label(egui::Color32::WHITE, "Private")
+                                            .on_hover_text(
+                                                "Private window: cookies and site data are \
+                                                 kept apart and never written to disk",
+                                            );
+                                    });
+                            }
+
                             let back_button =
                                 ui.add_enabled(self.can_go_back, Gui::toolbar_button("⏴"));
                             back_button.widget_info(|| {
@@ -584,12 +627,9 @@ impl Gui {
                                 ui.available_size(),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    for (id, webview) in window.webviews().into_iter() {
-                                        let favicon = favicon_textures
-                                            .get(&id)
-                                            .map(|(_, favicon)| favicon)
-                                            .copied();
-                                        Self::browser_tab(ui, window, webview, favicon);
+                                    let tabs = window.webview_collection().tabs().to_vec();
+                                    for (index, tab) in tabs.into_iter().enumerate() {
+                                        Self::browser_tab(ui, window, index, tab, favicon_textures);
                                     }
 
                                     let new_tab_button = ui.add(Gui::toolbar_button("+"));

@@ -100,17 +100,7 @@ impl App {
             .protocol_registry(protocol_registry)
             .event_loop_waker(self.waker.clone());
 
-        let url = self.initial_url.as_url().clone();
-
         let servo = servo_builder.build();
-        let platform_window = self.create_platform_window(url, active_event_loop);
-
-        #[cfg(feature = "webxr")]
-        servo.register_webxr_registry(super::webxr::XrDiscoveryWebXrRegistry::new_boxed(
-            platform_window.clone(),
-            active_event_loop,
-            &self.preferences,
-        ));
 
         servo.setup_logging();
 
@@ -137,11 +127,39 @@ impl App {
                 .map(ServoshellGamepadDelegate::new)
                 .map(Rc::new),
         ));
-        let initial_url = self.initial_url.as_url().clone();
-        running_state.open_window(
-            platform_window,
-            TopLevelWebViewCreationRequest::WithUrl(initial_url),
+        let session = running_state.load_session();
+        let restored_windows = session.as_ref().map_or(&[][..], |session| &session.windows);
+        let initial_url = restored_windows
+            .first()
+            .and_then(|window| window.tabs[window.active].url())
+            .unwrap_or_else(|| self.initial_url.as_url().clone());
+        let platform_window = self.create_platform_window(initial_url.clone(), active_event_loop);
+
+        #[cfg(feature = "webxr")]
+        running_state.servo().register_webxr_registry(
+            super::webxr::XrDiscoveryWebXrRegistry::new_boxed(
+                platform_window.clone(),
+                active_event_loop,
+                &self.preferences,
+            ),
         );
+
+        if restored_windows.is_empty() {
+            running_state.open_window(
+                platform_window,
+                TopLevelWebViewCreationRequest::WithUrl(initial_url),
+                self.servoshell_preferences.private_window,
+            );
+        } else {
+            running_state.open_restored_window(platform_window, &restored_windows[0]);
+            for saved in &restored_windows[1..] {
+                let url = saved.tabs[saved.active]
+                    .url()
+                    .expect("Checked by Session::load");
+                let platform_window = self.create_platform_window(url, active_event_loop);
+                running_state.open_restored_window(platform_window, saved);
+            }
+        }
 
         self.state = AppState::Running(running_state);
     }
@@ -171,11 +189,14 @@ impl App {
         )
     }
 
-    /// Block until the next event, or until a background tab is due to be unloaded.
+    /// Block until the next event, or until a background tab is due to be unloaded or the
+    /// session is due to be saved.
     fn control_flow(&self) -> ControlFlow {
         match &self.state {
-            AppState::Running(state) => state
-                .unload_idle_tabs()
+            AppState::Running(state) => [state.unload_idle_tabs(), state.save_session_when_idle()]
+                .into_iter()
+                .flatten()
+                .min()
                 .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
             _ => ControlFlow::Wait,
         }

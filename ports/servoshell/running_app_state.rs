@@ -45,6 +45,7 @@ use url::Url;
 ))]
 pub(crate) use crate::desktop::gamepad::ServoshellGamepadDelegate;
 use crate::prefs::{EXPERIMENTAL_PREFS, ServoShellPreferences};
+use crate::session::{Session, SessionTab, SessionWindow};
 use crate::webdriver::WebDriverEmbedderControls;
 use crate::window::{
     PlatformWindow, ServoShellWindow, ServoShellWindowId, TopLevelWebViewCreationRequest,
@@ -66,8 +67,8 @@ pub struct WebViewCollection {
     /// and we exit if it ever becomes empty.
     webviews: HashMap<WebViewId, WebView>,
 
-    /// The order in which the webviews were created.
-    pub(crate) creation_order: Vec<WebViewId>,
+    /// The tabs of this window, in the order they are shown.
+    tabs: Vec<Tab>,
 
     /// The [`WebView`] that is currently active. This is the [`WebView`] that is shown and has
     /// input focus.
@@ -88,8 +89,19 @@ pub(crate) enum UnloadState {
     /// Waiting for the page to report whether it is safe to unload.
     Pending,
     /// The document was discarded; keep showing its title until the tab is activated.
-    Unloaded(Option<String>),
+    Unloaded(SessionTab),
 }
+
+#[derive(Clone)]
+pub(crate) enum Tab {
+    Live(WebViewId),
+    /// A tab restored from the previous session. It gets a [`WebView`] and loads its page when
+    /// it is first activated.
+    Restored(SessionTab),
+}
+
+/// How long to wait after a change to the open tabs before saving the session.
+const SESSION_SAVE_DELAY: Duration = Duration::from_secs(2);
 
 /// How often to compare the process footprint against the tab memory budget, while there are
 /// hidden tabs that could be unloaded.
@@ -103,26 +115,111 @@ const UNLOAD_BUSY_CHECK: &str = "[...document.querySelectorAll('input,textarea')
 impl WebViewCollection {
     pub fn add(&mut self, webview: WebView) {
         let id = webview.id();
-        self.creation_order.push(id);
+        self.tabs.push(Tab::Live(id));
         self.webviews.insert(id, webview);
     }
 
-    /// Removes a webview from the collection by [`WebViewId`]. If the removed [`WebView`] was the active
-    /// [`WebView`] then the next newest [`WebView`] will be activated.
+    /// Removes a webview from the collection by [`WebViewId`]. If the removed [`WebView`] was the
+    /// active [`WebView`] then the tab that takes its place, or else the one before it, is
+    /// activated, if it has a [`WebView`].
     pub fn remove(&mut self, id: WebViewId) -> Option<WebView> {
-        self.creation_order.retain(|&webview_id| webview_id != id);
+        let index = self.index_of(id);
+        if let Some(index) = index {
+            self.tabs.remove(index);
+        }
         self.hidden_since.remove(&id);
         self.unload_state.remove(&id);
         let removed_webview = self.webviews.remove(&id);
 
         if self.active_webview_id == Some(id) {
             self.active_webview_id = None;
-            if let Some(newest) = self.creation_order.last() {
-                self.activate_webview(*newest);
+            let next = index.and_then(|index| self.tabs.get(index).or(self.tabs.last()));
+            if let Some(Tab::Live(next)) = next.cloned() {
+                self.activate_webview(next);
             }
         }
 
         removed_webview
+    }
+
+    /// Removes a [`Tab::Restored`] tab, returning what it would have loaded.
+    pub(crate) fn remove_restored(&mut self, index: usize) -> Option<SessionTab> {
+        match self.tabs.get(index) {
+            Some(Tab::Restored(_)) => match self.tabs.remove(index) {
+                Tab::Restored(saved) => Some(saved),
+                Tab::Live(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(crate) fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    pub(crate) fn index_of(&self, id: WebViewId) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| matches!(tab, Tab::Live(live) if *live == id))
+    }
+
+    /// Move the tab of a [`WebView`] to `index`, or to the end if `index` is past it. With
+    /// `replace`, the tab at `index` is replaced instead.
+    pub(crate) fn move_tab(&mut self, id: WebViewId, index: usize, replace: bool) {
+        let Some(from) = self.index_of(id) else {
+            return;
+        };
+        let tab = self.tabs.remove(from);
+        let index = index.min(self.tabs.len());
+        if replace && index < self.tabs.len() {
+            self.tabs[index] = tab;
+        } else {
+            self.tabs.insert(index, tab);
+        }
+    }
+
+    /// Turn the single tab of a freshly opened window into the saved tabs of `saved`, the
+    /// selected one keeping the existing [`WebView`].
+    pub(crate) fn restore_tabs(&mut self, saved: &SessionWindow) {
+        let Some(Tab::Live(id)) = self.tabs.first().cloned() else {
+            return;
+        };
+        self.tabs = saved
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| match index == saved.active {
+                true => Tab::Live(id),
+                false => Tab::Restored(tab.clone()),
+            })
+            .collect();
+    }
+
+    /// The URL and title of each tab, as they should be saved, and the index of the selected one.
+    fn session_window(&self) -> SessionWindow {
+        let mut window = SessionWindow::default();
+        for tab in &self.tabs {
+            let saved = match tab {
+                Tab::Restored(saved) => Some(saved.clone()),
+                Tab::Live(id) => self.saved_tab(*id),
+            };
+            if let Some(saved) = saved {
+                if matches!(tab, Tab::Live(id) if self.active_webview_id == Some(*id)) {
+                    window.active = window.tabs.len();
+                }
+                window.tabs.push(saved);
+            }
+        }
+        window
+    }
+
+    /// What reopening or restoring the tab of a [`WebView`] should load.
+    pub(crate) fn saved_tab(&self, id: WebViewId) -> Option<SessionTab> {
+        if let Some(UnloadState::Unloaded(saved)) = self.unload_state.get(&id) {
+            return Some(saved.clone());
+        }
+        let webview = self.webviews.get(&id)?;
+        Some(SessionTab::new(&webview.url()?, webview.page_title()))
     }
 
     pub fn get(&self, id: WebViewId) -> Option<&WebView> {
@@ -137,17 +234,19 @@ impl WebViewCollection {
         self.active_webview_id
     }
 
-    /// Gets a reference to the most recently created webview, if any.
+    /// Gets a reference to the last webview in tab order, if any.
     pub fn newest(&self) -> Option<&WebView> {
-        self.creation_order
+        self.all_in_creation_order()
             .last()
-            .and_then(|id| self.webviews.get(id))
+            .map(|(_, webview)| webview)
     }
 
+    /// All [`WebView`]s, in tab order.
     pub fn all_in_creation_order(&self) -> impl Iterator<Item = (WebViewId, &WebView)> {
-        self.creation_order
-            .iter()
-            .filter_map(move |id| self.webviews.get(id).map(|webview| (*id, webview)))
+        self.tabs.iter().filter_map(move |tab| match tab {
+            Tab::Live(id) => self.webviews.get(id).map(|webview| (*id, webview)),
+            Tab::Restored(_) => None,
+        })
     }
 
     /// Returns an iterator over all webview references (in arbitrary order).
@@ -155,21 +254,21 @@ impl WebViewCollection {
         self.webviews.values()
     }
 
-    /// Returns true if the collection contains no webviews.
+    /// Returns true if the collection contains no tabs.
     pub fn is_empty(&self) -> bool {
-        self.webviews.is_empty()
+        self.tabs.is_empty()
     }
 
     pub(crate) fn activate_webview(&mut self, id_to_activate: WebViewId) {
-        assert!(self.creation_order.contains(&id_to_activate));
+        assert!(self.webviews.contains_key(&id_to_activate));
 
         self.active_webview_id = Some(id_to_activate);
         let now = Instant::now();
-        for webview_id in self.creation_order.clone() {
-            if id_to_activate == webview_id {
-                self.hidden_since.remove(&webview_id);
+        for webview_id in self.webviews.keys() {
+            if id_to_activate == *webview_id {
+                self.hidden_since.remove(webview_id);
             } else {
-                self.hidden_since.entry(webview_id).or_insert(now);
+                self.hidden_since.entry(*webview_id).or_insert(now);
             }
         }
         let restore = matches!(
@@ -198,7 +297,7 @@ impl WebViewCollection {
     /// The title to show for an unloaded tab.
     pub(crate) fn unloaded_title(&self, id: WebViewId) -> Option<Option<String>> {
         match self.unload_state.get(&id) {
-            Some(UnloadState::Unloaded(title)) => Some(title.clone()),
+            Some(UnloadState::Unloaded(saved)) => Some(saved.title.clone()),
             _ => None,
         }
     }
@@ -236,15 +335,6 @@ impl WebViewCollection {
         (due, next)
     }
 
-    pub(crate) fn activate_webview_by_index(&mut self, index: usize) {
-        let Some(webview_id) = self.creation_order.get(index) else {
-            // Just ignore requests to activate unknown WebViews. This can happen by pressing
-            // keyboard shortcuts in the interface.
-            return;
-        };
-        self.activate_webview(*webview_id);
-    }
-
     pub(crate) fn set_focused(&mut self, focused: bool) {
         self.has_system_focus = focused;
         if let Some(active) = self.active() {
@@ -262,8 +352,11 @@ pub(crate) enum UserInterfaceCommand {
     Reload,
     ReloadAll,
     NewWebView,
-    CloseWebView(WebViewId),
+    CloseTab(usize),
+    ActivateTab(usize),
+    ReopenClosedTab,
     NewWindow(TopLevelWebViewCreationRequest),
+    NewPrivateWindow,
 }
 
 pub(crate) struct RunningAppState {
@@ -307,6 +400,12 @@ pub(crate) struct RunningAppState {
 
     /// When to hand freed memory back to the OS after discarding pages.
     release_memory_at: Cell<Option<Instant>>,
+
+    /// When to write the session file after the open tabs changed.
+    save_session_at: Cell<Option<Instant>>,
+
+    /// The session as last read or written, to skip writing it again unchanged.
+    saved_session: RefCell<Option<Session>>,
 
     /// The [`UserContentManager`] for all `WebView`s created.
     pub(crate) user_content_manager: Rc<UserContentManager>,
@@ -383,6 +482,8 @@ impl RunningAppState {
             achieved_stable_image: Default::default(),
             last_budget_check: Default::default(),
             release_memory_at: Default::default(),
+            save_session_at: Default::default(),
+            saved_session: Default::default(),
             exit_scheduled: Default::default(),
             user_content_manager,
             experimental_preferences_enabled,
@@ -394,8 +495,9 @@ impl RunningAppState {
         self: &Rc<Self>,
         platform_window: Rc<dyn PlatformWindow>,
         creation_request: TopLevelWebViewCreationRequest,
+        private: bool,
     ) -> Rc<ServoShellWindow> {
-        let window = Rc::new(ServoShellWindow::new(platform_window.clone()));
+        let window = Rc::new(ServoShellWindow::new(platform_window.clone(), private));
         self.windows.borrow_mut().push(window.clone());
         window.create_and_activate_toplevel_webview(self.clone(), creation_request);
 
@@ -405,6 +507,75 @@ impl RunningAppState {
         }
 
         window
+    }
+
+    /// Open a window with the tabs of a saved one. Only the selected tab is loaded.
+    pub(crate) fn open_restored_window(
+        self: &Rc<Self>,
+        platform_window: Rc<dyn PlatformWindow>,
+        saved: &SessionWindow,
+    ) {
+        let url = saved.tabs[saved.active]
+            .url()
+            .expect("Session::load only keeps tabs with valid URLs");
+        let window = self.open_window(
+            platform_window,
+            TopLevelWebViewCreationRequest::WithUrl(url),
+            false,
+        );
+        window.webview_collection_mut().restore_tabs(saved);
+        window.set_needs_update();
+    }
+
+    /// Read the session to restore, if restoring is enabled.
+    pub(crate) fn load_session(&self) -> Option<Session> {
+        let session = Session::load(self.servoshell_preferences.session_file.as_ref()?)?;
+        *self.saved_session.borrow_mut() = Some(session.clone());
+        Some(session)
+    }
+
+    /// Write the open tabs of all non-private windows to the session file, if they changed.
+    fn save_session(&self) {
+        let Some(path) = &self.servoshell_preferences.session_file else {
+            return;
+        };
+        let session = Session {
+            windows: self
+                .windows
+                .borrow()
+                .iter()
+                .filter(|window| !window.is_private())
+                .map(|window| window.webview_collection().session_window())
+                .filter(|window| !window.tabs.is_empty())
+                .collect(),
+        };
+        if self.saved_session.borrow().as_ref() == Some(&session) {
+            return;
+        }
+        if let Err(error) = session.save(path) {
+            warn!("Could not save the session to {path:?}: {error}");
+        }
+        *self.saved_session.borrow_mut() = Some(session);
+    }
+
+    /// Save the session a moment after the open tabs changed, so that a burst of changes is
+    /// written once. Returns when to check again, to schedule a wakeup.
+    pub(crate) fn save_session_when_idle(&self) -> Option<Instant> {
+        self.servoshell_preferences.session_file.as_ref()?;
+        let changed = self.windows.borrow().iter().fold(false, |changed, window| {
+            window.take_session_changed() | changed
+        });
+        if changed && self.save_session_at.get().is_none() {
+            self.save_session_at
+                .set(Some(Instant::now() + SESSION_SAVE_DELAY));
+        }
+        let at = self.save_session_at.get()?;
+        if Instant::now() < at {
+            return Some(at);
+        }
+        self.save_session_at.set(None);
+        self.save_session();
+        None
     }
 
     pub(crate) fn windows<'a>(&'a self) -> Ref<'a, Vec<Rc<ServoShellWindow>>> {
@@ -557,9 +728,16 @@ impl RunningAppState {
                 return;
             }
             if matches!(result, Ok(JSValue::Boolean(false))) {
+                let saved = target
+                    .url()
+                    .map(|url| SessionTab::new(&url, target.page_title()));
+                let Some(saved) = saved else {
+                    collection.unload_state.remove(&id);
+                    return;
+                };
                 collection
                     .unload_state
-                    .insert(id, UnloadState::Unloaded(target.page_title()));
+                    .insert(id, UnloadState::Unloaded(saved));
                 drop(collection);
                 target.load(Url::parse("about:blank").expect("about:blank is valid"));
             } else {
@@ -619,11 +797,26 @@ impl RunningAppState {
 
     /// Close any [`ServoShellWindow`] that doesn't have an open [`WebView`].
     fn close_empty_windows(&self) {
+        let closing =
+            |window: &Rc<ServoShellWindow>| self.exit_scheduled.get() || window.should_close();
+        let closing_all = {
+            let windows = self.windows.borrow();
+            !windows.is_empty() && windows.iter().all(closing)
+        };
+        // Save the windows that are closing because the application exits, so they come back
+        // on the next start.
+        if closing_all {
+            self.save_session();
+            self.save_session_at.set(None);
+        }
+
         let mut move_focus = false;
+        let mut closed_any = false;
         self.windows.borrow_mut().retain(|window| {
-            if !self.exit_scheduled.get() && !window.should_close() {
+            if !closing(window) {
                 return true;
             }
+            closed_any = true;
 
             if let Some(focused_window) = self.focused_window() &&
                 Rc::ptr_eq(window, &focused_window)
@@ -633,6 +826,10 @@ impl RunningAppState {
             }
             false
         });
+        if closed_any && !closing_all && self.save_session_at.get().is_none() {
+            self.save_session_at
+                .set(Some(Instant::now() + SESSION_SAVE_DELAY));
+        }
 
         // If the platform doesn't manage focus, then focus the most recently opened
         // window.
@@ -1000,7 +1197,9 @@ impl WebViewDelegate for RunningAppState {
         // An unloaded tab has committed about:blank: free the page it replaced, which the
         // back-forward cache would otherwise keep alive.
         if status == LoadStatus::Complete &&
-            webview.url().is_some_and(|url| url.as_str() == "about:blank") &&
+            webview
+                .url()
+                .is_some_and(|url| url.as_str() == "about:blank") &&
             window
                 .webview_collection()
                 .unloaded_title(webview.id())

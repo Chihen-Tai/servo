@@ -94,6 +94,11 @@ pub(crate) struct ServoShellPreferences {
     /// Unload the least recently shown background tab while the process footprint exceeds
     /// this many bytes. `None` disables it.
     pub tab_memory_budget: Option<u64>,
+    /// Where to save the open windows and tabs, to restore them on the next start. `None`
+    /// disables both saving and restoring.
+    pub session_file: Option<PathBuf>,
+    /// Whether the first window uses private browsing.
+    pub private_window: bool,
     /// Where to load userscripts from, if any.
     /// and if the option isn't passed userscripts won't be loaded.
     pub userscripts_directory: Option<PathBuf>,
@@ -134,6 +139,8 @@ impl Default for ServoShellPreferences {
             exit_after_stable_image: false,
             unload_tabs_after: Some(std::time::Duration::from_secs(30 * 60)),
             tab_memory_budget: default_tab_memory_budget(),
+            session_file: None,
+            private_window: false,
             userscripts_directory: None,
             user_stylesheets: Default::default(),
             webdriver_port: Cell::new(None),
@@ -460,6 +467,19 @@ struct CmdArgs {
     #[bpaf(long, argument("MB"))]
     tab_memory_budget_mb: Option<u64>,
 
+    /// Restore the windows and tabs of the previous session and keep saving them. This is the
+    /// default, unless a URL is given or WebDriver or headless mode is used.
+    #[bpaf(long)]
+    restore_session: bool,
+
+    /// Neither restore nor save the windows and tabs of the session.
+    #[bpaf(long)]
+    no_restore_session: bool,
+
+    /// Open the first window in private browsing mode.
+    #[bpaf(long)]
+    private_window: bool,
+
     // Use ipc_channel in singleprocess mode.
     #[bpaf(short('I'), long("force-ipc"))]
     force_ipc: bool,
@@ -611,8 +631,8 @@ struct CmdArgs {
     zealous_gc: bool,
 
     /// The url we should load.
-    #[bpaf(positional("URL"), fallback(String::from("https://www.servo.org")))]
-    url: String,
+    #[bpaf(positional("URL"))]
+    url: Option<String>,
 }
 
 fn update_preferences_from_command_line_arguments(
@@ -746,8 +766,21 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         log::error!("Memory reporting only works with tracing and tracing-hitrace enabled.");
     }
 
+    let restore_session = cmd_args.restore_session ||
+        !(cmd_args.no_restore_session ||
+            cmd_args.private_window ||
+            cmd_args.url.is_some() ||
+            cmd_args.webdriver_port.is_some() ||
+            cmd_args.headless);
+    let session_file = config_dir
+        .as_ref()
+        .filter(|_| restore_session)
+        .map(|config_dir| config_dir.join("session.json"));
+
     let servoshell_preferences = ServoShellPreferences {
-        url: Some(cmd_args.url),
+        url: Some(cmd_args.url.unwrap_or_else(|| "servo:newtab".into())),
+        session_file,
+        private_window: cmd_args.private_window,
         no_native_titlebar: cmd_args.no_native_titlebar,
         device_pixel_ratio_override: cmd_args.device_pixel_ratio,
         clean_shutdown: cmd_args.clean_shutdown,

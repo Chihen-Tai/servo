@@ -19,7 +19,8 @@ use servo::{
 use url::Url;
 
 use crate::parser::location_bar_input_to_url;
-use crate::running_app_state::{RunningAppState, UserInterfaceCommand, WebViewCollection};
+use crate::running_app_state::{RunningAppState, Tab, UserInterfaceCommand, WebViewCollection};
+use crate::session::SessionTab;
 
 // This should vary by zoom level and maybe actual text size (focused or under cursor)
 #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
@@ -80,7 +81,16 @@ pub(crate) struct ServoShellWindow {
     pending_favicon_loads: RefCell<Vec<WebViewId>>,
     /// Pending [`UserInterfaceCommand`] that have yet to be processed by the main loop.
     pending_commands: RefCell<Vec<UserInterfaceCommand>>,
+    /// Whether this window uses private browsing. Its tabs are never saved to the session.
+    private: bool,
+    /// Recently closed tabs and where they were, most recent last, to reopen them.
+    closed_tabs: RefCell<Vec<(usize, SessionTab)>>,
+    /// Whether the tabs may have changed since the session was last saved.
+    session_changed: Cell<bool>,
 }
+
+/// How many closed tabs a window remembers.
+const MAX_CLOSED_TABS: usize = 10;
 
 pub(crate) enum TopLevelWebViewCreationRequest {
     WithUrl(Url),
@@ -88,8 +98,11 @@ pub(crate) enum TopLevelWebViewCreationRequest {
 }
 
 impl ServoShellWindow {
-    pub(crate) fn new(platform_window: Rc<dyn PlatformWindow>) -> Self {
+    pub(crate) fn new(platform_window: Rc<dyn PlatformWindow>, private: bool) -> Self {
         Self {
+            private,
+            closed_tabs: Default::default(),
+            session_changed: Default::default(),
             webview_collection: Default::default(),
             platform_window,
             close_scheduled: Default::default(),
@@ -132,6 +145,7 @@ impl ServoShellWindow {
             },
         };
         webview_builder = webview_builder
+            .private(self.private)
             .hidpi_scale_factor(self.platform_window.hidpi_scale_factor())
             .user_content_manager(state.user_content_manager.clone())
             .delegate(state.clone());
@@ -181,6 +195,15 @@ impl ServoShellWindow {
 
     pub(crate) fn set_needs_update(&self) {
         self.needs_update.set(true);
+        self.session_changed.set(true);
+    }
+
+    pub(crate) fn take_session_changed(&self) -> bool {
+        self.session_changed.take()
+    }
+
+    pub(crate) fn is_private(&self) -> bool {
+        self.private
     }
 
     pub(crate) fn set_needs_repaint(&self) {
@@ -204,7 +227,15 @@ impl ServoShellWindow {
     }
 
     pub(crate) fn webview_ids(&self) -> Vec<WebViewId> {
-        self.webview_collection.borrow().creation_order.clone()
+        self.webview_collection
+            .borrow()
+            .all_in_creation_order()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    pub(crate) fn tab_count(&self) -> usize {
+        self.webview_collection.borrow().tabs().len()
     }
 
     /// Returns all [`WebView`]s in creation order.
@@ -230,20 +261,62 @@ impl ServoShellWindow {
         self.set_needs_update();
     }
 
+    /// Activate the tab at `index`. A restored tab is loaded on the next spin of the event loop.
     #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
     pub(crate) fn activate_webview_by_index(&self, index_to_activate: usize) {
-        self.webview_collection
-            .borrow_mut()
-            .activate_webview_by_index(index_to_activate);
-        self.set_needs_update();
+        let tab = self
+            .webview_collection
+            .borrow()
+            .tabs()
+            .get(index_to_activate)
+            .cloned();
+        match tab {
+            Some(Tab::Live(id)) => self.activate_webview(id),
+            Some(Tab::Restored(_)) => self
+                .queue_user_interface_command(UserInterfaceCommand::ActivateTab(index_to_activate)),
+            // Just ignore requests to activate unknown tabs. This can happen by pressing
+            // keyboard shortcuts in the interface.
+            None => {},
+        }
     }
 
     #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
     pub(crate) fn get_active_webview_index(&self) -> Option<usize> {
-        let active_id = self.webview_collection.borrow().active_id()?;
-        self.webviews()
-            .iter()
-            .position(|webview| webview.0 == active_id)
+        let collection = self.webview_collection.borrow();
+        collection.index_of(collection.active_id()?)
+    }
+
+    /// Activate the tab at `index`, giving a restored tab its [`WebView`] first.
+    fn activate_tab(self: &Rc<Self>, state: &Rc<RunningAppState>, index: usize) {
+        let tab = self.webview_collection.borrow().tabs().get(index).cloned();
+        match tab {
+            Some(Tab::Live(id)) => self.activate_webview(id),
+            Some(Tab::Restored(saved)) => {
+                let Some(url) = saved.url() else {
+                    return;
+                };
+                let webview = self.create_toplevel_webview(
+                    state.clone(),
+                    TopLevelWebViewCreationRequest::WithUrl(url),
+                );
+                self.webview_collection_mut()
+                    .move_tab(webview.id(), index, true);
+                self.activate_webview(webview.id());
+            },
+            None => {},
+        }
+    }
+
+    /// Remember a closed tab so that it can be reopened.
+    fn remember_closed_tab(&self, index: usize, saved: Option<SessionTab>) {
+        let Some(saved) = saved.filter(SessionTab::has_content) else {
+            return;
+        };
+        let mut closed_tabs = self.closed_tabs.borrow_mut();
+        if closed_tabs.len() == MAX_CLOSED_TABS {
+            closed_tabs.remove(0);
+        }
+        closed_tabs.push((index, saved));
     }
 
     pub(crate) fn update_and_request_repaint_if_necessary(&self, state: &RunningAppState) {
@@ -265,9 +338,20 @@ impl ServoShellWindow {
     /// the close notification via the [`WebViewDelegate`] later.
     pub(crate) fn close_webview(&self, webview_id: WebViewId) {
         let mut webview_collection = self.webview_collection.borrow_mut();
-        if webview_collection.remove(webview_id).is_none() {
+        let saved = webview_collection.saved_tab(webview_id);
+        let Some(index) = webview_collection.index_of(webview_id) else {
             return;
+        };
+        webview_collection.remove(webview_id);
+        let tab_count = webview_collection.tabs().len();
+        if webview_collection.active_id().is_none() && tab_count > 0 {
+            // The tab taking the closed tab's place has yet to be loaded.
+            self.queue_user_interface_command(UserInterfaceCommand::ActivateTab(
+                index.min(tab_count - 1),
+            ));
         }
+        drop(webview_collection);
+        self.remember_closed_tab(index, saved);
         self.platform_window
             .dismiss_embedder_controls_for_webview(webview_id);
 
@@ -390,9 +474,34 @@ impl ServoShellWindow {
                         TopLevelWebViewCreationRequest::WithUrl(url),
                     );
                 },
-                UserInterfaceCommand::CloseWebView(id) => {
+                UserInterfaceCommand::CloseTab(index) => {
                     self.set_needs_update();
-                    self.close_webview(id);
+                    let tab = self.webview_collection.borrow().tabs().get(index).cloned();
+                    match tab {
+                        Some(Tab::Live(id)) => self.close_webview(id),
+                        Some(Tab::Restored(_)) => {
+                            let saved = self.webview_collection_mut().remove_restored(index);
+                            self.remember_closed_tab(index, saved);
+                        },
+                        None => {},
+                    }
+                },
+                UserInterfaceCommand::ActivateTab(index) => {
+                    self.activate_tab(state, index);
+                },
+                UserInterfaceCommand::ReopenClosedTab => {
+                    let Some((index, saved)) = self.closed_tabs.borrow_mut().pop() else {
+                        continue;
+                    };
+                    let Some(url) = saved.url() else {
+                        continue;
+                    };
+                    let webview = self.create_and_activate_toplevel_webview(
+                        state.clone(),
+                        TopLevelWebViewCreationRequest::WithUrl(url),
+                    );
+                    self.webview_collection_mut()
+                        .move_tab(webview.id(), index, false);
                 },
                 UserInterfaceCommand::NewWindow(creation_request) => {
                     let Some(create_platform_window) = create_platform_window else {
@@ -405,7 +514,18 @@ impl ServoShellWindow {
                         },
                     };
                     let platform_window = create_platform_window(url);
-                    state.open_window(platform_window, creation_request);
+                    state.open_window(platform_window, creation_request, false);
+                },
+                UserInterfaceCommand::NewPrivateWindow => {
+                    let Some(create_platform_window) = create_platform_window else {
+                        continue;
+                    };
+                    let url = Url::parse("servo:newtab").expect("Should always be able to parse");
+                    state.open_window(
+                        create_platform_window(url.clone()),
+                        TopLevelWebViewCreationRequest::WithUrl(url),
+                        true,
+                    );
                 },
             }
         }

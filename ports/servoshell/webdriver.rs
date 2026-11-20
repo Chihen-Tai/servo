@@ -171,6 +171,7 @@ impl RunningAppState {
                             let window = self.open_window(
                                 create_platform_window(url.clone()),
                                 TopLevelWebViewCreationRequest::WithUrl(url),
+                                false,
                             );
                             window
                                 .active_webview()
