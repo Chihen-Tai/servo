@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use servo_config::pref;
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
@@ -91,6 +92,7 @@ use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::domexception::{DOMErrorName, DOMException};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
+use crate::dom::window::Window;
 
 pub(crate) enum BaseAudioContextOptions {
     AudioContext(RealTimeAudioContextOptions),
@@ -132,6 +134,8 @@ pub(crate) struct BaseAudioContext {
     /// been "closed()".
     state: Cell<AudioContextState>,
     channel_count: u32,
+    /// Offline contexts render to a buffer and are not subject to the autoplay policy.
+    is_offline: bool,
 }
 
 impl BaseAudioContext {
@@ -139,6 +143,7 @@ impl BaseAudioContext {
         options: BaseAudioContextOptions,
         pipeline_id: PipelineId,
     ) -> Fallible<BaseAudioContext> {
+        let is_offline = matches!(options, BaseAudioContextOptions::OfflineAudioContext(_));
         let (sample_rate, channel_count) = match options {
             BaseAudioContextOptions::AudioContext(ref opt) => (opt.sample_rate, 2),
             BaseAudioContextOptions::OfflineAudioContext(ref opt) => {
@@ -163,6 +168,7 @@ impl BaseAudioContext {
             sample_rate,
             state: Cell::new(AudioContextState::Suspended),
             channel_count: channel_count.into(),
+            is_offline,
         })
     }
 
@@ -184,8 +190,15 @@ impl BaseAudioContext {
     }
 
     // https://webaudio.github.io/web-audio-api/#allowed-to-start
+    // Like Firefox and Chrome, a realtime context only starts once the page has had user
+    // activation, so pages cannot keep the audio device (and its wakeups) busy unprompted.
     pub(crate) fn is_allowed_to_start(&self) -> bool {
-        self.state.get() == AudioContextState::Suspended
+        self.state.get() == AudioContextState::Suspended &&
+            (self.is_offline ||
+                !pref!(media_autoplay_webaudio_requires_user_activation) ||
+                self.global()
+                    .downcast::<Window>()
+                    .is_none_or(Window::has_sticky_activation))
     }
 
     fn push_pending_resume_promise(&self, promise: &RootedPromise) {
