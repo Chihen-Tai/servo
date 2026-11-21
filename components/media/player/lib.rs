@@ -11,6 +11,7 @@ extern crate servo_media_traits;
 pub mod audio;
 pub mod context;
 pub mod metadata;
+pub mod mse;
 pub mod video;
 
 use malloc_size_of::MallocSizeOf;
@@ -96,6 +97,9 @@ pub enum StreamType {
     Stream,
     /// The stream is seekable.
     Seekable,
+    /// Coded frames come from the track buffers of a Media Source Extensions
+    /// `MediaSource`, see [`Player::set_media_source`].
+    MediaSource,
 }
 
 pub trait Player: Send + MediaInstance + MallocSizeOf {
@@ -133,4 +137,19 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
     fn render_use_gl(&self) -> bool;
     fn set_audio_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
     fn set_video_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
+    /// Starts playing the track buffers of a media source. Only valid for players
+    /// constructed with `StreamType::MediaSource`, once every track is known.
+    fn set_media_source(
+        &self,
+        _store: std::sync::Arc<std::sync::Mutex<mse::MediaSourceStore>>,
+    ) -> Result<(), PlayerError> {
+        Err(PlayerError::Backend(
+            "Media Source Extensions are not supported".into(),
+        ))
+    }
+    /// Frees the decoders and the audio device of a paused player. Playback resumes
+    /// from the same position on the next `play()`.
+    fn release_decoders(&self) -> Result<(), PlayerError> {
+        Ok(())
+    }
 }

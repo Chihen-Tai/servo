@@ -37,6 +37,7 @@
 "gstaudiobuffersplit",
 "gstdtls",
 "gstid3tag",
+"gstopusparse",
 "gstproxy",
 "gstvideoparsersbad",
 "gstwebrtc",
