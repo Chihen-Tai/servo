@@ -61,6 +61,9 @@ pub(crate) struct ExtensionState {
     stylesheets: Vec<(String, String, ServoArc<Stylesheet>)>,
     /// Content scripts up to this stage have run: 0 none, 1 start, 2 end, 3 idle.
     stage: u8,
+    /// The document `stage` is about (its address, for identity only): a frame's initial
+    /// about:blank and the document that replaces it share one Window.
+    stage_document: usize,
 }
 
 #[derive(JSTraceable, MallocSizeOf)]
@@ -147,6 +150,11 @@ fn run_content_scripts(
     loop {
         let next = {
             let mut state = document.window().extension_state().borrow_mut();
+            let this_document = document as *const Document as usize;
+            if state.stage_document != this_document {
+                state.stage_document = this_document;
+                state.stage = 0;
+            }
             if state.stage >= stage {
                 return;
             }
