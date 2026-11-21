@@ -470,6 +470,11 @@ pub(crate) struct Window {
     /// When this [`Window`] was last throttled, while it is.
     throttled_since: Cell<Option<Instant>>,
 
+    /// The window rectangle last fetched from the embedder, and when.
+    #[no_trace]
+    #[ignore_malloc_size_of = "Plain data"]
+    client_window_cache: Cell<Option<(Instant, DeviceIndependentIntRect)>>,
+
     /// Whether the shrinking garbage collection for this throttled [`Window`] is still due.
     needs_hidden_shrink: Cell<bool>,
 
@@ -2321,6 +2326,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         let dpr = self.device_pixel_ratio();
         let size = Size2D::new(width, height).to_f32() * dpr;
         self.send_to_embedder(EmbedderMsg::ResizeTo(self.webview_id(), size.to_i32()));
+        self.client_window_cache.set(None);
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-window-resizeby>
@@ -2338,6 +2344,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         let point = Point2D::new(x, y).to_f32() * dpr;
         let msg = EmbedderMsg::MoveTo(self.webview_id(), point.to_i32());
         self.send_to_embedder(msg);
+        self.client_window_cache.set(None);
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-window-moveby>
@@ -2813,12 +2820,26 @@ impl Window {
         self.viewport_details.get().hidpi_scale_factor
     }
 
+    /// The window rectangle (screenX, outerWidth, ...). Fetching it is a synchronous round trip
+    /// to the embedder's main thread, which may be busy painting, so a value is reused for
+    /// 250 ms: pages read screenX/screenY on every animation frame (Speedometer's
+    /// Perf-Dashboard spent 8-10% of its time waiting here). Chrome's renderer also answers
+    /// from a copy the browser updates asynchronously.
+    // ponytail: up to 250 ms stale while the window moves; push window moves from the
+    // embedder if a page needs exact values.
     fn client_window(&self) -> DeviceIndependentIntRect {
+        if let Some((fetched, rect)) = self.client_window_cache.get() &&
+            fetched.elapsed() < Duration::from_millis(250)
+        {
+            return rect;
+        }
         let (sender, receiver) = generic_channel::channel().expect("Failed to create IPC channel!");
 
         self.send_to_embedder(EmbedderMsg::GetWindowRect(self.webview_id(), sender));
 
-        receiver.recv().unwrap_or_default()
+        let rect = receiver.recv().unwrap_or_default();
+        self.client_window_cache.set(Some((Instant::now(), rect)));
+        rect
     }
 
     /// Prepares to tick animations and then does a reflow which also advances the
@@ -4433,6 +4454,7 @@ impl Window {
             player_context,
             throttled: Cell::new(false),
             throttled_since: Default::default(),
+            client_window_cache: Default::default(),
             needs_hidden_shrink: Cell::new(false),
             frozen: Cell::new(false),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
