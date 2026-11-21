@@ -1481,6 +1481,19 @@ impl HTMLElementMethods<crate::DomTypeHolder> for HTMLElement {
         // 1. If the allow focus steps given this's node document return false, then return.
         // TODO: Implement this.
 
+        // Focusing the element that already has focus does nothing, not even scrolling. This is
+        // Gecko's `nsFocusManager::CanSkipFocus` (Element::Focus): it avoids the style and layout
+        // flush that checking focusability needs, which frameworks pay on every re-render.
+        if self
+            .owner_document()
+            .focus_handler()
+            .focused_area()
+            .element()
+            .is_some_and(|element| element == self.upcast::<Element>())
+        {
+            return;
+        }
+
         // 2. Run the focusing steps for this.
         if !self
             .upcast::<Node>()

@@ -48,9 +48,16 @@ impl ServoshellGamepadDelegate {
                     handle.gamepads().map(|(id, _)| id).collect();
 
                 loop {
-                    while let Some(event) =
-                        handle.next_event_blocking(Some(Duration::from_millis(100)))
-                    {
+                    // Haptic requests are only serviced between events, so poll while a gamepad
+                    // is connected. With none connected there is nothing to vibrate: block until
+                    // gilrs reports a connection instead of waking 10 times a second forever.
+                    while let Some(event) = {
+                        let timeout = handle
+                            .gamepads()
+                            .next()
+                            .map(|_| Duration::from_millis(100));
+                        handle.next_event_blocking(timeout)
+                    } {
                         let id: usize = event.id.into();
                         let gamepad = handle.gamepad(event.id);
                         let name = gamepad.name();
