@@ -1350,12 +1350,20 @@ impl LayoutThread {
             ua_or_user: &shared_locks.ua_or_user.read(),
         };
 
-        let rayon_pool = STYLE_THREAD_POOL.lock();
-        let rayon_pool = rayon_pool.pool();
-        let rayon_pool = rayon_pool
+        let pool = STYLE_THREAD_POOL.lock();
+        let pool = pool.pool();
+        // A relayout reuses the cached fragments of clean boxes, so it is usually far smaller
+        // than the document, and handing it to the pool and waiting for it costs more than it
+        // saves. Only layouts that are likely to redo everything (the first one, or after a
+        // viewport, device or stylesheet change) go to the pool.
+        let full_layout = self.fragment_tree.borrow().is_none() ||
+            self.device_has_changed ||
+            reflow_request.stylesheets_changed();
+        let rayon_pool = pool.as_ref().filter(|_| {
+            full_layout && element_count as u64 >= pref!(layout_parallel_layout_min_elements)
+        });
+        let style_rayon_pool = pool
             .as_ref()
-            .filter(|_| element_count as u64 >= pref!(layout_parallel_layout_min_elements));
-        let style_rayon_pool = rayon_pool
             .filter(|_| element_count as u64 >= pref!(layout_parallel_style_min_elements));
 
         let device_has_changed = std::mem::replace(&mut self.device_has_changed, false);
