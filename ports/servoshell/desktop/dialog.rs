@@ -56,6 +56,9 @@ pub enum Dialog {
     },
     ContextMenu {
         menu: Option<ContextMenu>,
+        /// Items added by extensions (`contextMenus`), shown after the built-in ones.
+        extension_items: Vec<crate::extensions::host::MenuEntry>,
+        webview_id: servo::WebViewId,
     },
 }
 
@@ -638,10 +641,11 @@ impl Dialog {
 
                 is_open
             },
-            Dialog::ContextMenu { menu } => {
+            Dialog::ContextMenu { menu, extension_items, webview_id } => {
                 let mut is_open = true;
                 if let Some(context_menu) = menu {
                     let mut selected_action = None;
+                    let mut selected_extension_item = None;
                     let rect =
                         Self::webview_rect_to_egui_rect(ctx, webview_rect, context_menu.position());
 
@@ -703,8 +707,37 @@ impl Dialog {
                                         },
                                     }
                                 }
+                                if !extension_items.is_empty() {
+                                    ui.separator();
+                                }
+                                for (index, entry) in extension_items.iter().enumerate() {
+                                    let button = Button::new(
+                                        RichText::new(&entry.title).color(ui.visuals().strong_text_color()),
+                                    )
+                                    .corner_radius(CornerRadius::ZERO)
+                                    .wrap_mode(egui::TextWrapMode::Extend)
+                                    .min_size(Vec2 {
+                                        x: MINIMUM_UI_ELEMENT_WIDTH,
+                                        y: 0.0,
+                                    });
+                                    if ui.add(button).clicked() {
+                                        selected_extension_item = Some(index);
+                                        ui.close();
+                                    }
+                                }
                             })
                         });
+
+                    if let Some(index) = selected_extension_item &&
+                        let Some(context_menu) = menu.take()
+                    {
+                        crate::extensions::host::context_menu_clicked(
+                            &extension_items[index],
+                            *webview_id,
+                            context_menu.element_info(),
+                        );
+                        return false;
+                    }
 
                     if response.response.clicked_elsewhere() {
                         is_open = false;
@@ -735,8 +768,13 @@ impl Dialog {
         }
     }
 
-    pub(crate) fn new_context_menu(menu: ContextMenu) -> Dialog {
-        Dialog::ContextMenu { menu: Some(menu) }
+    pub(crate) fn new_context_menu(menu: ContextMenu, webview_id: servo::WebViewId) -> Dialog {
+        let extension_items = crate::extensions::host::context_menu_items(webview_id, menu.element_info());
+        Dialog::ContextMenu {
+            menu: Some(menu),
+            extension_items,
+            webview_id,
+        }
     }
 
     fn webview_rect_to_egui_rect(

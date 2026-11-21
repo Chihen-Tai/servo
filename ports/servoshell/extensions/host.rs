@@ -366,6 +366,173 @@ pub(crate) fn popup_closed(webview_id: WebViewId) {
     host.disconnect_ports_of(webview_id);
 }
 
+/// Show an extension notification through the OS.
+// ponytail: macOS posts it with `osascript` (Script Editor's notification permission; works
+// for an unbundled binary, unlike UNUserNotificationCenter); no click/close events. Elsewhere
+// it is logged. Use the native notification APIs once Ferrate ships as a signed bundle.
+fn show_notification(extension: &str, title: &str, message: &str) {
+    info!("extension notification from {extension}: {title} - {message}");
+    #[cfg(target_os = "macos")]
+    {
+        // Strings go in as arguments, never into the script text.
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", "on run argv", "-e", "display notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv)", "-e", "end run"])
+            .args([extension, title, message])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
+/// The extension command bound to this key press, if any: (extension, command name).
+/// `suggested_key` (its `mac` entry on macOS, where `Ctrl` means Command, as in Chrome).
+pub(crate) fn command_for_key(event: &servo::KeyboardEvent) -> Option<(String, String)> {
+    if !active() || event.event.state != servo::KeyState::Down || event.event.repeat {
+        return None;
+    }
+    let code = event.event.code.to_string();
+    let mods = event.event.modifiers;
+    super::with(|extensions| {
+        extensions.enabled().find_map(|extension| {
+            extension.manifest.commands.iter().find_map(|(name, command)| {
+                let shortcut = if cfg!(target_os = "macos") {
+                    command.suggested_key_mac.as_ref().or(command.suggested_key_default.as_ref())
+                } else {
+                    command.suggested_key_default.as_ref()
+                }?;
+                shortcut_matches(shortcut, &code, mods).then(|| (extension.record.id.clone(), name.clone()))
+            })
+        })
+    })
+    .flatten()
+}
+
+/// Whether `shortcut` ("Ctrl+Shift+Y", "Alt+Comma", "MacCtrl+Shift+E", ...) is this key press.
+fn shortcut_matches(shortcut: &str, code: &str, mods: servo::Modifiers) -> bool {
+    use servo::Modifiers as M;
+    let mac = cfg!(target_os = "macos");
+    let mut want = M::empty();
+    let mut key_code = None;
+    for part in shortcut.split('+').map(str::trim) {
+        match part {
+            "Ctrl" => want |= if mac { M::META } else { M::CONTROL },
+            "MacCtrl" => want |= M::CONTROL,
+            "Command" => want |= M::META,
+            "Alt" | "Option" => want |= M::ALT,
+            "Shift" => want |= M::SHIFT,
+            key => {
+                key_code = Some(match key {
+                    "Comma" => "Comma".to_owned(),
+                    "Period" => "Period".to_owned(),
+                    "Space" => "Space".to_owned(),
+                    "Up" | "Down" | "Left" | "Right" => format!("Arrow{key}"),
+                    "Home" | "End" | "PageUp" | "PageDown" | "Insert" | "Delete" => key.to_owned(),
+                    k if k.len() == 1 && k.chars().all(|c| c.is_ascii_digit()) => format!("Digit{k}"),
+                    k if k.len() == 1 => format!("Key{}", k.to_ascii_uppercase()),
+                    k => k.to_owned(), // F1..F12, MediaNextTrack, ...
+                })
+            },
+        }
+    }
+    let relevant = M::META | M::CONTROL | M::ALT | M::SHIFT;
+    key_code.is_some_and(|k| k == code) && (mods & relevant) == want
+}
+
+/// Run an extension command: the `_execute_*action` commands open the action, others fire
+/// `commands.onCommand` in the background.
+pub(crate) fn run_command(ext: &str, name: &str, active: Option<WebViewId>) {
+    if matches!(name, "_execute_action" | "_execute_browser_action" | "_execute_page_action") {
+        crate::desktop::extensions_ui::request_popup(ext);
+        return;
+    }
+    let host = host();
+    let tab = active.map(|id| host.tab_json_for(id)).unwrap_or(Value::Null);
+    host.send_to_background(ext, json!({"type": "event", "name": "commands.onCommand", "args": [name, tab]}).to_string());
+}
+
+/// An extension's item in the page context menu.
+pub(crate) struct MenuEntry {
+    pub ext: String,
+    pub id: Value,
+    pub title: String,
+}
+
+/// The `contextMenus` items that apply to a context menu opened in `webview_id`: top-level,
+/// visible items whose `contexts`, `documentUrlPatterns` and `targetUrlPatterns` match.
+// ponytail: no submenus (children are skipped), checkbox/radio state or `%s` selection text;
+// add them when an extension needs more than a flat list.
+pub(crate) fn context_menu_items(webview_id: WebViewId, info: &servo::ContextMenuElementInformation) -> Vec<MenuEntry> {
+    if !active() {
+        return vec![];
+    }
+    use servo::ContextMenuElementInformationFlags as F;
+    let host = host();
+    let page_url = host.webview(webview_id).and_then(|w| w.url());
+    let mut contexts = vec!["all"];
+    for (flag, name) in [(F::Link, "link"), (F::Image, "image"), (F::EditableText, "editable"), (F::Selection, "selection")] {
+        if info.flags.contains(flag) {
+            contexts.push(name);
+        }
+    }
+    if contexts.len() == 1 {
+        contexts.push("page");
+    }
+    let target = info.link_url.as_ref().or(info.image_url.as_ref());
+    let names: HashMap<String, String> = super::with(|e| e.enabled().map(|x| (x.record.id.clone(), x.name().to_owned())).collect()).unwrap_or_default();
+    let menus = host.menus.borrow();
+    let mut entries = vec![];
+    for (ext, items) in menus.iter().filter(|(ext, _)| names.contains_key(*ext)) {
+        for item in items {
+            if !menu_item_applies(item, &contexts, page_url.as_ref(), target) {
+                continue;
+            }
+            let title = item["title"].as_str().unwrap_or_else(|| names[ext].as_str()).replace("%s", "");
+            entries.push(MenuEntry { ext: ext.clone(), id: item["id"].clone(), title });
+        }
+    }
+    entries
+}
+
+/// Whether a `contextMenus.create` item shows in a menu for `contexts` ("all", "page", "link",
+/// ...) on `page_url`, with `target` the link or image URL.
+fn menu_item_applies(item: &Value, contexts: &[&str], page_url: Option<&Url>, target: Option<&Url>) -> bool {
+    let matches = |patterns: &Value, url: Option<&Url>| {
+        patterns.as_array().is_none_or(|patterns| {
+            url.is_some_and(|url| {
+                patterns.iter().filter_map(|p| p.as_str()).filter_map(|p| servo::match_pattern::MatchPattern::parse(p).ok()).any(|p| p.matches(url))
+            })
+        })
+    };
+    let item_contexts = item["contexts"].as_array().map(|c| c.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>()).unwrap_or_else(|| vec!["page"]);
+    item["parentId"].is_null() &&
+        item["type"] != "separator" &&
+        item["visible"] != false &&
+        item["enabled"] != false &&
+        item_contexts.iter().any(|c| contexts.contains(c)) &&
+        matches(&item["documentUrlPatterns"], page_url) &&
+        (target.is_none() || matches(&item["targetUrlPatterns"], target))
+}
+
+/// The user chose an extension's context menu item: `contextMenus.onClicked` in its background.
+pub(crate) fn context_menu_clicked(entry: &MenuEntry, webview_id: WebViewId, info: &servo::ContextMenuElementInformation) {
+    let host = host();
+    let tab = host.tab_json_for(webview_id);
+    let mut click = json!({
+        "menuItemId": entry.id,
+        "pageUrl": host.webview(webview_id).and_then(|w| w.url()).map(|u| u.to_string()),
+        "frameId": 0,
+        "editable": info.flags.contains(servo::ContextMenuElementInformationFlags::EditableText),
+    });
+    if let Some(link) = &info.link_url {
+        click["linkUrl"] = json!(link.as_str());
+    }
+    if let Some(image) = &info.image_url {
+        click["srcUrl"] = json!(image.as_str());
+        click["mediaType"] = json!("image");
+    }
+    host.send_to_background(&entry.ext, json!({"type": "event", "name": "contextMenus.onClicked", "args": [click, tab]}).to_string());
+}
+
 /// The delegate of background, offscreen and popup `WebView`s.
 pub(crate) struct ExtensionWebViewDelegate;
 
@@ -1086,7 +1253,14 @@ impl Host {
                 self.menus.borrow_mut().entry(ext.to_owned()).or_default().push(arg(0));
                 ok(Value::Null)
             },
-            "contextMenus.update" => ok(Value::Null),
+            "contextMenus.update" => {
+                if let Some(item) = self.menus.borrow_mut().get_mut(ext).and_then(|m| m.iter_mut().find(|m| m["id"] == arg(0))) {
+                    for (k, v) in arg(1).as_object().cloned().unwrap_or_default() {
+                        item[k] = v;
+                    }
+                }
+                ok(Value::Null)
+            },
             "contextMenus.remove" => {
                 if let Some(menus) = self.menus.borrow_mut().get_mut(ext) {
                     menus.retain(|m| m["id"] != arg(0));
@@ -1099,7 +1273,8 @@ impl Host {
             },
             "notifications.create" => {
                 let id = arg(0).as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("n{}", self.next()));
-                info!("extension notification from {ext}: {} - {}", arg(1)["title"].as_str().unwrap_or_default(), arg(1)["message"].as_str().unwrap_or_default());
+                let name = super::with(|e| e.get(ext).map(|x| x.name().to_owned())).flatten().unwrap_or_default();
+                show_notification(&name, arg(1)["title"].as_str().unwrap_or_default(), arg(1)["message"].as_str().unwrap_or_default());
                 ok(json!(id))
             },
             "notifications.clear" => ok(json!(true)),

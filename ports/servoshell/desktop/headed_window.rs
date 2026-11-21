@@ -365,6 +365,10 @@ impl HeadedWindow {
         let Some(active_webview) = window.active_webview() else {
             return false;
         };
+        if let Some((ext, command)) = crate::extensions::host::command_for_key(key_event) {
+            crate::extensions::host::run_command(&ext, &command, Some(active_webview.id()));
+            return true;
+        }
 
         let cycle_tab = |forward: bool| {
             if let Some(index) = window.get_active_webview_index() {
@@ -1239,7 +1243,7 @@ impl PlatformWindow for HeadedWindow {
                 self.add_dialog(webview_id, Dialog::new_simple_dialog(simple_dialog));
             },
             EmbedderControl::ContextMenu(prompt) => {
-                self.add_dialog(webview_id, Dialog::new_context_menu(prompt));
+                self.add_dialog(webview_id, Dialog::new_context_menu(prompt, webview_id));
             },
         }
     }
