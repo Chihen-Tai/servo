@@ -592,8 +592,23 @@ impl OneshotTimers {
             .set_min_duration(Duration::from_millis(min_duration_ms));
     }
 
+    /// Stop throttling, and pull the pending JS timers that were padded while throttled back to
+    /// their own deadlines, so a shown (or unfrozen) page does not wait out up to two aligned
+    /// background periods.
     pub(crate) fn speed_up(&self) {
         self.js_timers.remove_min_duration();
+        let mut changed = false;
+        for timer in self.timers.borrow_mut().iter_mut() {
+            if let OneshotTimerOrJsCallback::Js(task) = &mut timer.callback {
+                let padding = std::mem::take(&mut task.data.padding);
+                timer.data.scheduled_for -= padding;
+                changed |= !padding.is_zero();
+            }
+        }
+        if changed {
+            self.timers.borrow_mut().make_contiguous().sort();
+            self.schedule_timer_call();
+        }
     }
 
     pub(crate) fn suspend(&self) {
@@ -741,6 +756,8 @@ pub(crate) struct JsTimerTaskData {
     nesting_level: u32,
     duration: Duration,
     is_user_interacting: bool,
+    /// How much throttling added to this timer's delay.
+    padding: Duration,
 }
 
 // Holder for the various JS values associated with setTimeout
@@ -897,6 +914,7 @@ impl JsTimers {
             is_user_interacting: ScriptThread::is_user_interacting(),
             nesting_level: 0,
             duration: Duration::ZERO,
+            padding: Duration::ZERO,
         };
 
         // Step 4. If timeout is less than 0, then set timeout to 0.
@@ -947,7 +965,9 @@ impl JsTimers {
         // the task's timer nesting level. Otherwise, let nesting level be 0.
         let nesting_level = self.nesting_level.get();
 
-        let duration = self.user_agent_pad(clamp_duration(nesting_level, task.duration));
+        let clamped = clamp_duration(nesting_level, task.duration);
+        let duration = self.user_agent_pad(clamped);
+        task.padding = duration - clamped;
         // Step 10. Increment nesting level by one.
         // Step 11. Set task's timer nesting level to nesting level.
         task.nesting_level = nesting_level + 1;
