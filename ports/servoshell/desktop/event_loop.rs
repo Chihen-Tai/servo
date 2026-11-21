@@ -24,6 +24,8 @@ pub enum AppEvent {
     Waker,
     Accessibility(egui_winit::accesskit_winit::Event),
     RequestRepaint(ServoShellWindowId),
+    /// A menu bar item was chosen.
+    Menu(super::menubar::Action),
     #[cfg(feature = "gamepad")]
     Gamepad(Event, String, GamepadIndex),
 }

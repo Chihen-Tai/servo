@@ -22,6 +22,9 @@ mod places_ui;
 pub(crate) mod headed_window;
 mod headless_window;
 mod keyutils;
+mod menubar;
+#[cfg(target_os = "macos")]
+mod menubar_macos;
 mod protocols;
 mod tracing;
 mod webview_widget;

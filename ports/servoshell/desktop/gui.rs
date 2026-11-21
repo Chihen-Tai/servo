@@ -323,6 +323,11 @@ impl Gui {
         self.context.egui_ctx.text_edit_focused()
     }
 
+    /// The egui context and its winit state, for the menu bar's editing and focus commands.
+    pub(crate) fn egui_glow(&mut self) -> &mut EguiGlow {
+        &mut self.context
+    }
+
     /// See [`webview_widget_focused`](#structfield.webview_widget_focused)
     pub(crate) fn set_webview_widget_focused(&mut self, focused: bool) {
         self.webview_widget_focused = focused;
@@ -430,6 +435,8 @@ impl Gui {
                 let focus_location = on_new_tab_page && *last_focus_key != Some(focus_key);
                 *last_focus_key = Some(focus_key);
                 *last_active_tab = active_tab;
+                #[cfg(not(target_os = "macos"))]
+                crate::desktop::menubar::show(ctx, window, &palette);
                 Panel::top("tabs")
                     .frame(egui::Frame::NONE.fill(palette.toolbox))
                     .exact_size(chrome::TAB_STRIP_HEIGHT)
