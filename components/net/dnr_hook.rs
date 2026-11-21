@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use content_security_policy::Destination;
+use embedder_traits::match_pattern::MatchPattern;
 use log::debug;
 use net_traits::request::{Origin, Referrer, Request};
 use parking_lot::{Mutex, RwLock};
@@ -26,6 +27,30 @@ static ALLOW_ALL: LazyLock<Mutex<HashMap<WebViewId, String>>> = LazyLock::new(De
 static MATCHED: LazyLock<Mutex<VecDeque<(String, String, i64, f64)>>> =
     LazyLock::new(Default::default);
 const MATCHED_KEPT: usize = 1000;
+
+/// Extension origins (`chrome-extension://<id>`) and the host permissions of each.
+static HOST_ACCESS: RwLock<Option<Arc<Vec<(String, Vec<MatchPattern>)>>>> = RwLock::new(None);
+
+/// Set which hosts each extension origin may read across origins: as in Chrome, fetches from
+/// extension pages to hosts in the extension's host permissions are not subject to CORS.
+pub fn set_host_access(access: Vec<(String, Vec<MatchPattern>)>) {
+    *HOST_ACCESS.write() = (!access.is_empty()).then(|| Arc::new(access));
+}
+
+/// Whether `request` comes from an extension origin with host permission for its URL.
+pub(crate) fn extension_may_read(request: &Request) -> bool {
+    let Origin::Origin(origin) = &request.origin else {
+        return false;
+    };
+    let Some(access) = HOST_ACCESS.read().clone() else {
+        return false;
+    };
+    let origin = origin.ascii_serialization();
+    let url = request.current_url();
+    access
+        .iter()
+        .any(|(o, patterns)| *o == origin && patterns.iter().any(|p| p.matches(url.as_url())))
+}
 
 /// Replace the rules of all extensions; `None` when no extension has any.
 pub fn set_engine(engine: Option<Engine>) {

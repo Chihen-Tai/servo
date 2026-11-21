@@ -626,6 +626,8 @@ pub async fn main_fetch(
             // request's current URL's origin is same origin with request's origin, and request's
             // response tainting is "basic"
             else if (same_origin && request.response_tainting == ResponseTainting::Basic) ||
+                // Ferrate: extension pages read hosts they have permission for (ADR-0015).
+                crate::dnr_hook::extension_may_read(request) ||
                 // request's current URL's scheme is "data"
                 current_scheme == "data" ||
                 // Note: Although it is not part of the specification, we make an exception here

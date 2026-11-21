@@ -1991,6 +1991,18 @@ pub(crate) fn update_dnr(extensions: &Extensions) {
     static CACHE: Mutex<Option<HashMap<(String, String), Arc<net_dnr::Ruleset>>>> = Mutex::new(None);
     static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+    // Extension pages read hosts they have permission for across origins, as in Chrome.
+    net_dnr_hook::set_host_access(
+        extensions
+            .enabled()
+            .map(|e| {
+                let patterns = e.manifest.host_permissions.iter().filter_map(|p| servo::match_pattern::MatchPattern::parse(p).ok());
+                (format!("{}://{}", e.record.scheme, e.record.host), patterns.collect())
+            })
+            .filter(|(_, patterns): &(String, Vec<_>)| !patterns.is_empty())
+            .collect(),
+    );
+
     // Gather what to compile here; parse off the main thread, since 20k rules take ~50 ms.
     // Requests made meanwhile see the previous rules (none at startup), as with ADR-0002.
     let host = host();
