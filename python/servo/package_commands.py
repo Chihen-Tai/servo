@@ -291,9 +291,9 @@ class PackageCommands(CommandBase):
                 print("Packaging OpenHarmony exited with return value %d" % e.returncode)
                 return e.returncode
         elif "darwin" in self.target.triple():
-            print("Creating Servo.app")
+            print("Creating Ferrule.app")
             dir_to_dmg = path.join(target_dir, "dmg")
-            dir_to_app = path.join(dir_to_dmg, "Servo.app")
+            dir_to_app = path.join(dir_to_dmg, "Ferrule.app")
             dir_to_resources = path.join(dir_to_app, "Contents", "Resources")
             if path.exists(dir_to_dmg):
                 print("Cleaning up from previous packaging")
@@ -314,6 +314,9 @@ class PackageCommands(CommandBase):
             print("Packaging GStreamer...")
             dmg_binary = path.join(content_dir, "servoshell")
             servo.gstreamer.package_gstreamer_dylibs(dmg_binary, lib_dir, self.target)
+            # Local symbols are only needed for debugging; strip them from the shipped binary
+            # (about 38 MB). strip re-signs the binary ad hoc.
+            subprocess.check_call(["strip", "-x", dmg_binary])
 
             print("Adding version to Credits.rtf")
             version_command = [binary_path, "--version"]
@@ -337,7 +340,7 @@ class PackageCommands(CommandBase):
 
             print("Creating dmg")
             os.symlink("/Applications", path.join(dir_to_dmg, "Applications"))
-            dmg_path = path.join(target_dir, "servo-tech-demo.dmg")
+            dmg_path = path.join(target_dir, "ferrule.dmg")
 
             if path.exists(dmg_path):
                 print("Deleting existing dmg")
@@ -348,7 +351,7 @@ class PackageCommands(CommandBase):
             # after a random wait.
             try:
                 check_call_with_randomized_backoff(
-                    ["hdiutil", "create", "-volname", "Servo", "-megabytes", "900", dmg_path, "-srcfolder", dir_to_dmg],
+                    ["hdiutil", "create", "-volname", "Ferrule", "-megabytes", "900", dmg_path, "-srcfolder", dir_to_dmg],
                     retries=3,
                 )
             except subprocess.CalledProcessError as e:
@@ -356,7 +359,7 @@ class PackageCommands(CommandBase):
                 return e.returncode
 
             if preserve_app:
-                preserved_app = path.join(target_dir, "Servo.app")
+                preserved_app = path.join(target_dir, "Ferrule.app")
                 if path.exists(preserved_app):
                     delete(preserved_app)
                 shutil.copytree(dir_to_app, preserved_app)
@@ -364,7 +367,7 @@ class PackageCommands(CommandBase):
 
             print("Cleaning up")
             delete(dir_to_dmg)
-            print("Packaged Servo into " + dmg_path)
+            print("Packaged Ferrule into " + dmg_path)
 
         elif "windows" in self.target.triple():
             dir_to_msi = path.join(target_dir, "msi")
