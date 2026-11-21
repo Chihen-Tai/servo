@@ -100,6 +100,9 @@ pub(crate) struct ServoShellPreferences {
     pub download_dir: PathBuf,
     /// Where the list of downloads is kept. `None` keeps it in memory only.
     pub downloads_file: Option<PathBuf>,
+    /// Extensions (`.crx`, `.xpi`, `.zip` or unpacked folders) to install at startup without
+    /// a prompt.
+    pub install_extensions: Vec<PathBuf>,
     /// Where to load userscripts from, if any.
     /// and if the option isn't passed userscripts won't be loaded.
     pub userscripts_directory: Option<PathBuf>,
@@ -144,6 +147,7 @@ impl Default for ServoShellPreferences {
             download_dir: default_download_dir(),
             downloads_file: None,
             userscripts_directory: None,
+            install_extensions: vec![],
             user_stylesheets: Default::default(),
             webdriver_port: Cell::new(None),
             #[cfg(target_env = "ohos")]
@@ -583,6 +587,11 @@ struct CmdArgs {
     #[bpaf(long)]
     private_window: bool,
 
+    /// Install this extension (.crx, .xpi, .zip or an unpacked folder) without asking. Can be
+    /// repeated.
+    #[bpaf(long, argument("PATH"), many)]
+    install_extension: Vec<PathBuf>,
+
     /// Save downloads to this directory (default: the user's Downloads folder).
     #[bpaf(long, argument("PATH"))]
     download_dir: Option<PathBuf>,
@@ -919,6 +928,7 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         output_image_path: cmd_args.output.map(|p| p.to_string_lossy().into_owned()),
         exit_after_stable_image: cmd_args.exit,
         userscripts_directory: cmd_args.userscripts,
+        install_extensions: cmd_args.install_extension,
         user_stylesheets: cmd_args.user_stylesheet,
         experimental_preferences_enabled: cmd_args.enable_experimental_web_platform_features,
         #[cfg(target_env = "ohos")]

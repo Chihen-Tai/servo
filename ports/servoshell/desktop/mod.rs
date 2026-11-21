@@ -11,6 +11,7 @@ pub(crate) mod dialog;
 mod downloads;
 pub(crate) mod event_loop;
 mod exit_signals;
+pub(crate) mod extensions_ui;
 mod findbar;
 #[cfg(feature = "gamepad")]
 pub(crate) mod gamepad;

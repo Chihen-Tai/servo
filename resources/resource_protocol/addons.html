@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<!-- The add-ons manager. Layout follows Firefox's about:addons
+     (toolkit/mozapps/extensions/content/aboutaddons.css). It talks to the browser through
+     `ferruleAddons`, which script installs only in this page. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Add-ons Manager</title>
+<link rel="stylesheet" href="resource:///preferences.css">
+<style>
+  main { max-width: 680px; }
+  .toolbar { display: flex; gap: var(--space-small); align-items: center; margin-block-end: var(--space-xlarge); flex-wrap: wrap; }
+  .toolbar input { flex: 1; min-width: 240px; padding: 6px 8px; border: 1px solid var(--border-color-interactive); border-radius: var(--border-radius-small); background: var(--background-color-box); color: inherit; font: inherit; }
+  button { font: inherit; padding: 6px 14px; border-radius: var(--border-radius-small); border: none; background: var(--button-background-color); color: inherit; cursor: default; }
+  button:hover { background: var(--button-background-color-hover); }
+  button.primary { background: var(--color-accent-primary); color: var(--button-text-color-primary); }
+  button.primary:hover { background: var(--color-accent-primary-hover); }
+  .card { display: flex; gap: var(--space-large); padding: var(--space-large); margin-block-end: var(--space-medium); background: var(--background-color-box); border-radius: 8px; box-shadow: 0 2px 6px rgba(58, 57, 68, 0.2); align-items: flex-start; }
+  .card.disabled { opacity: 0.6; }
+  .card img, .card .noicon { width: 32px; height: 32px; flex: none; }
+  .card .noicon { background: var(--button-background-color); border-radius: 4px; }
+  .card .body { flex: 1; min-width: 0; }
+  .card h3 { margin: 0 0 4px; font-size: var(--font-size-large); font-weight: 600; }
+  .card p { margin: 0; color: var(--text-color-deemphasized); }
+  .card .meta { font-size: var(--font-size-small); margin-top: 6px; color: var(--text-color-deemphasized); }
+  .card .actions { display: flex; gap: var(--space-xsmall); align-items: center; }
+  .toggle { appearance: none; width: 32px; height: 16px; border-radius: 8px; background: var(--border-color-interactive); position: relative; margin: 0 8px; }
+  .toggle::before { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 6px; background: white; }
+  .toggle:checked { background: var(--color-accent-primary); }
+  .toggle:checked::before { left: 18px; }
+  h2.section { font-size: var(--font-size-large); margin: var(--space-xlarge) 0 var(--space-medium); }
+  #message { min-height: 1.4em; margin-block-end: var(--space-medium); }
+  #message.error { color: #d70022; }
+  dialog { border: none; border-radius: 8px; padding: var(--space-xlarge); background: var(--background-color-box); color: inherit; box-shadow: 0 4px 16px rgba(0,0,0,0.3); max-width: 420px; }
+  dialog h3 { margin-top: 0; }
+  dialog ul { padding-inline-start: 20px; }
+  dialog .buttons { display: flex; justify-content: flex-end; gap: var(--space-small); margin-top: var(--space-large); }
+  #drop { border: 2px dashed var(--border-color); border-radius: 8px; padding: var(--space-large); text-align: center; color: var(--text-color-deemphasized); margin-block-end: var(--space-xlarge); }
+  #drop.over { border-color: var(--color-accent-primary); }
+</style>
+</head>
+<body>
+<div class="sidebar">
+  <div class="category selected" id="category-extensions">Extensions</div>
+</div>
+<main>
+  <h1>Manage Your Extensions</h1>
+  <div class="toolbar">
+    <input id="store" placeholder="Chrome Web Store URL or extension ID" aria-label="Chrome Web Store URL or extension ID">
+    <button id="install-store">Install</button>
+  </div>
+  <div class="toolbar">
+    <button id="install-file">Install Add-on From File…</button>
+    <button id="load-unpacked">Load Unpacked…</button>
+  </div>
+  <div id="drop">Drop a .crx, .xpi or .zip file here to install it</div>
+  <div id="message" role="status"></div>
+  <h2 class="section">Enabled</h2>
+  <div id="enabled"></div>
+  <h2 class="section">Disabled</h2>
+  <div id="disabled"></div>
+</main>
+<dialog id="prompt">
+  <h3 id="prompt-title"></h3>
+  <p>It requires your permission to:</p>
+  <ul id="prompt-permissions"></ul>
+  <div class="buttons"><button id="prompt-cancel">Cancel</button><button class="primary" id="prompt-add">Add</button></div>
+</dialog>
+<script>
+"use strict";
+const api = (name, ...args) => ferruleAddons.request(name, args);
+const $ = (id) => document.getElementById(id);
+function say(text, error) { $("message").textContent = text || ""; $("message").className = error ? "error" : ""; }
+
+function card(addon) {
+  const div = document.createElement("div");
+  div.className = "card" + (addon.enabled ? "" : " disabled");
+  div.dataset.id = addon.id;
+  const icon = addon.icon ? Object.assign(document.createElement("img"), { src: addon.icon, alt: "" }) : Object.assign(document.createElement("div"), { className: "noicon" });
+  const body = document.createElement("div");
+  body.className = "body";
+  body.append(Object.assign(document.createElement("h3"), { textContent: addon.name }),
+    Object.assign(document.createElement("p"), { textContent: addon.description }),
+    Object.assign(document.createElement("div"), { className: "meta", textContent: `Version ${addon.version} · Manifest V${addon.manifestVersion} · ${addon.source}` }));
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const toggle = Object.assign(document.createElement("input"), { type: "checkbox", className: "toggle", checked: addon.enabled, title: addon.enabled ? "Disable" : "Enable" });
+  toggle.setAttribute("aria-label", "Enable " + addon.name);
+  toggle.onchange = () => api(toggle.checked ? "enable" : "disable", addon.id).then(refresh);
+  actions.append(toggle);
+  if (addon.hasOptions) actions.append(button("Options", () => api("options", addon.id)));
+  actions.append(button(addon.pinned ? "Unpin" : "Pin to Toolbar", () => api(addon.pinned ? "unpin" : "pin", addon.id).then(refresh)));
+  actions.append(button("Remove", () => { if (confirm(`Remove ${addon.name}?`)) api("remove", addon.id).then(refresh); }));
+  div.append(icon, body, actions);
+  return div;
+}
+function button(text, onclick) { return Object.assign(document.createElement("button"), { textContent: text, onclick }); }
+
+function render(list) {
+  for (const id of ["enabled", "disabled"]) $(id).replaceChildren();
+  for (const addon of list) $(addon.enabled ? "enabled" : "disabled").append(card(addon));
+  if (!list.length) $("enabled").textContent = "No extensions installed.";
+}
+function refresh() { return api("list").then(render); }
+
+// The install prompt, in Firefox's wording.
+function confirmInstall(staged) {
+  if (!staged) return;
+  $("prompt-title").textContent = `Add ${staged.name}?`;
+  $("prompt-permissions").replaceChildren(...(staged.permissions.length ? staged.permissions : ["No special permissions"]).map((p) => Object.assign(document.createElement("li"), { textContent: p })));
+  $("prompt").showModal();
+  $("prompt-add").onclick = () => { $("prompt").close(); api("commit", staged.token).then((id) => { say(`${staged.name} has been added.`); refresh(); }, (e) => say(e.message, true)); };
+  $("prompt-cancel").onclick = () => { $("prompt").close(); api("cancel", staged.token); };
+}
+const fail = (e) => say(e.message, true);
+$("install-file").onclick = () => api("pickFile").then(confirmInstall, fail);
+$("load-unpacked").onclick = () => api("pickFolder").then(confirmInstall, fail);
+$("install-store").onclick = () => { say("Downloading…"); api("fromStore", $("store").value).then((s) => { say(""); confirmInstall(s); }, fail); };
+const drop = $("drop");
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (e) => {
+  e.preventDefault(); drop.classList.remove("over");
+  const file = e.dataTransfer.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => api("fromBytes", reader.result.split(",")[1], file.name).then(confirmInstall, fail);
+  reader.readAsDataURL(file);
+};
+ferruleAddons.onChanged.addListener(render);
+refresh();
+</script>
+</body>
+</html>

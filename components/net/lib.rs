@@ -7,6 +7,9 @@
 pub mod async_runtime;
 pub mod connector;
 mod content_blocker;
+pub use content_blocker::fetch_url;
+pub mod dnr;
+pub mod dnr_hook;
 pub mod cookie;
 pub mod cookie_storage;
 mod decoder;

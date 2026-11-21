@@ -1983,6 +1983,11 @@ impl ScriptThread {
             ) => {
                 self.handle_evaluate_javascript(cx, webview_id, pipeline_id, evaluation_id, script);
             },
+            ScriptThreadMessage::ExtensionCommand(pipeline_id, command) => {
+                if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
+                    crate::extensions::handle_command(cx, &window, command);
+                }
+            },
             ScriptThreadMessage::SendImageKeysBatch(pipeline_id, image_keys) => {
                 if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
                     window
@@ -2936,6 +2941,10 @@ impl ScriptThread {
     /// Throttle or unthrottle a [`Window`], and when throttling, schedule the checks that
     /// freeze it and shrink this script thread's memory once it stays hidden long enough.
     fn set_window_throttled(&self, window: &Window, throttled: bool) {
+        // Extension pages run hidden by design (background pages); they are suspended by the
+        // embedder's idle policy instead.
+        let throttled = throttled &&
+            !embedder_traits::extensions::is_extension_scheme(window.get_url().scheme());
         window.set_throttled(throttled);
         if !throttled {
             return;

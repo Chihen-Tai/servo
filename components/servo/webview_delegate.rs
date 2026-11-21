@@ -1168,6 +1168,15 @@ pub trait WebViewDelegate {
     /// Request to display a notification.
     fn show_notification(&self, _webview: WebView, _notification: Notification) {}
 
+    /// An extension context in this [`WebView`] sent a message to the extension host.
+    fn notify_extension_message(
+        &self,
+        _webview: WebView,
+        _sender: embedder_traits::extensions::ExtensionSender,
+        _payload: String,
+    ) {
+    }
+
     /// A console message was logged by content in this [`WebView`].
     /// <https://developer.mozilla.org/en-US/docs/Web/API/Console_API>
     fn show_console_message(&self, _webview: WebView, _level: ConsoleLogLevel, _message: String) {}

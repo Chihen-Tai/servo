@@ -76,6 +76,7 @@ pub(crate) fn location_bar_input_to_url(request: &str, searchpage: &str) -> Opti
         Some(("about:preferences", fragment)) => format!("servo:preferences#{fragment}"),
         _ if request == "about:preferences" => "servo:preferences".into(),
         _ if request == "about:config" => "servo:config".into(),
+        _ if request == "about:addons" => "servo:addons".into(),
         _ => request.into(),
     };
     let request = mapped.as_str();

@@ -2994,6 +2994,18 @@ impl Node {
         // 2) post_connection_steps from Node::insert,
         // we use a delayed task that will run as soon as Node::insert removes its
         // script/layout blocker.
+        // Extensions' `document_start` content scripts run once the document element exists,
+        // as in Chromium (`DidCreateDocumentElement`).
+        if parent.is::<Document>() &&
+            new_nodes.iter().any(|node| node.is::<Element>()) &&
+            embedder_traits::extensions::extension_runtime().is_some()
+        {
+            let document = DomRoot::from_ref(&*parent_document);
+            parent_document.add_delayed_task(task!(ExtensionDocumentStart: |cx, document: DomRoot<Document>| {
+                crate::extensions::document_element_inserted(cx, &document);
+            }));
+        }
+
         if let Some(static_node_list) = static_node_list {
             parent_document.add_delayed_task(
                 task!(PostConnectionSteps: |cx, static_node_list: RootedTraceableBox<TraceableSmallVec<[Dom<Node>; 4]>>| {

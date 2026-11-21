@@ -143,6 +143,7 @@ servo-base = { workspace = true }
 surfman = { workspace = true, features = ["sm-angle-default"] }
 
 [target.'cfg(not(any(target_os = "android", target_env = "ohos")))'.dependencies]
+aws-lc-rs = { workspace = true }
 base64 = { workspace = true }
 dirs = { workspace = true }
 egui = { workspace = true }

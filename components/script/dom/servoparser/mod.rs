@@ -1090,6 +1090,9 @@ impl ParserContext {
         // Step 12. Set document's ancestor origins list to the result of
         // running the ancestor origins list creation steps given document.
         document.set_ancestor_origins_list(&document.ancestor_origins_list_creation_steps(cx));
+        // Extension APIs and `document_start` content scripts, before any of the page's own
+        // script can run.
+        crate::extensions::document_start(cx, document);
         // Step 17. Process link headers given document, navigationParams's response, and "pre-media".
         process_link_headers(
             &self.navigation_params.link_headers,

@@ -196,6 +196,47 @@ async fn refresh_lists(dir: PathBuf, client: ServoClient) {
     }
 }
 
+/// Download `url` with the browser's HTTP client, following redirects: for embedder
+/// downloads outside any page, such as extension packages. Blocks; call it off the main thread.
+pub fn fetch_url(url: &str) -> Result<Vec<u8>, String> {
+    let (_, client) = CONFIG.get().ok_or("the network layer has no HTTP client yet")?;
+    let client = client.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut url = url::Url::parse(url).map_err(|e| e.to_string())?;
+    spawn_task(async move {
+        let result = async {
+            for _ in 0..8 {
+                let request = hyper::Request::get(url.as_str())
+                    .body(
+                        http_body_util::Empty::new()
+                            .map_err(|never| match never {})
+                            .boxed(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let response = client.request(request).await.map_err(|e| e.to_string())?;
+                if response.status().is_redirection() {
+                    let location = response
+                        .headers()
+                        .get(http::header::LOCATION)
+                        .and_then(|l| l.to_str().ok())
+                        .ok_or("redirect without a location")?;
+                    url = url.join(location).map_err(|e| e.to_string())?;
+                    continue;
+                }
+                if !response.status().is_success() {
+                    return Err(format!("HTTP {}", response.status()));
+                }
+                let body = response.into_body().collect().await.map_err(|e| e.to_string())?;
+                return Ok(body.to_bytes().to_vec());
+            }
+            Err("too many redirects".to_owned())
+        }
+        .await;
+        let _ = sender.send(result);
+    });
+    receiver.recv().map_err(|e| e.to_string())?
+}
+
 async fn fetch(client: &ServoClient, url: &str) -> Option<Vec<u8>> {
     let request = hyper::Request::get(url)
         .body(

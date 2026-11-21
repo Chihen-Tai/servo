@@ -378,6 +378,14 @@ unsafe extern "C" fn content_security_policy_allows(
     wrap_panic(&mut || {
         // SpiderMonkey provides null pointer when executing webassembly.
         let mut realm = CurrentRealm::assert(cx);
+        // Content scripts get no eval, as with Chrome's MV3 isolated-world CSP. It also keeps a
+        // page that got hold of a content-script function from compiling code in its sandbox.
+        if script_bindings::sandbox::is_sandbox_global(unsafe {
+            js::jsapi::CurrentGlobalOrNull(realm.raw_cx())
+        }) {
+            allowed = false;
+            return;
+        }
         let global = GlobalScope::from_current_realm(&mut realm);
         // If we don't have any CSP checks to run, short-circuit all logic here
         allowed = global.call_on_csp_list(|csp_list| csp_list.is_none()) ||

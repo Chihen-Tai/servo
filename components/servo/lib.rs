@@ -74,6 +74,8 @@ pub use media::{
     GlApi as MediaGlApi, GlContext as MediaGlContext, NativeDisplay as MediaNativeDisplay,
 };
 pub use net::image_cache::should_panic_hook_suppress_termination;
+pub use net::{dnr as net_dnr, dnr_hook as net_dnr_hook, fetch_url as net_fetch_url};
+pub use servo_base::id::BrowsingContextId;
 pub use net_traits::CookieSource;
 // This API should probably not be exposed in this way. Instead there should be a fully
 // fleshed out public domains API if we want to expose it.
@@ -146,7 +148,7 @@ pub mod protocol_handler {
     pub use net::protocols::{ProtocolHandler, ProtocolRegistry};
     pub use net_traits::filemanager_thread::RelativePos;
     pub use net_traits::http_status::HttpStatus;
-    pub use net_traits::request::Request;
+    pub use net_traits::request::{Origin as RequestOrigin, Request};
     pub use net_traits::response::{Response, ResponseBody};
     pub use net_traits::{NetworkError, ResourceFetchTiming};
 

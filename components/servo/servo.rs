@@ -801,6 +801,13 @@ impl ServoInner {
                     None => self.delegate.borrow().show_notification(notification),
                 }
             },
+            EmbedderMsg::ExtensionMessage(webview_id, sender, payload) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview
+                        .delegate()
+                        .notify_extension_message(webview, sender, payload);
+                }
+            },
             EmbedderMsg::ShowConsoleApiMessage(webview_id, level, message) => {
                 match webview_id.and_then(|webview_id| self.get_webview_handle(webview_id)) {
                     Some(webview) => webview

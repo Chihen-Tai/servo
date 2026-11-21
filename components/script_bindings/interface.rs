@@ -196,7 +196,7 @@ pub(crate) unsafe fn create_global_object<D: DomTypes>(
 }
 
 /// Choose the compartment to create a new global object in.
-fn select_compartment(cx: &mut js::context::JSContext, options: &mut RealmOptions) {
+pub(crate) fn select_compartment(cx: &mut js::context::JSContext, options: &mut RealmOptions) {
     type Data = *mut Compartment;
     unsafe extern "C" fn callback(
         _cx: *mut JSContext,

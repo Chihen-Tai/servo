@@ -746,6 +746,17 @@ impl WebView {
         self.inner().user_content_manager.clone()
     }
 
+    /// Send a command to the extension worlds of this `WebView`'s documents.
+    pub fn send_extension_command(
+        &self,
+        target: embedder_traits::extensions::ExtensionTarget,
+        command: embedder_traits::extensions::ExtensionCommand,
+    ) {
+        self.servo().constellation_proxy().send(
+            EmbedderToConstellationMessage::ExtensionCommand(self.id(), target, command),
+        );
+    }
+
     /// Evaluate the specified string of JavaScript code. Once execution is complete or an error
     /// occurs, Servo will call `callback`.
     pub fn evaluate_javascript<T: ToString>(
