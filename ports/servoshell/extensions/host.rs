@@ -130,6 +130,8 @@ struct DnrState {
 struct Host {
     app: RefCell<Weak<RunningAppState>>,
     started: Cell<bool>,
+    idle_wake: Cell<Option<Instant>>,
+    changed: RefCell<Vec<String>>,
     contexts: RefCell<Vec<Context>>,
     backgrounds: RefCell<HashMap<String, Background>>,
     offscreen: RefCell<HashMap<String, WebView>>,
@@ -174,36 +176,49 @@ fn active() -> bool {
 
 /// Called on every spin of the event loop.
 pub(crate) fn tick(app: &Rc<RunningAppState>) {
+    let host = host();
     if !active() {
+        // The last extension was just disabled or removed: stop its contexts.
+        if !host.changed.borrow().is_empty() {
+            apply_changes(&host);
+        }
         return;
     }
-    let host = host();
     *host.app.borrow_mut() = Rc::downgrade(app);
     if !host.started.replace(true) {
         host.start_persistent_backgrounds();
     }
+    apply_changes(&host);
     host.suspend_idle_backgrounds();
     host.fire_due_alarms();
     host.expire_replies();
     host.finish_downloads();
 }
 
+/// Called from inside `Extensions` methods, so the restart waits for the next tick, when the
+/// extension list is no longer borrowed.
 pub(crate) fn extension_installed(id: &str, update: bool) {
     let host = host();
     host.installed.borrow_mut().insert(id.to_owned(), if update { "update" } else { "install" });
-    if host.started.get() {
-        host.stop_background(id);
-        host.start_background(id);
-    }
+    extension_changed(id);
 }
 
 pub(crate) fn extension_changed(id: &str) {
-    let host = host();
-    let enabled = super::with(|e| e.get(id).is_some_and(|e| e.record.enabled)).unwrap_or(false);
-    host.stop_background(id);
-    host.contexts.borrow_mut().retain(|c| c.endpoint.ext != id);
-    if enabled && host.started.get() {
-        host.start_background(id);
+    host().changed.borrow_mut().push(id.to_owned());
+    super::wake_after(Duration::ZERO);
+}
+
+fn apply_changes(host: &Host) {
+    let changed = std::mem::take(&mut *host.changed.borrow_mut());
+    for id in changed {
+        let enabled = super::with(|e| e.get(&id).is_some_and(|e| e.record.enabled)).unwrap_or(false);
+        host.stop_background(&id);
+        host.contexts.borrow_mut().retain(|c| c.endpoint.ext != id);
+        host.web_request.borrow_mut().retain(|l| l.ext != id);
+        host.alarms.borrow_mut().retain(|a| a.ext != id);
+        if enabled && host.started.get() {
+            host.start_background(&id);
+        }
     }
 }
 
@@ -221,6 +236,11 @@ pub(crate) fn tab_updated(webview: &WebView, status: Option<LoadStatus>, title_c
         return;
     }
     let tab_id = host.tab_id(webview.id());
+    if status == Some(LoadStatus::Started) {
+        // The documents of this tab are going away: so are their contexts and ports.
+        host.contexts.borrow_mut().retain(|c| c.endpoint.webview != webview.id());
+        host.disconnect_ports_of(webview.id());
+    }
     let mut change = Map::new();
     match status {
         Some(LoadStatus::Started) => {
@@ -421,11 +441,6 @@ impl Host {
                 },
             );
         }
-        if let Some(background) = self.backgrounds.borrow_mut().get_mut(&to.ext) {
-            if background.webview.id() == to.webview {
-                background.last_activity = Instant::now();
-            }
-        }
     }
 
     fn respond(&self, to: &Endpoint, id: u64, result: Result<Value, String>) {
@@ -546,9 +561,23 @@ impl Host {
             .map(|(id, _)| id.clone())
             .collect();
         drop(ports);
-        for id in idle {
+        for id in &idle {
             info!("extensions: suspending idle background of {id}");
-            self.stop_background(&id);
+            self.stop_background(id);
+        }
+        // Come back when the next one may be idle long enough.
+        let next = self
+            .backgrounds
+            .borrow()
+            .values()
+            .filter(|b| !b.persistent)
+            .map(|b| b.last_activity + IDLE_SUSPEND)
+            .min();
+        if let Some(next) = next {
+            if self.idle_wake.get().is_none_or(|scheduled| scheduled <= Instant::now() || next < scheduled) {
+                self.idle_wake.set(Some(next));
+                super::wake_after(next.saturating_duration_since(Instant::now()) + Duration::from_millis(50));
+            }
         }
     }
 
@@ -1082,6 +1111,17 @@ impl Host {
     }
 
     fn register_context(&self, sender: &ExtensionSender, endpoint: &Endpoint, kind: String) {
+        // A new document in a frame that had a context: the old document's ports are dead.
+        let stale: Vec<String> = self
+            .ports
+            .borrow()
+            .iter()
+            .filter(|(_, p)| p.opener == *endpoint || p.others.contains(endpoint))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale {
+            self.disconnect_port(&id, endpoint);
+        }
         let mut contexts = self.contexts.borrow_mut();
         contexts.retain(|c| c.endpoint != *endpoint);
         contexts.push(Context { endpoint: endpoint.clone(), kind, url: sender.url.to_string(), top_level: sender.top_level });
@@ -1589,7 +1629,8 @@ impl Host {
     fn dnr_call(&self, ext: &str, method: &str, options: &Value) -> Result<Value, String> {
         let result = {
             let mut all = self.dnr.borrow_mut();
-            let state = all.entry(ext.to_owned()).or_insert_with(|| load_dnr_state(ext));
+            let data_dir = super::with(|e| e.data_dir(ext)).unwrap_or_default();
+            let state = all.entry(ext.to_owned()).or_insert_with(|| load_dnr_state(data_dir));
             let static_ids: Vec<(String, bool)> = super::with(|e| e.get(ext).map(|x| x.manifest.dnr_rulesets.iter().map(|r| (r.id.clone(), r.enabled)).collect())).flatten().unwrap_or_default();
             let enabled = state.enabled_rulesets.clone().unwrap_or_else(|| static_ids.iter().filter(|(_, e)| *e).map(|(id, _)| id.clone()).collect());
             let update_rules = |rules: &mut Vec<Value>, options: &Value| -> Result<(), String> {
@@ -1910,9 +1951,9 @@ fn addons_list() -> Value {
     .unwrap_or(json!([]))
 }
 
-fn load_dnr_state(ext: &str) -> DnrState {
-    let saved: Value = super::with(|e| e.data_dir(ext).join("dnr.json"))
-        .and_then(|path| std::fs::read(path).ok())
+fn load_dnr_state(data_dir: std::path::PathBuf) -> DnrState {
+    let saved: Value = std::fs::read(data_dir.join("dnr.json"))
+        .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or(Value::Null);
     DnrState {
@@ -1934,7 +1975,7 @@ pub(crate) fn update_dnr(extensions: &Extensions) {
     for extension in extensions.enabled() {
         let id = &extension.record.id;
         let mut all = host.dnr.borrow_mut();
-        let state = all.entry(id.clone()).or_insert_with(|| load_dnr_state(id));
+        let state = all.entry(id.clone()).or_insert_with(|| load_dnr_state(extensions.data_dir(id)));
         let enabled: Vec<String> = state.enabled_rulesets.clone().unwrap_or_else(|| extension.manifest.dnr_rulesets.iter().filter(|r| r.enabled).map(|r| r.id.clone()).collect());
         let mut rulesets = vec![];
         for decl in extension.manifest.dnr_rulesets.iter().filter(|r| enabled.contains(&r.id)) {
