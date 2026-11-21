@@ -120,7 +120,7 @@ pub fn init_tracing(filter_directives: Option<&str>) {
 }
 
 pub const VERSION: &str = concat!(
-    "Ferrule ",
+    "Ferrous ",
     env!("CARGO_PKG_VERSION"),
     "-",
     env!("GIT_SHA"),

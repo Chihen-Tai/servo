@@ -107,7 +107,7 @@
     <div class="row">
       <label for="homeMode">Homepage and new windows</label>
       <select id="homeMode">
-        <option value="servo:newtab">Ferrule Home (Default)</option>
+        <option value="servo:newtab">Ferrous Home (Default)</option>
         <option value="about:blank">Blank Page</option>
         <option value="custom">Custom URL…</option>
       </select>
@@ -118,7 +118,7 @@
     <div class="row">
       <label for="newTabMode">New tabs</label>
       <select id="newTabMode" data-pref="shell_newtab_page">
-        <option value="servo:newtab">Ferrule Home (Default)</option>
+        <option value="servo:newtab">Ferrous Home (Default)</option>
         <option value="about:blank">Blank Page</option>
       </select>
     </div>
@@ -146,7 +146,7 @@
   <!-- Privacy & Security -->
   <div class="group" data-category="privacy">
     <h2>Enhanced Tracking Protection</h2>
-    <p class="description">Trackers follow you around online to collect information about your browsing habits and interests. Ferrule blocks many of these trackers and other malicious scripts.</p>
+    <p class="description">Trackers follow you around online to collect information about your browsing habits and interests. Ferrous blocks many of these trackers and other malicious scripts.</p>
     <label class="check"><input type="radio" name="etp" value="standard">Standard</label>
     <p class="radio-description">Blocks social media trackers, cryptominers and known fingerprinters. Ads and other trackers load.</p>
     <label class="check"><input type="radio" name="etp" value="strict">Strict (default)</label>
@@ -185,7 +185,7 @@
 
   <div class="group" data-category="privacy">
     <h2>HTTPS-Only Mode</h2>
-    <p class="description">HTTPS provides a secure, encrypted connection between Ferrule and the websites you visit. With HTTPS-Only Mode, Ferrule upgrades all connections to HTTPS and asks before connecting insecurely.</p>
+    <p class="description">HTTPS provides a secure, encrypted connection between Ferrous and the websites you visit. With HTTPS-Only Mode, Ferrous upgrades all connections to HTTPS and asks before connecting insecurely.</p>
     <label class="check"><input type="radio" name="httpsOnly" data-pref="network_https_only_enabled" value="true">Enable HTTPS-Only Mode in all windows</label>
     <label class="check"><input type="radio" name="httpsOnly" data-pref="network_https_only_enabled" value="false">Don’t enable HTTPS-Only Mode</label>
   </div>
@@ -256,7 +256,7 @@ autoplay.onchange = () => {
   S.setBoolPreference("media_autoplay_webaudio_requires_user_activation", block);
 };
 
-// Homepage: Ferrule Home, a blank page or a custom URL.
+// Homepage: Ferrous Home, a blank page or a custom URL.
 const homeMode = $("homeMode");
 const customHome = $("customHome");
 function showHome() {
@@ -294,7 +294,7 @@ $("restoreDefaultHome").onclick = () => {
 showHome();
 
 $("clearSiteData").onclick = () => {
-  if (!confirm("All cookies and site data stored by Ferrule will be removed. This may sign you out of websites.")) return;
+  if (!confirm("All cookies and site data stored by Ferrous will be removed. This may sign you out of websites.")) return;
   S.clearSiteData();
   $("clearStatus").textContent = "Cookies and site data deleted.";
 };
