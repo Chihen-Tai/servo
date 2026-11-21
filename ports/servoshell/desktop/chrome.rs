@@ -567,7 +567,11 @@ impl NavBar<'_> {
             }
 
             let downloads_button = crate::desktop::downloads::button_visible(self.state);
-            let menu_space = BUTTON_SLOT * if downloads_button { 2.0 } else { 1.0 } + 4.0;
+            let extension_slots = crate::desktop::extensions_ui::toolbar_slots(
+                window.webview_collection().active_id(),
+            ) as f32;
+            let menu_space =
+                BUTTON_SLOT * (if downloads_button { 2.0 } else { 1.0 } + extension_slots) + 4.0;
             let available = (ui.available_width() - menu_space).max(0.0);
             // `toolbarspring`: flex 1, 28px to 112px on each side of the address bar.
             let spring = (available * 0.08).clamp(28.0, 112.0);
@@ -584,6 +588,7 @@ impl NavBar<'_> {
                 self.focus_location,
             );
             ui.add_space(spring);
+            crate::desktop::extensions_ui::toolbar(ui, window, palette, icons);
             if downloads_button {
                 crate::desktop::downloads::toolbar_button(ui, self.state, window, palette, icons);
             }

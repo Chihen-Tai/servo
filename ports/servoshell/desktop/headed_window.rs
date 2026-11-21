@@ -579,6 +579,10 @@ impl HeadedWindow {
         dialogs.contains_key(&webview_id)
     }
 
+    pub(crate) fn window_rendering_context(&self) -> Rc<WindowRenderingContext> {
+        self.window_rendering_context.clone()
+    }
+
     fn toolbar_height(&self) -> Length<f32, DeviceIndependentPixel> {
         self.gui.borrow().toolbar_height()
     }
@@ -612,6 +616,15 @@ impl HeadedWindow {
             self.last_mouse_position.set(Some(
                 winit_position_to_euclid_point(position).to_f32() / self.hidpi_scale_factor(),
             ));
+        }
+        if crate::desktop::extensions_ui::handle_window_event(
+            &event,
+            self.last_mouse_position.get(),
+            self.hidpi_scale_factor().get(),
+            self.modifiers_state.get(),
+        ) {
+            self.winit_window.request_redraw();
+            return;
         }
         let should_forward_mouse_event_to_egui = || {
             // If a dialog is showing, it always captures all mouse events.

@@ -338,6 +338,12 @@ impl WebViewDelegate for ExtensionWebViewDelegate {
         handle_message(webview, sender, payload);
     }
 
+    fn notify_closed(&self, webview: WebView) {
+        if crate::desktop::extensions_ui::popup_webview(webview.id()).is_some() {
+            crate::desktop::extensions_ui::close_popup();
+        }
+    }
+
     fn show_console_message(&self, _webview: WebView, level: servo::ConsoleLogLevel, message: String) {
         info!("extension console ({level:?}): {message}");
     }

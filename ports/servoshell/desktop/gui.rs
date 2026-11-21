@@ -571,6 +571,15 @@ impl Gui {
             }
 
             window.repaint_webviews();
+            crate::desktop::extensions_ui::paint_popup(
+                ctx,
+                state,
+                &headed_window.window_rendering_context(),
+                webview_rect,
+            );
+            if crate::desktop::extensions_ui::take_needs_repaint() {
+                ctx.request_repaint();
+            }
 
             if let Some(render_to_parent) = rendering_context.render_to_parent_callback() {
                 ctx.layer_painter(LayerId::background()).add(PaintCallback {
