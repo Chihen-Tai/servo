@@ -128,6 +128,16 @@ impl HeadedWindow {
             // happen before the window is shown for the first time.
             .with_visible(false);
 
+        // Tabs go in the title bar, as in Firefox.
+        #[cfg(target_os = "macos")]
+        let window_attr = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            window_attr
+                .with_titlebar_transparent(true)
+                .with_title_hidden(true)
+                .with_fullsize_content_view(true)
+        };
+
         // Set a name so it can be pinned to taskbars in Linux.
         #[cfg(target_os = "linux")]
         let window_attr = window_attr.with_name("org.ferrule.Ferrule", "Ferrule");
@@ -585,17 +595,37 @@ impl HeadedWindow {
         // Handle the event
         // Browser shortcuts come before egui, which would take Ctrl+Tab for focus navigation,
         // unless the user is typing into an egui text field.
-        if let WindowEvent::KeyboardInput {
-            event: ref key_event,
+        let keyboard_event = match event {
+            WindowEvent::KeyboardInput {
+                event: ref key_event,
+                ..
+            } => Some(keyboard_event_from_winit(key_event, self.modifiers_state.get())),
+            _ => None,
+        };
+        if let Some(keyboard_event) = keyboard_event &&
+            (!self.gui.borrow().text_edit_focused() ||
+                is_browser_shortcut_while_editing(&keyboard_event)) &&
+            self.handle_intercepted_key_bindings(state.clone(), &window, &keyboard_event)
+        {
+            return;
+        }
+
+        if let WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
             ..
         } = event &&
-            !self.gui.borrow().text_edit_focused() &&
-            self.handle_intercepted_key_bindings(
-                state.clone(),
-                &window,
-                &keyboard_event_from_winit(key_event, self.modifiers_state.get()),
-            )
+            let Some(double_click) = self
+                .last_mouse_position
+                .get()
+                .and_then(|point| self.gui.borrow_mut().titlebar_pressed(point))
         {
+            if double_click {
+                self.winit_window
+                    .set_maximized(!self.winit_window.is_maximized());
+            } else {
+                let _ = self.winit_window.drag_window();
+            }
             return;
         }
 
@@ -1418,5 +1448,22 @@ impl TouchEventSimulator {
             TouchPointerType::Touch,
         )));
         true
+    }
+}
+
+/// Browser shortcuts that still apply while typing in the address bar, as in Firefox: those with
+/// the command key, except the text editing ones and caret movement.
+fn is_browser_shortcut_while_editing(event: &KeyboardEvent) -> bool {
+    let modifiers = event.event.modifiers;
+    if !modifiers.contains(CMD_OR_CONTROL) {
+        return false;
+    }
+    match &event.event.key {
+        Key::Character(text) => !matches!(
+            text.to_lowercase().as_str(),
+            "a" | "c" | "v" | "x" | "z" | "y"
+        ),
+        Key::Named(NamedKey::Tab | NamedKey::PageUp | NamedKey::PageDown) => true,
+        _ => false,
     }
 }

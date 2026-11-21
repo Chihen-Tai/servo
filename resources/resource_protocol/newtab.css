@@ -2,128 +2,95 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+/* Layout and colours follow Firefox's new tab page (in-content tokens, MPL-2.0). */
+:root {
+  --background: #f9f9fb;
+  --field: #fff;
+  --text: #15141a;
+  --dim: #5b5b66;
+  --focus: #0061e0;
+  --shadow: 0 3px 8px rgba(0, 0, 0, 0.08), 0 0 2px rgba(0, 0, 0, 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #2b2a33;
+    --field: #42414d;
+    --text: #fbfbfe;
+    --dim: #cfcfd8;
+    --focus: #00ddff;
+    --shadow: 0 3px 8px rgba(0, 0, 0, 0.3), 0 0 2px rgba(0, 0, 0, 0.3);
+  }
+}
+
 html,
 body {
   height: 100%;
-  padding: 0;
   margin: 0;
 }
 
 body {
-  font-family: sans-serif;
-  font-weight: 400;
-  line-height: 1.5;
+  background: var(--background);
+  color: var(--text);
+  font: message-box;
+  font-family: system-ui, sans-serif;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  padding-top: 18vh;
+  box-sizing: border-box;
 }
 
-img {
-  margin-bottom: 1em;
-  width: 25vw;
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 40px;
 }
 
 .logo {
-  width: 96px;
+  width: 64px;
+  height: 64px;
+}
+
+.wordmark {
+  font-size: 32px;
+  font-weight: 600;
 }
 
 form {
-  margin: 1em;
-  display: flex;
-  justify-items: center;
-  gap: 1.0em;
+  position: relative;
+  width: min(720px, 80vw);
+}
+
+.glass {
+  position: absolute;
+  left: 18px;
+  top: 18px;
+  width: 16px;
+  height: 16px;
+  fill: var(--dim);
 }
 
 input {
-  border-width: 0;
-  border-radius: 5px;
-  height: 2.5em;
-  width: 50vw;
-  text-indent: 3px;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+  box-sizing: border-box;
+  width: 100%;
+  height: 52px;
+  padding-left: 48px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--text);
+  font-size: 15px;
+  box-shadow: var(--shadow);
+  outline: none;
 }
 
-/* This should not be needed but paper over missing default styles */
-button {
-  padding-inline: 8px;
-  border-radius: 5px;
-  border: none;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
-  /* Servo has trouble with button styling */
-  display: flex;
-  justify-items: center;
-  align-items: center;
-  line-height: 1;
+input:focus {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus), var(--shadow);
 }
 
-button:hover {
-  cursor: pointer;
-}
-
-a {
-  cursor: pointer;
-  text-decoration: none;
-}
-
-:root {
-  --theme-color-primary: #1191e8;
-  --theme-color-secondary: #42bf64;
-}
-
-/* These link colors work well for both light and dark mode */
-a {
-  color: var(--theme-color-primary);
-}
-
-a:hover {
-  color: var(--theme-color-secondary);
-}
-
-@media (prefers-color-scheme: light) {
-  .dark {
-    display: none;
-  }
-
-  body {
-    background: #f9f9f9;
-  }
-
-  input {
-    background-color: white;
-  }
-
-  button {
-    background-color: var(--theme-color-secondary);
-    color: white;
-  }
-
-  button:hover {
-    background-color: #3baa59;
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  .light {
-    display: none;
-  }
-
-  body {
-    background-color: #121619;
-    color: hsl(0, 0%, 96%);
-  }
-
-  input {
-    background-color: #333;
-    color: white;
-  }
-
-  button {
-    background-color: #333;
-    color: var(--theme-color-secondary);
-  }
-
-  button:hover {
-    background-color: #292929;
-  }
+input::placeholder {
+  color: var(--dim);
 }

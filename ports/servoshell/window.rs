@@ -474,6 +474,13 @@ impl ServoShellWindow {
                         TopLevelWebViewCreationRequest::WithUrl(url),
                     );
                 },
+                UserInterfaceCommand::NewTabWithUrl(url) => {
+                    self.set_needs_update();
+                    self.create_and_activate_toplevel_webview(
+                        state.clone(),
+                        TopLevelWebViewCreationRequest::WithUrl(url),
+                    );
+                },
                 UserInterfaceCommand::CloseTab(index) => {
                     self.set_needs_update();
                     let tab = self.webview_collection.borrow().tabs().get(index).cloned();

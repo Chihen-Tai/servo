@@ -10062,6 +10062,7 @@ dependencies = [
  "ohos-window-manager-sys",
  "ohos-window-sys",
  "raw-window-handle",
+ "resvg",
  "rfd",
  "rustls",
  "serde",

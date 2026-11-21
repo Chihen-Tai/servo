@@ -13,7 +13,9 @@ mod exit_signals;
 #[cfg(feature = "gamepad")]
 pub(crate) mod gamepad;
 pub mod geometry;
+mod chrome;
 mod gui;
+mod icons;
 pub(crate) mod headed_window;
 mod headless_window;
 mod keyutils;

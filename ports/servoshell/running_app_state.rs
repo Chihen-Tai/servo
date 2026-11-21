@@ -352,6 +352,7 @@ pub(crate) enum UserInterfaceCommand {
     Reload,
     ReloadAll,
     NewWebView,
+    NewTabWithUrl(Url),
     CloseTab(usize),
     ActivateTab(usize),
     ReopenClosedTab,
