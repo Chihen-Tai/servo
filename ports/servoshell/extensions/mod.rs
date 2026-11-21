@@ -633,7 +633,9 @@ fn served_for(extension: &Extension) -> Served {
         if manifest.manifest_version >= 3 {
             "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';".into()
         } else {
-            "script-src 'self' blob: filesystem:; object-src 'self' blob: filesystem:;".into()
+            // Firefox's MV2 default (`extensions.webextensions.default-content-security-policy`)
+            // allows WebAssembly, as Chrome's does.
+            "script-src 'self' 'wasm-unsafe-eval' blob: filesystem:; object-src 'self' blob: filesystem:;".into()
         }
     });
     // The CSP crate takes origins from the `url` crate, for which every non-special scheme is
