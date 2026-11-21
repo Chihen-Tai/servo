@@ -148,6 +148,9 @@ struct Host {
     alarms: RefCell<Vec<Alarm>>,
     menus: RefCell<HashMap<String, Vec<Value>>>,
     web_request: RefCell<Vec<WebRequestListener>>,
+    /// Per extension: how many listeners its background page has per event. They stay while it
+    /// is suspended, and an event with listeners wakes it, as Chrome does for service workers.
+    background_listeners: RefCell<HashMap<String, HashMap<String, usize>>>,
     blocked_loads: RefCell<HashMap<u64, servo::WebResourceLoad>>,
     dnr: RefCell<HashMap<String, DnrState>>,
     /// Extensions installed or updated since start, for `runtime.onInstalled`.
@@ -217,6 +220,7 @@ fn apply_changes(host: &Host) {
         host.stop_background(&id);
         host.contexts.borrow_mut().retain(|c| c.endpoint.ext != id);
         host.web_request.borrow_mut().retain(|l| l.ext != id);
+        host.background_listeners.borrow_mut().remove(&id);
         host.alarms.borrow_mut().retain(|a| a.ext != id);
         if enabled && host.started.get() {
             host.start_background(&id);
@@ -464,10 +468,21 @@ impl Host {
             .iter()
             .filter(|c| ext.is_none_or(|ext| c.endpoint.ext == ext) && c.endpoint.ext != ADDONS_PAGE_ID)
             .filter(|c| ext.is_some() || c.endpoint.page)
+            .filter(|c| !self.backgrounds.borrow().values().any(|b| b.webview.id() == c.endpoint.webview))
             .map(|c| c.endpoint.clone())
             .collect();
         for target in targets {
             self.deliver(&target, payload.clone(), None);
+        }
+        // Backgrounds: delivered when running, queued while starting, and woken when suspended
+        // with a listener for this event.
+        let backgrounds: Vec<String> = super::with(|e| e.enabled().map(|e| e.record.id.clone()).collect()).unwrap_or_default();
+        for id in backgrounds.into_iter().filter(|id| ext.is_none_or(|ext| ext == id)) {
+            let running = self.backgrounds.borrow().contains_key(&id);
+            let listening = self.background_listeners.borrow().get(&id).and_then(|e| e.get(name)).is_some_and(|n| *n > 0);
+            if running || listening {
+                self.send_to_background(&id, payload.clone());
+            }
         }
     }
 
@@ -496,9 +511,6 @@ impl Host {
         let Some(webview) = self.hidden_webview(&url) else {
             return false;
         };
-        // Listeners of the previous (suspended) page stayed registered so their events wake
-        // this one; the new page registers its own.
-        self.web_request.borrow_mut().retain(|l| l.ext != id);
         if !persistent {
             super::wake_after(IDLE_SUSPEND + Duration::from_secs(1));
         }
@@ -700,9 +712,11 @@ impl Host {
                 None
             },
             "events.listen" => {
-                // webRequest events go to the background page only, so only its listeners count.
+                // Events wake and go to the background page only, so only its listeners count.
                 if self.is_background(webview.id()) {
-                    self.listen(ext, arg(0).as_str().unwrap_or_default(), &arg(1), &arg(2), arg(3).as_u64().unwrap_or(0));
+                    let event = arg(0).as_str().unwrap_or_default().to_owned();
+                    *self.background_listeners.borrow_mut().entry(ext.to_owned()).or_default().entry(event.clone()).or_default() += 1;
+                    self.listen(ext, &event, &arg(1), &arg(2), arg(3).as_u64().unwrap_or(0));
                 }
                 None
             },
@@ -710,6 +724,9 @@ impl Host {
                 let event = arg(0).as_str().unwrap_or_default().to_owned();
                 let lid = arg(1).as_u64().unwrap_or(0);
                 if self.is_background(webview.id()) {
+                    if let Some(count) = self.background_listeners.borrow_mut().get_mut(ext).and_then(|e| e.get_mut(&event)) {
+                        *count = count.saturating_sub(1);
+                    }
                     self.web_request.borrow_mut().retain(|l| !(l.ext == ext && l.event.as_str() == event.trim_start_matches("webRequest.") && l.lid == lid));
                 }
                 None
@@ -1137,6 +1154,11 @@ impl Host {
             .collect();
         for id in stale {
             self.disconnect_port(&id, endpoint);
+        }
+        if sender.top_level && endpoint.page && self.backgrounds.borrow().get(&endpoint.ext).is_some_and(|b| b.webview.id() == endpoint.webview) {
+            // A (re)started background page registers its listeners again.
+            self.background_listeners.borrow_mut().remove(&endpoint.ext);
+            self.web_request.borrow_mut().retain(|l| l.ext != endpoint.ext);
         }
         let mut contexts = self.contexts.borrow_mut();
         contexts.retain(|c| c.endpoint != *endpoint);

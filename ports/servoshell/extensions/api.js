@@ -65,12 +65,13 @@
         if (set.has(listener)) return;
         const lid = nextListener++;
         set.set(listener, lid);
-        if (register) post("events.listen", [name, filter || null, extra || null, lid]);
+        // Page listeners are announced so events can wake a suspended background.
+        if (register || page) post("events.listen", [name, filter || null, extra || null, lid]);
       },
       removeListener(listener) {
         const lid = set.get(listener);
         if (!set.delete(listener)) return;
-        if (register) post("events.unlisten", [name, lid]);
+        if (register || page) post("events.unlisten", [name, lid]);
       },
       hasListener: (listener) => set.has(listener),
       hasListeners: () => set.size > 0,
