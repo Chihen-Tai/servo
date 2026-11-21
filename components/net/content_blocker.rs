@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 //! Built-in ad and tracker blocking (ETP-strict equivalent), matched synchronously on the
-//! net thread with adblock-rust. See docs/decisions/0002-adblock-in-net.md in Ferrous.
+//! net thread with adblock-rust. See docs/decisions/0002-adblock-in-net.md in Ferrate.
 
 use std::collections::HashSet;
 use std::fs;

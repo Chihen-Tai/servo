@@ -4,7 +4,7 @@
    - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
 <!-- The add-ons manager. Layout follows Firefox's about:addons
      (toolkit/mozapps/extensions/content/aboutaddons.css). It talks to the browser through
-     `ferrousAddons`, which script installs only in this page. -->
+     `ferrateAddons`, which script installs only in this page. -->
 <html>
 <head>
 <meta charset="utf-8">
@@ -71,7 +71,7 @@
 </dialog>
 <script>
 "use strict";
-const api = (name, ...args) => ferrousAddons.request(name, args);
+const api = (name, ...args) => ferrateAddons.request(name, args);
 const $ = (id) => document.getElementById(id);
 function say(text, error) { $("message").textContent = text || ""; $("message").className = error ? "error" : ""; }
 
@@ -130,7 +130,7 @@ drop.ondrop = (e) => {
   reader.onload = () => api("fromBytes", reader.result.split(",")[1], file.name).then(confirmInstall, fail);
   reader.readAsDataURL(file);
 };
-ferrousAddons.onChanged.addListener(render);
+ferrateAddons.onChanged.addListener(render);
 refresh();
 </script>
 </body>

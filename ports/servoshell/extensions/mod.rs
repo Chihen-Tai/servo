@@ -4,7 +4,7 @@
 
 //! WebExtensions: installed extensions, their `chrome-extension:`/`moz-extension:` origins and
 //! the registry script reads content scripts from. The runtime side (background contexts,
-//! messaging, APIs) is in [`host`]. See docs/decisions/0015-extensions.md in Ferrous.
+//! messaging, APIs) is in [`host`]. See docs/decisions/0015-extensions.md in Ferrate.
 
 pub(crate) mod host;
 pub(crate) mod manifest;
@@ -37,7 +37,7 @@ use servo::protocol_handler::{
 
 const API_JS: &str = include_str!("api.js");
 pub(crate) const BACKGROUND_PAGE: &str = "_generated_background_page.html";
-/// The Chromium milestone whose extension API surface Ferrous emulates. It is sent as
+/// The Chromium milestone whose extension API surface Ferrate emulates. It is sent as
 /// `prodversion` when downloading from the Chrome Web Store.
 pub(crate) const CHROMIUM_API_LEVEL: &str = "140.0.0.0";
 
@@ -292,7 +292,7 @@ pub(crate) fn prepare_install(
     }) {
         (package::crx_id_from_public_key(&key), "zip", "chrome-extension")
     } else if is_xpi(source_path) {
-        (format!("{}@ferrous", random_uuid()), "xpi", "moz-extension")
+        (format!("{}@ferrate", random_uuid()), "xpi", "moz-extension")
     } else {
         let path = source_path.map(Path::to_owned).unwrap_or_else(|| PathBuf::from(&manifest.name));
         (package::id_from_path(&path), "zip", "chrome-extension")

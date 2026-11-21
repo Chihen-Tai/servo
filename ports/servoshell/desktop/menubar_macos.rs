@@ -31,7 +31,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements and MenuTarget does not implement Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "FerrousMenuTarget"]
+    #[name = "FerrateMenuTarget"]
     struct MenuTarget;
 
     impl MenuTarget {
@@ -44,7 +44,7 @@ define_class!(
         fn set_main_menu(&self, menu: &NSMenu) {
             let start = std::time::Instant::now();
             NSApplication::sharedApplication(MainThreadMarker::from(self)).setMainMenu(Some(menu));
-            if std::env::var_os("FERROUS_DUMP_MENUBAR").is_some() {
+            if std::env::var_os("FERRATE_DUMP_MENUBAR").is_some() {
                 eprintln!("menubar: set in {:?}", start.elapsed());
                 dump(menu, 0);
             }
@@ -87,7 +87,7 @@ thread_local! {
 /// Menus with nothing that depends on state are built once, so AppKit's own additions (the
 /// window list in the Window menu) stay.
 fn is_static(title: &str) -> bool {
-    matches!(title, "Ferrous" | "Window" | "Help")
+    matches!(title, "Ferrate" | "Window" | "Help")
 }
 
 pub(crate) fn install(state: Weak<RunningAppState>) {
@@ -139,10 +139,10 @@ pub(crate) fn install(state: Weak<RunningAppState>) {
     INSTALLED.with(|cell| {
         let _ = cell.set(installed);
     });
-    if std::env::var_os("FERROUS_DUMP_MENUBAR").is_some() {
+    if std::env::var_os("FERRATE_DUMP_MENUBAR").is_some() {
         eprintln!("menubar: built in {:?}", start.elapsed());
     }
-    if let Ok(test) = std::env::var("FERROUS_MENUBAR_SELFTEST") {
+    if let Ok(test) = std::env::var("FERRATE_MENUBAR_SELFTEST") {
         let delay: f64 = test
             .split(':')
             .next()
@@ -159,7 +159,7 @@ pub(crate) fn install(state: Weak<RunningAppState>) {
     }
 }
 
-/// `FERROUS_MENUBAR_SELFTEST=<seconds>:cmd+c,cmd+shift+h,…` posts these key presses to the
+/// `FERRATE_MENUBAR_SELFTEST=<seconds>:cmd+c,cmd+shift+h,…` posts these key presses to the
 /// application's own event queue, the first after the delay and then one per second, so they
 /// take the same route as typed keys: `sendEvent:`, the menu's key equivalents, then the key
 /// window. For tests without OS key injection.
@@ -168,7 +168,7 @@ fn post_keys(mtm: MainThreadMarker) {
         static NEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
     let app = NSApplication::sharedApplication(mtm);
-    let test = std::env::var("FERROUS_MENUBAR_SELFTEST").unwrap_or_default();
+    let test = std::env::var("FERRATE_MENUBAR_SELFTEST").unwrap_or_default();
     let chords = test
         .split_once(':')
         .map_or(test.as_str(), |(_, chords)| chords);

@@ -187,7 +187,7 @@ impl Manifest {
 
         let background = r.get("background").and_then(|b| {
             let module = str_of(b, "type").as_deref() == Some("module");
-            // Ferrous runs every background as a page, so when a cross-browser manifest declares
+            // Ferrate runs every background as a page, so when a cross-browser manifest declares
             // both `scripts` (Firefox) and `service_worker` (Chrome) we keep the scripts form.
             let scripts = strs_of(b, "scripts");
             if !scripts.is_empty() {

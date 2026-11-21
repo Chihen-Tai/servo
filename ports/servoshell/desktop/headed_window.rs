@@ -57,7 +57,7 @@ use crate::window::{
     ServoShellWindowId, TopLevelWebViewCreationRequest,
 };
 
-pub(crate) const INITIAL_WINDOW_TITLE: &str = "Ferrous";
+pub(crate) const INITIAL_WINDOW_TITLE: &str = "Ferrate";
 
 pub struct HeadedWindow {
     /// The [`EventLoopProxy`] for this [`HeadedWindow`].
@@ -140,7 +140,7 @@ impl HeadedWindow {
 
         // Set a name so it can be pinned to taskbars in Linux.
         #[cfg(target_os = "linux")]
-        let window_attr = window_attr.with_name("org.ferrous.Ferrous", "Ferrous");
+        let window_attr = window_attr.with_name("org.ferrate.Ferrate", "Ferrate");
 
         // The system tab bar would take Ctrl+Tab and friends from the tab strip.
         #[cfg(target_os = "macos")]
@@ -155,7 +155,7 @@ impl HeadedWindow {
 
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            let icon_bytes = include_bytes!("../../../resources/ferrous_64.png");
+            let icon_bytes = include_bytes!("../../../resources/ferrate_64.png");
             winit_window.set_window_icon(Some(load_icon(icon_bytes)));
         }
 

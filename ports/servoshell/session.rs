@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn round_trip_and_sanitize() {
         let directory =
-            std::env::temp_dir().join(format!("ferrous-session-{}", std::process::id()));
+            std::env::temp_dir().join(format!("ferrate-session-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("session.json");
         let tab = |url: &str| SessionTab {
