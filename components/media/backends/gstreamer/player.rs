@@ -568,6 +568,9 @@ impl GStreamerPlayer {
         let player = gstreamer_play::Play::default();
         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
         let pipeline = player.pipeline();
+        if self.stream_type == StreamType::MediaSource {
+            mse_source::renegotiate_vtdec_on_new_caps(&pipeline);
+        }
 
         // FIXME(#43421): The progressive downloading breaks playback on Android.
         if !cfg!(target_os = "android")
@@ -1211,6 +1214,23 @@ impl Player for GStreamerPlayer {
         self.dispose_inner();
         self.released.set(Some(state));
         Ok(())
+    }
+
+    fn video_frame_counts(&self) -> (u64, u64) {
+        let inner = self.inner.borrow();
+        let Some(inner) = inner.as_ref() else {
+            return (0, 0);
+        };
+        // ponytail: counts restart when a released player rebuilds its pipeline.
+        let stats = inner
+            .lock()
+            .unwrap()
+            .video_sink
+            .property::<gstreamer::Structure>("stats");
+        (
+            stats.get::<u64>("rendered").unwrap_or(0),
+            stats.get::<u64>("dropped").unwrap_or(0),
+        )
     }
 }
 

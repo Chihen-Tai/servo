@@ -16,6 +16,7 @@ use gstreamer_gl::prelude::*;
 use malloc_size_of_derive::MallocSizeOf;
 use servo_media_gstreamer_render::Render;
 use servo_media_player::PlayerError;
+#[cfg_attr(target_os = "macos", allow(unused_imports))]
 use servo_media_player::context::{GlApi, GlContext, NativeDisplay, PlayerGLContext};
 use servo_media_player::video::{Buffer, VideoFrame, VideoFrameData};
 
@@ -113,28 +114,42 @@ impl RenderUnix {
                     gl_api,
                 )
             },
+            GlContext::Cgl(context) => RenderUnix::create_wrapped_context(
+                Some(gstreamer_gl::GLDisplay::new()),
+                context,
+                gstreamer_gl::GLPlatform::CGL,
+                gl_api,
+            ),
             GlContext::Unknown => (None, None),
         };
 
         match wrapped_context {
             Some(app_context) => {
-                let cat = gstreamer::DebugCategory::get("servoplayer").unwrap();
-                let _: Result<(), ()> = app_context
-                    .activate(true)
-                    .and_then(|_| {
-                        app_context.fill_info().or_else(|err| {
+                // CGL: the app context is current on the compositor's thread, and making it
+                // current here as well lets both threads issue commands on it (a crash in
+                // `fill_info`). GStreamer only shares with it, which needs no filled info.
+                if !cfg!(target_os = "macos") {
+                    let cat = gstreamer::DebugCategory::get("servoplayer").unwrap();
+                    let _: Result<(), ()> = app_context
+                        .activate(true)
+                        .and_then(|_| {
+                            app_context.fill_info().or_else(|err| {
+                                gstreamer::warning!(
+                                    cat,
+                                    "Couldn't fill the wrapped app GL context: {}",
+                                    err.to_string()
+                                );
+                                Ok(())
+                            })
+                        })
+                        .or_else(|_| {
                             gstreamer::warning!(
                                 cat,
-                                "Couldn't fill the wrapped app GL context: {}",
-                                err.to_string()
+                                "Couldn't activate the wrapped app GL context"
                             );
                             Ok(())
-                        })
-                    })
-                    .or_else(|_| {
-                        gstreamer::warning!(cat, "Couldn't activate the wrapped app GL context");
-                        Ok(())
-                    });
+                        });
+                }
                 Some(RenderUnix {
                     display: display.unwrap(),
                     app_context,
@@ -215,11 +230,9 @@ impl Render for RenderUnix {
         appsink: &gstreamer::Element,
         pipeline: &gstreamer::Element,
     ) -> Result<(), PlayerError> {
-        if self.gl_upload.lock().unwrap().is_some() {
-            return Err(PlayerError::Backend(
-                "render unix already setup the video sink".to_owned(),
-            ));
-        }
+        // A player released for being paused builds a new pipeline, and with it a new GL
+        // context, when it resumes.
+        *self.gst_context.lock().unwrap() = None;
 
         let vsinkbin = gstreamer::ElementFactory::make("glsinkbin")
             .name("servo-media-vsink")

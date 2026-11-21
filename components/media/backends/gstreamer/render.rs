@@ -17,7 +17,8 @@ use servo_media_player::video::{Buffer, VideoFrame, VideoFrameData};
     target_os = "dragonfly",
     target_os = "freebsd",
     target_os = "netbsd",
-    target_os = "openbsd"
+    target_os = "openbsd",
+    target_os = "macos"
 ))]
 mod platform {
     extern crate servo_media_gstreamer_render_unix;
@@ -47,6 +48,7 @@ mod platform {
     target_os = "netbsd",
     target_os = "openbsd",
     target_os = "android",
+    target_os = "macos",
 )))]
 mod platform {
     use servo_media_gstreamer_render::Render as RenderTrait;

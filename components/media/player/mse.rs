@@ -1021,6 +1021,8 @@ pub struct TrackBuffer {
     next_dts: Option<i64>,
     /// Playback: the presentation time a seek asked for, until a keyframe for it exists.
     seek_target: Option<i64>,
+    /// Playback: the decode timestamp and bytes of the last frame handed to the backend.
+    last_handed: Option<(i64, Arc<Vec<u8>>)>,
     ranges: Option<Vec<Range<f64>>>,
 }
 
@@ -1037,6 +1039,7 @@ impl TrackBuffer {
             need_random_access_point: true,
             next_dts: None,
             seek_target: None,
+            last_handed: None,
             ranges: None,
         }
     }
@@ -1320,6 +1323,7 @@ impl MediaSourceStore {
         let buffer = &mut self.tracks[track];
         buffer.seek_target = Some(time);
         buffer.next_dts = None;
+        buffer.last_handed = None;
     }
 
     /// Playback: the next frame of `track` in decode order, if it has been appended.
@@ -1329,16 +1333,26 @@ impl MediaSourceStore {
             buffer.next_dts = Some(buffer.start_for(target)?);
             buffer.seek_target = None;
         }
-        let frame = match buffer.next_dts {
-            Some(next) => buffer.frames.range(next..).next(),
-            None => buffer
+        // An append or removal that replaced the last frame handed out (a quality switch
+        // that overlaps what is already queued) breaks the chain of frames the decoder
+        // depends on: continue from the next keyframe, as Gecko's MediaFormatReader does.
+        let broken = buffer.last_handed.as_ref().is_some_and(|(dts, data)| {
+            buffer
                 .frames
-                .values()
-                .find(|frame| frame.keyframe)
-                .map(|f| (&f.dts, f)),
+                .get(dts)
+                .is_none_or(|frame| !Arc::ptr_eq(&frame.data, data))
+        });
+        let frame = match buffer.next_dts {
+            Some(next) => buffer
+                .frames
+                .range(next..)
+                .map(|(_, frame)| frame)
+                .find(|frame| frame.keyframe || !broken),
+            None => buffer.frames.values().find(|frame| frame.keyframe),
         }
-        .map(|(_, frame)| frame.clone())?;
+        .cloned()?;
         buffer.next_dts = Some(frame.dts + 1);
+        buffer.last_handed = Some((frame.dts, frame.data.clone()));
         Some(frame)
     }
 
@@ -1539,6 +1553,49 @@ mod tests {
         assert_eq!(frames[0].duration, 33_000_000);
         assert_eq!(frames[2].duration, 33_000_000);
         assert_eq!(*frames[1].data, vec![9, 9]);
+    }
+
+    #[test]
+    fn replaced_frames_resume_at_a_keyframe() {
+        let frames = |config: &Arc<TrackConfig>, from: i64, byte: u8| {
+            (from..40)
+                .map(|i| CodedFrame {
+                    track: 1,
+                    pts: i * 10_000_000,
+                    dts: i * 10_000_000,
+                    duration: 10_000_000,
+                    keyframe: i % 10 == 0,
+                    data: Arc::new(vec![byte]),
+                    config: config.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let config = |width| {
+            Arc::new(TrackConfig {
+                codec: Codec::Av1,
+                codec_private: vec![],
+                in_band_parameters: false,
+                width,
+                height: 0,
+                rate: 0,
+                channels: 0,
+            })
+        };
+        let mut store = MediaSourceStore::default();
+        let track = store.add_track(TrackKind::Video);
+        store.process_frames(track, frames(&config(1080), 0, 1), 0., 0.0..f64::INFINITY);
+        for _ in 0..15 {
+            store.next_frame(track).unwrap();
+        }
+        // Another quality from the keyframe at 0.1 s replaces what follows frame 14.
+        store.reset_track(track);
+        store.process_frames(track, frames(&config(720), 10, 2), 0., 0.0..f64::INFINITY);
+        let next = store.next_frame(track).unwrap();
+        assert_eq!(
+            (next.pts, next.keyframe, next.config.width),
+            (200_000_000, true, 720)
+        );
+        assert_eq!(store.next_frame(track).unwrap().pts, 210_000_000);
     }
 
     #[test]

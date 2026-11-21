@@ -8,9 +8,19 @@ use surfman::{Context, Device};
 
 #[cfg(not(any(
     target_os = "windows",
+    target_os = "macos",
     all(target_os = "linux", not(target_env = "ohos"))
 )))]
 pub(crate) fn setup_gl_accelerated_media(_: RefMut<'_, Device>, _: RefMut<'_, Context>) {}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn setup_gl_accelerated_media(device: RefMut<'_, Device>, context: RefMut<'_, Context>) {
+    use servo::{MediaGlContext, MediaNativeDisplay, Servo};
+
+    let api = api(&device, &context);
+    let context = MediaGlContext::Cgl(device.native_context(&context).0 as usize);
+    Servo::initialize_gl_accelerated_media(MediaNativeDisplay::Cocoa, api, context);
+}
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub(crate) fn setup_gl_accelerated_media(device: RefMut<'_, Device>, context: RefMut<'_, Context>) {
@@ -56,7 +66,8 @@ pub(crate) fn setup_gl_accelerated_media(device: RefMut<'_, Device>, context: Re
 
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
-    target_os = "windows"
+    target_os = "windows",
+    target_os = "macos"
 ))]
 fn api(device: &RefMut<Device>, context: &RefMut<Context>) -> servo::MediaGlApi {
     use servo::MediaGlApi;

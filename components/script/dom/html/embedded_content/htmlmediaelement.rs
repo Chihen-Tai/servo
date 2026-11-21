@@ -2445,6 +2445,14 @@ impl HTMLMediaElement {
         self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
     }
 
+    /// Video frames presented and dropped by the media backend.
+    pub(crate) fn video_frame_counts(&self) -> (u64, u64) {
+        self.player
+            .borrow()
+            .as_ref()
+            .map_or((0, 0), |player| player.lock().unwrap().video_frame_counts())
+    }
+
     fn player_id(&self) -> Option<usize> {
         self.player
             .borrow()
@@ -2559,17 +2567,7 @@ impl HTMLMediaElement {
 
         *self.player.borrow_mut() = Some(player);
 
-        let task_source = self
-            .owner_global()
-            .task_manager()
-            .media_element_task_source()
-            .to_sendable();
-        let weak_video_renderer = Arc::downgrade(&self.video_renderer);
-
-        self.video_renderer
-            .lock()
-            .unwrap()
-            .setup(player_id, task_source, weak_video_renderer);
+        self.video_renderer.lock().unwrap().setup(player_id);
 
         Ok(())
     }
@@ -3342,11 +3340,7 @@ impl HTMLMediaElement {
 
     /// Gets the video frame at the current playback position.
     pub(crate) fn get_current_frame(&self) -> Option<VideoFrame> {
-        self.video_renderer
-            .lock()
-            .unwrap()
-            .current_frame_holder()
-            .map(|holder| holder.get_frame())
+        self.video_renderer.lock().unwrap().current_video_frame()
     }
 
     /// Gets the current frame of the video element to present, if any.

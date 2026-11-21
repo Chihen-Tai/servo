@@ -646,7 +646,7 @@ impl Preferences {
             layout_parallelism_job_count_minimum: 4,
             layout_parallelism_job_size_minimum: 16,
             mathml_core_enabled: false,
-            media_glvideo_enabled: false,
+            media_glvideo_enabled: cfg!(target_os = "macos"),
             media_testing_enabled: false,
             network_connection_timeout: 15,
             network_enforce_tls_enabled: false,

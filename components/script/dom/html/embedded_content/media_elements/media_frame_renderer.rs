@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock};
 
 use euclid::default::Size2D;
 use layout_api::MediaFrame;
@@ -17,56 +17,55 @@ use webrender_api::{
     ImageDescriptorFlags, ImageFormat, ImageKey,
 };
 
-use crate::tasks::task_source::SendableTaskSource;
-
-#[derive(MallocSizeOf, PartialEq)]
-enum FrameStatus {
-    Locked,
-    Unlocked,
-}
-
+/// The frame WebRender may be reading. A frame that arrives while WebRender holds the
+/// current one waits in `next` until it is unlocked, so the texture stays valid and the
+/// newest frame is shown next.
 #[derive(MallocSizeOf)]
-pub(crate) struct FrameHolder(FrameStatus, VideoFrame);
+pub(crate) struct FrameHolder {
+    locked: bool,
+    frame: VideoFrame,
+    next: Option<VideoFrame>,
+}
 
 impl FrameHolder {
     fn new(frame: VideoFrame) -> FrameHolder {
-        FrameHolder(FrameStatus::Unlocked, frame)
+        FrameHolder {
+            locked: false,
+            frame,
+            next: None,
+        }
     }
 
-    fn lock(&mut self) {
-        if self.0 == FrameStatus::Unlocked {
-            self.0 = FrameStatus::Locked;
-        };
+    fn lock(&mut self) -> (u32, Size2D<i32>, usize) {
+        self.locked = true;
+        (
+            self.frame.get_texture_id(),
+            Size2D::new(self.frame.get_width(), self.frame.get_height()),
+            0,
+        )
     }
 
     fn unlock(&mut self) {
-        if self.0 == FrameStatus::Locked {
-            self.0 = FrameStatus::Unlocked;
-        };
+        self.locked = false;
+        if let Some(next) = self.next.take() {
+            self.frame = next;
+        }
     }
 
     fn set(&mut self, new_frame: VideoFrame) {
-        if self.0 == FrameStatus::Unlocked {
-            self.1 = new_frame
-        };
-    }
-
-    fn get(&self) -> (u32, Size2D<i32>, usize) {
-        if self.0 == FrameStatus::Locked {
-            (
-                self.1.get_texture_id(),
-                Size2D::new(self.1.get_width(), self.1.get_height()),
-                0,
-            )
+        if self.locked {
+            self.next = Some(new_frame);
         } else {
-            unreachable!();
+            self.frame = new_frame;
         }
     }
 
     pub(crate) fn get_frame(&self) -> VideoFrame {
-        self.1.clone()
+        self.next.as_ref().unwrap_or(&self.frame).clone()
     }
 }
+
+type SharedFrameHolder = Arc<Mutex<Option<FrameHolder>>>;
 
 #[derive(MallocSizeOf)]
 pub(crate) struct MediaFrameRenderer {
@@ -79,7 +78,10 @@ pub(crate) struct MediaFrameRenderer {
     current_frame: Option<MediaFrame>,
     old_frame: Option<ImageKey>,
     very_old_frame: Option<ImageKey>,
-    current_frame_holder: Option<FrameHolder>,
+    /// Shared with the GL player thread's lock requests, which are answered without the
+    /// script thread: WebRender blocks on them while compositing.
+    #[conditional_malloc_size_of]
+    current_frame_holder: SharedFrameHolder,
     /// <https://html.spec.whatwg.org/multipage/#poster-frame>
     poster_frame: Option<MediaFrame>,
 }
@@ -99,7 +101,7 @@ impl MediaFrameRenderer {
             current_frame: None,
             old_frame: None,
             very_old_frame: None,
-            current_frame_holder: None,
+            current_frame_holder: Default::default(),
             poster_frame: None,
         }
     }
@@ -112,57 +114,46 @@ impl MediaFrameRenderer {
         self.poster_frame
     }
 
-    pub(crate) fn current_frame_holder(&self) -> Option<&FrameHolder> {
-        self.current_frame_holder.as_ref()
+    pub(crate) fn current_video_frame(&self) -> Option<VideoFrame> {
+        self.current_frame_holder
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(FrameHolder::get_frame)
     }
 
-    pub(crate) fn setup(
-        &mut self,
-        player_id: usize,
-        task_source: SendableTaskSource,
-        weak_video_renderer: Weak<Mutex<MediaFrameRenderer>>,
-    ) {
+    pub(crate) fn setup(&mut self, player_id: usize) {
         self.player_id = Some(player_id);
         let glplayer_id = self.glplayer_id.clone();
+        let holder = Arc::downgrade(&self.current_frame_holder);
         let callback = GenericCallback::new(move |message| {
             let message = message.unwrap();
-            let weak_video_renderer = weak_video_renderer.clone();
-
-            let glplayer_id = glplayer_id.clone();
-            task_source.queue(task!(handle_glplayer_message: move || {
-                trace!("GLPlayer message {:?}", message);
-
-                let Some(video_renderer) = weak_video_renderer.upgrade() else {
-                    return;
-                };
-
-                match message {
-                    GLPlayerMsgForward::Lock(sender) => {
-                        if let Some(holder) = video_renderer
-                            .lock()
-                            .unwrap()
-                            .current_frame_holder
-                            .as_mut() {
-                                holder.lock();
-                                sender.send(holder.get()).unwrap();
-                            };
-                    },
-                    GLPlayerMsgForward::Unlock() => {
-                        if let Some(holder) = video_renderer
-                            .lock()
-                            .unwrap()
-                            .current_frame_holder
-                            .as_mut() { holder.unlock() }
-                    },
-                    GLPlayerMsgForward::PlayerId(id) => {
-                        let mut glplayer_id = glplayer_id.write().unwrap();
-                        if let Some(already_set_id) = *glplayer_id {
-                            error!("Player id already set to {already_set_id} will be replaced with {id}");
-                        }
-                        *glplayer_id = Some(id);
-                    },
-                }
-            }));
+            trace!("GLPlayer message {:?}", message);
+            match message {
+                GLPlayerMsgForward::Lock(sender) => {
+                    // WebRender waits for an answer, so it always gets one.
+                    let frame = holder
+                        .upgrade()
+                        .and_then(|holder| holder.lock().unwrap().as_mut().map(FrameHolder::lock));
+                    let _ = sender.send(frame.unwrap_or((0, Size2D::zero(), 0)));
+                },
+                GLPlayerMsgForward::Unlock() => {
+                    if let Some(holder) = holder.upgrade() &&
+                        let Some(holder) = holder.lock().unwrap().as_mut()
+                    {
+                        holder.unlock();
+                    }
+                },
+                GLPlayerMsgForward::PlayerId(id) => {
+                    let mut glplayer_id = glplayer_id.write().unwrap();
+                    if let Some(already_set_id) = *glplayer_id {
+                        error!(
+                            "Player id already set to {already_set_id} will be replaced with {id}"
+                        );
+                    }
+                    *glplayer_id = Some(id);
+                },
+            }
         })
         .expect("Could not create callback");
 
@@ -181,7 +172,7 @@ impl MediaFrameRenderer {
                 .send(GLPlayerMsg::UnregisterPlayer(glplayer_id));
         }
 
-        self.current_frame_holder = None;
+        *self.current_frame_holder.lock().unwrap() = None;
 
         let mut updates = smallvec::smallvec![];
 
@@ -220,6 +211,35 @@ impl Drop for MediaFrameRenderer {
     }
 }
 
+impl MediaFrameRenderer {
+    fn image_data(&self, frame: &VideoFrame) -> SerializableImageData {
+        match *self.glplayer_id.read().unwrap() {
+            Some(glplayer_id) if frame.is_gl_texture() => {
+                let texture_target = if frame.is_external_oes() {
+                    ImageBufferKind::TextureExternal
+                } else {
+                    ImageBufferKind::Texture2D
+                };
+                SerializableImageData::External(ExternalImageData {
+                    id: ExternalImageId(glplayer_id),
+                    channel_index: 0,
+                    image_type: ExternalImageType::TextureHandle(texture_target),
+                    normalized_uvs: false,
+                })
+            },
+            _ => SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(frame.get_data())),
+        }
+    }
+
+    fn set_frame(&self, frame: VideoFrame) {
+        let mut holder = self.current_frame_holder.lock().unwrap();
+        match holder.as_mut() {
+            Some(holder) => holder.set(frame),
+            None => *holder = Some(FrameHolder::new(frame)),
+        }
+    }
+}
+
 impl VideoFrameRenderer for MediaFrameRenderer {
     fn render(&mut self, frame: VideoFrame) {
         if self.player_id.is_none() ||
@@ -242,121 +262,39 @@ impl VideoFrameRenderer for MediaFrameRenderer {
             ImageFormat::BGRA8,
             ImageDescriptorFlags::empty(),
         );
+        let image_data = self.image_data(&frame);
 
-        match &mut self.current_frame {
-            Some(current_frame)
+        match self.current_frame {
+            Some(ref current_frame)
                 if current_frame.width == frame.get_width() &&
                     current_frame.height == frame.get_height() =>
             {
-                if !frame.is_gl_texture() {
-                    updates.push(ImageUpdate::UpdateImage(
-                        current_frame.image_key,
-                        descriptor,
-                        SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
-                            frame.get_data(),
-                        )),
-                        None,
-                    ));
-                }
-
-                self.current_frame_holder
-                    .get_or_insert_with(|| FrameHolder::new(frame.clone()))
-                    .set(frame);
+                // Updating an external image too makes WebRender composite the new frame.
+                updates.push(ImageUpdate::UpdateImage(
+                    current_frame.image_key,
+                    descriptor,
+                    image_data,
+                    None,
+                ));
+                self.set_frame(frame);
 
                 if let Some(old_image_key) = self.old_frame.take() {
                     updates.push(ImageUpdate::DeleteImage(old_image_key));
                 }
             },
-            Some(current_frame) => {
-                self.old_frame = Some(current_frame.image_key);
-
-                let Some(new_image_key) =
-                    self.paint_api.generate_image_key_blocking(self.webview_id)
-                else {
-                    return;
-                };
-
-                /* update current_frame */
-                current_frame.image_key = new_image_key;
-                current_frame.width = frame.get_width();
-                current_frame.height = frame.get_height();
-
-                // FIXME: This code is duplicated below this branch
-                let image_data = self
-                    .glplayer_id
-                    .read()
-                    .unwrap()
-                    .filter(|_| frame.is_gl_texture())
-                    .map(|glplayer_id| {
-                        let texture_target = if frame.is_external_oes() {
-                            ImageBufferKind::TextureExternal
-                        } else {
-                            ImageBufferKind::Texture2D
-                        };
-
-                        SerializableImageData::External(ExternalImageData {
-                            id: ExternalImageId(glplayer_id),
-                            channel_index: 0,
-                            image_type: ExternalImageType::TextureHandle(texture_target),
-                            normalized_uvs: false,
-                        })
-                    })
-                    .unwrap_or_else(|| {
-                        SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
-                            frame.get_data(),
-                        ))
-                    });
-
-                self.current_frame_holder
-                    .get_or_insert_with(|| FrameHolder::new(frame.clone()))
-                    .set(frame);
-
-                updates.push(ImageUpdate::AddImage(
-                    new_image_key,
-                    descriptor,
-                    image_data,
-                    false,
-                ));
-            },
-            None => {
+            _ => {
                 let Some(image_key) = self.paint_api.generate_image_key_blocking(self.webview_id)
                 else {
                     return;
                 };
-
-                self.current_frame = Some(MediaFrame {
+                if let Some(old_frame) = self.current_frame.replace(MediaFrame {
                     image_key,
                     width: frame.get_width(),
                     height: frame.get_height(),
-                });
-
-                let image_data = self
-                    .glplayer_id
-                    .read()
-                    .unwrap()
-                    .filter(|_| frame.is_gl_texture())
-                    .map(|glplayer_id| {
-                        let texture_target = if frame.is_external_oes() {
-                            ImageBufferKind::TextureExternal
-                        } else {
-                            ImageBufferKind::Texture2D
-                        };
-
-                        SerializableImageData::External(ExternalImageData {
-                            id: ExternalImageId(glplayer_id),
-                            channel_index: 0,
-                            image_type: ExternalImageType::TextureHandle(texture_target),
-                            normalized_uvs: false,
-                        })
-                    })
-                    .unwrap_or_else(|| {
-                        SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
-                            frame.get_data(),
-                        ))
-                    });
-
-                self.current_frame_holder = Some(FrameHolder::new(frame));
-
+                }) {
+                    self.old_frame = Some(old_frame.image_key);
+                }
+                self.set_frame(frame);
                 updates.push(ImageUpdate::AddImage(
                     image_key, descriptor, image_data, false,
                 ));

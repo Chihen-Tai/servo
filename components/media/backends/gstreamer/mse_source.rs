@@ -179,16 +179,26 @@ struct Feed {
 
 impl Feed {
     /// Pushes coded frames until the appsrc has enough or the track buffer runs dry.
-    fn pump(&self, store: &Mutex<MediaSourceStore>) {
+    ///
+    /// appsrc calls `seek-data` before it flushes its queue, with flushing already
+    /// stopped, so frames pushed from another thread in between are dropped. Only the
+    /// streaming thread (`need-data`, which runs after the flush) applies a pending seek;
+    /// pushes from appends wait for it.
+    fn pump(&self, store: &Mutex<MediaSourceStore>, streaming_thread: bool) {
         let Some(appsrc) = self.appsrc.upgrade() else {
             return;
         };
         let mut store = store.lock().unwrap();
-        if let Some(time) = self.pending_seek.lock().unwrap().take() {
-            store.seek_track(self.track, time);
-            self.eos_sent.store(false, Ordering::Relaxed);
+        if streaming_thread {
+            if let Some(time) = self.pending_seek.lock().unwrap().take() {
+                store.seek_track(self.track, time);
+                self.eos_sent.store(false, Ordering::Relaxed);
+            }
         }
         while self.wants_data.load(Ordering::Relaxed) {
+            if !streaming_thread && self.pending_seek.lock().unwrap().is_some() {
+                return;
+            }
             let Some(frame) = store.next_frame(self.track) else {
                 if store.track_drained(self.track) && !self.eos_sent.swap(true, Ordering::Relaxed) {
                     let _ = appsrc.end_of_stream();
@@ -256,7 +266,7 @@ pub fn attach(src: &gstreamer::Element, store: &Arc<Mutex<MediaSourceStore>>) {
                 .need_data(move |_, _| {
                     need.wants_data.store(true, Ordering::Relaxed);
                     if let Some(store) = need_store.upgrade() {
-                        need.pump(&store);
+                        need.pump(&store, true);
                     }
                 })
                 .enough_data(move |_| enough.wants_data.store(false, Ordering::Relaxed))
@@ -304,8 +314,54 @@ pub fn attach(src: &gstreamer::Element, store: &Arc<Mutex<MediaSourceStore>>) {
     store.lock().unwrap().set_listener(Some(Arc::new(move || {
         if let Some(store) = weak_store.upgrade() {
             for feed in &feeds {
-                feed.pump(&store);
+                feed.pump(&store, false);
             }
         }
     })));
+}
+
+/// vtdec (GStreamer 1.28) keeps its VideoToolbox session when AV1 caps change mid-stream
+/// (a quality switch), and then outputs nothing: its AV1 setup only runs while it has no
+/// session. The video sink then never prerolls, so playback freezes and seeks never
+/// finish. Marking its source pad for renegotiation on the first frame after new caps
+/// makes it build a session for the new resolution.
+pub fn renegotiate_vtdec_on_new_caps(pipeline: &gstreamer::Element) {
+    let Some(bin) = pipeline.downcast_ref::<gstreamer::Bin>() else {
+        return;
+    };
+    bin.connect_deep_element_added(|_, _, element| {
+        if !element
+            .factory()
+            .is_some_and(|factory| factory.name().starts_with("vtdec"))
+        {
+            return;
+        }
+        let (Some(sink), Some(src)) = (element.static_pad("sink"), element.static_pad("src"))
+        else {
+            return;
+        };
+        let caps_seen = AtomicBool::new(false);
+        let pending = AtomicBool::new(false);
+        sink.add_probe(
+            gstreamer::PadProbeType::EVENT_DOWNSTREAM | gstreamer::PadProbeType::BUFFER,
+            move |_, info| {
+                match info.data {
+                    Some(gstreamer::PadProbeData::Event(ref event))
+                        if event.type_() == gstreamer::EventType::Caps =>
+                    {
+                        if caps_seen.swap(true, Ordering::Relaxed) {
+                            pending.store(true, Ordering::Relaxed);
+                        }
+                    },
+                    Some(gstreamer::PadProbeData::Buffer(_)) => {
+                        if pending.swap(false, Ordering::Relaxed) {
+                            src.mark_reconfigure();
+                        }
+                    },
+                    _ => {},
+                }
+                gstreamer::PadProbeReturn::Ok
+            },
+        );
+    });
 }
