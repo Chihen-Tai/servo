@@ -285,6 +285,16 @@ pub(crate) fn tab_updated(webview: &WebView, status: Option<LoadStatus>, title_c
     }
 }
 
+/// A tab was added to a window.
+pub(crate) fn tab_created(webview_id: WebViewId) {
+    if !active() {
+        return;
+    }
+    let host = host();
+    let tab = host.tab_json_for(webview_id);
+    host.broadcast_event(None, "tabs.onCreated", json!([tab]));
+}
+
 pub(crate) fn tab_activated(webview_id: WebViewId, window_id: u64) {
     if !active() {
         return;
