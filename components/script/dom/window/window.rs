@@ -111,7 +111,10 @@ use webrender_api::ExternalScrollId;
 use webrender_api::units::{DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint};
 
 use crate::dom::StatelessWorkletThreadPool;
-use crate::dom::bindings::callback::RootedCallback;
+use crate::dom::bindings::callback::{ExceptionHandling, RootedCallback, TracedCallback};
+use crate::dom::bindings::codegen::Bindings::IdleDeadlineBinding::{IdleRequestCallback, IdleRequestOptions};
+use crate::dom::bindings::codegen::Bindings::PerformanceBinding::PerformanceMethods;
+use crate::dom::window::idledeadline::IdleDeadline;
 use crate::dom::bindings::codegen::Bindings::AnimationFrameProviderBinding::FrameRequestCallback;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
     DocumentMethods, DocumentReadyState, NamedPropertyValue,
@@ -206,7 +209,7 @@ use crate::dom::worklet::Worklet;
 use crate::dom::workletglobalscope::WorkletGlobalScopeType;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
-use crate::event_loop::timers::{IsInterval, OneshotTimers, TimerCallback};
+use crate::event_loop::timers::{IsInterval, OneshotTimerCallback, OneshotTimers, TimerCallback};
 use crate::event_loop::webdriver_handlers::find_node_by_unique_id_in_document;
 use crate::fetch::fetch;
 use crate::fetch::network_listener::{ResourceTimingListener, submit_timing};
@@ -483,6 +486,11 @@ pub(crate) struct Window {
     /// <https://dom.spec.whatwg.org/#window-current-event>
     current_event: MutNullableDom<Event>,
 
+    /// <https://w3c.github.io/requestidlecallback/#dfn-list-of-idle-request-callbacks>
+    idle_request_callbacks: DomRefCell<Vec<(u32, TracedCallback<IdleRequestCallback>)>>,
+    /// <https://w3c.github.io/requestidlecallback/#dfn-idle-callback-identifier>
+    idle_callback_identifier: Cell<u32>,
+
     /// <https://w3c.github.io/reporting/#windoworworkerglobalscope-registered-reporting-observer-list>
     reporting_observer_list: DomRefCell<Vec<Dom<ReportingObserver>>>,
 
@@ -536,6 +544,20 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    /// <https://w3c.github.io/requestidlecallback/#invoke-idle-callbacks-algorithm>
+    pub(crate) fn run_idle_callback(&self, cx: &mut JSContext, handle: u32) {
+        let callback = {
+            let mut callbacks = self.idle_request_callbacks.borrow_mut();
+            let Some(index) = callbacks.iter().position(|(h, _)| *h == handle) else {
+                return;
+            };
+            callbacks.remove(index).1
+        };
+        let deadline = *self.Performance(cx).Now() + 50.0;
+        let deadline = IdleDeadline::new(cx, self, deadline, false);
+        let _ = callback.Call__(cx, &deadline, ExceptionHandling::Report);
+    }
+
     pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
         Weak::upgrade(&self.weak_script_thread)
             .expect("Weak reference should always be upgradable when a ScriptThread is running")
@@ -1968,6 +1990,34 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             .request_animation_frame(AnimationFrameCallback::FrameRequestCallback {
                 callback: callback.to_traced(),
             }))
+    }
+
+    /// <https://w3c.github.io/requestidlecallback/#dom-window-requestidlecallback>
+    fn RequestIdleCallback(
+        &self,
+        callback: RootedCallback<IdleRequestCallback>,
+        _options: &IdleRequestOptions,
+    ) -> u32 {
+        let handle = self.idle_callback_identifier.get().wrapping_add(1);
+        self.idle_callback_identifier.set(handle);
+        self.idle_request_callbacks
+            .borrow_mut()
+            .push((handle, callback.to_traced()));
+        // ponytail: no idle-period detection; the callback runs as a timer task right after
+        // those already queued, with a 50 ms deadline, so `timeout` never matters. Hook it to
+        // the end of update-the-rendering when a real idle scheduler is worth it.
+        self.as_global_scope().schedule_callback(
+            OneshotTimerCallback::IdleCallback(handle),
+            Duration::from_millis(1),
+        );
+        handle
+    }
+
+    /// <https://w3c.github.io/requestidlecallback/#dom-window-cancelidlecallback>
+    fn CancelIdleCallback(&self, handle: u32) {
+        self.idle_request_callbacks
+            .borrow_mut()
+            .retain(|(h, _)| *h != handle);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-window-cancelanimationframe>
@@ -4385,6 +4435,8 @@ impl Window {
             frozen: Cell::new(false),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
             current_event: MutNullableDom::new(None),
+            idle_request_callbacks: Default::default(),
+            idle_callback_identifier: Cell::new(0),
             trusted_types: Default::default(),
             reporting_observer_list: Default::default(),
             report_list: Default::default(),

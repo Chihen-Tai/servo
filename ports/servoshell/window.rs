@@ -229,7 +229,9 @@ impl ServoShellWindow {
 
     pub(crate) fn add_webview(&self, webview: WebView) {
         webview.notify_theme_change(self.platform_window.theme());
+        let webview_id = webview.id();
         self.webview_collection.borrow_mut().add(webview);
+        crate::extensions::host::tab_created(webview_id);
         self.set_needs_update();
         self.set_needs_repaint();
     }

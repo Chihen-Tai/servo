@@ -10,7 +10,7 @@
 //
 // Every API call is a JSON request {id, api, args}; the host answers {type: "response"}.
 // APIs the host doesn't implement are left undefined so feature detection works.
-(function (send, initJson, kind) {
+(function (send, initJson, kind, importScript) {
   "use strict";
   const init = JSON.parse(initJson);
   const g = globalThis;
@@ -54,26 +54,33 @@
     return Promise.resolve(value);
   };
 
+  // Listeners registered with the host carry an id, so the host can name the ones whose
+  // filter matched (webRequest filters are per listener, not per event).
+  let nextListener = 1;
   function event(name, register) {
     let set = events.get(name);
-    if (!set) events.set(name, (set = new Set()));
+    if (!set) events.set(name, (set = new Map()));
     return {
       addListener(listener, filter, extra) {
         if (set.has(listener)) return;
-        set.add(listener);
-        if (register) post("events.listen", [name, filter || null, extra || null]);
+        const lid = nextListener++;
+        set.set(listener, lid);
+        // Page listeners are announced so events can wake a suspended background.
+        if (register || page) post("events.listen", [name, filter || null, extra || null, lid]);
       },
       removeListener(listener) {
-        set.delete(listener);
-        if (register && !set.size) post("events.unlisten", [name]);
+        const lid = set.get(listener);
+        if (!set.delete(listener)) return;
+        if (register || page) post("events.unlisten", [name, lid]);
       },
       hasListener: (listener) => set.has(listener),
       hasListeners: () => set.size > 0,
     };
   }
-  function dispatch(name, args) {
+  function dispatch(name, args, only) {
     const results = [];
-    for (const listener of [...(events.get(name) || [])]) {
+    for (const [listener, lid] of [...(events.get(name) || [])]) {
+      if (only && !only.includes(lid)) continue;
       try { results.push(listener(...args)); } catch (e) { console.error(e); }
     }
     return results;
@@ -150,7 +157,7 @@
         else call.resolve(m.result === null && m.undefined ? undefined : m.result);
         return;
       }
-      case "event": dispatch(m.name, m.args); return;
+      case "event": dispatch(m.name, m.args, m.listeners); return;
       case "message": onMessage(m); return;
       case "connect": {
         const port = new Port(m.portId, m.name, m.sender);
@@ -176,7 +183,7 @@
       }
       case "webRequest": {
         let response = null;
-        for (const result of dispatch(m.name, [m.details])) {
+        for (const result of dispatch(m.name, [m.details], m.listeners)) {
           if (result && typeof result === "object") response = result;
         }
         Promise.resolve(response && typeof response.then === "function" ? response : response).then(
@@ -381,6 +388,22 @@
       updateContentScripts: fn("scripting.updateContentScripts"),
       ExecutionWorld: { ISOLATED: "ISOLATED", MAIN: "MAIN" },
     };
+    if (base.startsWith("moz-extension:")) {
+      // Firefox's contentScripts.register: a session-only scripting registration.
+      let nextScript = 1;
+      chrome.contentScripts = {
+        register: async (o) => {
+          const id = "__ferrule_cs_" + Date.now().toString(36) + "_" + nextScript++;
+          await request("scripting.registerContentScripts", [[{
+            id, matches: o.matches, excludeMatches: o.excludeMatches, js: o.js, css: o.css,
+            allFrames: o.allFrames, runAt: o.runAt, world: o.world,
+            matchOriginAsFallback: !!(o.matchOriginAsFallback || o.matchAboutBlank),
+            persistAcrossSessions: false,
+          }]]);
+          return { unregister: () => request("scripting.unregisterContentScripts", [{ ids: [id] }]) };
+        },
+      };
+    }
 
     const webRequestEvent = (name) => {
       const e = event("webRequest." + name, true);
@@ -510,9 +533,7 @@
           const xhr = new XMLHttpRequest();
           xhr.open("GET", new URL(url, location.href).href, false);
           xhr.send();
-          const script = document.createElement("script");
-          script.textContent = xhr.responseText;
-          document.head.appendChild(script);
+          importScript(xhr.responseText, xhr.responseURL);
         }
       };
     }

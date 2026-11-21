@@ -500,6 +500,23 @@ impl ServoInner {
                     self.delegate.borrow().load_web_resource(web_resource_load);
                 }
             },
+            NetToEmbedderMsg::WebResourceHeadersReceived(
+                webview_id,
+                request,
+                status,
+                headers,
+                sender,
+            ) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    let headers = crate::webview_delegate::ResponseHeaders {
+                        request,
+                        status,
+                        headers,
+                        sender,
+                    };
+                    webview.delegate().notify_response_headers(webview, headers);
+                }
+            },
             NetToEmbedderMsg::RequestAuthentication(
                 webview_id,
                 url,

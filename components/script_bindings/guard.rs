@@ -26,6 +26,11 @@ impl<T: Clone + Copy> Guard<T> {
         Guard { conditions, value }
     }
 
+    /// The guarded value, whether or not its conditions hold.
+    pub(crate) fn value(&self) -> T {
+        self.value
+    }
+
     /// Expose the value if the conditions are satisfied.
     ///
     /// The passed handle is the object on which the value may be exposed.

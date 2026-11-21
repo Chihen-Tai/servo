@@ -284,6 +284,11 @@ impl SiteDataManager {
             .cookies_for_url(url.into(), source)
     }
 
+    /// Deletes the cookie called `name` that applies to `url`.
+    pub fn delete_cookie(&self, url: Url, name: String) {
+        self.public_resource_threads.delete_cookie(url.into(), name);
+    }
+
     /// Asynchronously returns the cookies for the domain associated with the given [`Url`].
     pub fn cookies_for_url_async(
         &self,

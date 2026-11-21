@@ -351,6 +351,16 @@ impl WebResourceLoad {
         &self.request
     }
 
+    /// Let this load go to the network with `headers` as its request headers.
+    pub fn continue_with_headers(mut self, headers: http::HeaderMap) {
+        if let Err(error) = self
+            .responder
+            .send(WebResourceResponseMsg::ContinueWithHeaders(headers))
+        {
+            self.error_sender.raise_response_send_error(error);
+        }
+    }
+
     /// Intercept this [`WebResourceLoad`] and control the response via the returned
     /// [`InterceptedWebResourceLoad`].
     pub fn intercept(mut self, response: WebResourceResponse) -> InterceptedWebResourceLoad {
@@ -363,6 +373,23 @@ impl WebResourceLoad {
             finished: false,
             error_sender: self.error_sender,
         }
+    }
+}
+
+/// The response headers of a load, offered to the embedder (WebExtensions'
+/// `webRequest.onHeadersReceived`) while it asks for them with
+/// `net_dnr_hook::set_response_header_listeners`. Dropping it leaves the response unchanged.
+pub struct ResponseHeaders {
+    pub request: WebResourceRequest,
+    pub status: u16,
+    pub headers: http::HeaderMap,
+    pub(crate) sender: Sender<(bool, Option<http::HeaderMap>)>,
+}
+
+impl ResponseHeaders {
+    /// Cancel the load, or go on with `headers` (`None`: unchanged).
+    pub fn answer(self, cancel: bool, headers: Option<http::HeaderMap>) {
+        let _ = self.sender.send((cancel, headers));
     }
 }
 
@@ -1164,6 +1191,9 @@ pub trait WebViewDelegate {
     /// For loads not associated with a [`WebView`], such as those for service workers, Servo
     /// will call [`crate::ServoDelegate::load_web_resource`].
     fn load_web_resource(&self, _webview: WebView, _load: WebResourceLoad) {}
+
+    /// The response headers of a load in this [`WebView`] arrived; see [`ResponseHeaders`].
+    fn notify_response_headers(&self, _webview: WebView, _headers: ResponseHeaders) {}
 
     /// Request to display a notification.
     fn show_notification(&self, _webview: WebView, _notification: Notification) {}

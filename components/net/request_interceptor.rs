@@ -22,6 +22,37 @@ impl RequestInterceptor {
         RequestInterceptor { embedder_proxy }
     }
 
+    /// Let the embedder see, change or cancel the response headers of `request`.
+    pub(crate) async fn headers_received(&self, request: &Request, response: &mut Response) {
+        let Some(webview_id) = request.target_webview_id else {
+            return;
+        };
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let web_resource_request = WebResourceRequest {
+            method: request.method.clone(),
+            url: request.url(),
+            headers: request.headers.clone(),
+            destination: request.destination,
+            referrer_url: request.referrer.to_url().cloned(),
+            is_for_main_frame: matches!(request.destination, Destination::Document),
+            is_redirect: request.redirect_count > 0,
+        };
+        let status = response.status.raw_code();
+        self.embedder_proxy
+            .send(NetToEmbedderMsg::WebResourceHeadersReceived(
+                webview_id,
+                web_resource_request,
+                status,
+                response.headers.clone(),
+                sender,
+            ));
+        match receiver.await {
+            Ok((true, _)) => *response = Response::network_error(NetworkError::LoadCancelled),
+            Ok((false, Some(headers))) => response.headers = headers,
+            _ => {},
+        }
+    }
+
     pub(crate) async fn intercept_request(
         &self,
         request: &mut Request,
@@ -82,6 +113,10 @@ impl RequestInterceptor {
                     break;
                 },
                 WebResourceResponseMsg::DoNotIntercept => break,
+                WebResourceResponseMsg::ContinueWithHeaders(headers) => {
+                    request.headers = headers;
+                    break;
+                },
             }
         }
     }

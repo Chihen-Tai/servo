@@ -626,6 +626,8 @@ pub async fn main_fetch(
             // request's current URL's origin is same origin with request's origin, and request's
             // response tainting is "basic"
             else if (same_origin && request.response_tainting == ResponseTainting::Basic) ||
+                // Ferrate: extension pages read hosts they have permission for (ADR-0015).
+                crate::dnr_hook::extension_may_read(request) ||
                 // request's current URL's scheme is "data"
                 current_scheme == "data" ||
                 // Note: Although it is not part of the specification, we make an exception here
@@ -710,6 +712,20 @@ pub async fn main_fetch(
 
     // reborrow request to avoid double mutable borrow
     let request = &mut fetch_params.request;
+
+    // Ferrate: WebExtensions' blocking webRequest.onHeadersReceived (ADR-0015). One relaxed
+    // load unless an extension listens.
+    if crate::dnr_hook::wants_response_headers() &&
+        !response.is_network_error() &&
+        matches!(request.current_url().scheme(), "http" | "https")
+    {
+        context
+            .request_interceptor
+            .lock()
+            .await
+            .headers_received(request, &mut response)
+            .await;
+    }
 
     // Step 14. If response is not a network error and response is not a filtered response, then:
     if !response.is_network_error() && response.internal_response.is_none() {

@@ -13,7 +13,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use log::{info, warn};
+use log::{debug, info, warn};
 use serde_json::{Map, Value, json};
 use servo::extensions::{ExtensionCommand, ExtensionSender, ExtensionTarget, ADDONS_PAGE_ID};
 use servo::{LoadStatus, WebView, WebViewBuilder, WebViewDelegate, WebViewId};
@@ -58,6 +58,8 @@ enum ReplyTo {
     Request(Endpoint, u64),
     /// Answer a blocking webRequest event.
     WebRequest(u64),
+    /// Answer a blocking `onHeadersReceived` event.
+    ResponseHeaders(u64),
 }
 
 struct PendingReply {
@@ -110,8 +112,21 @@ struct Alarm {
     period_minutes: Option<f64>,
 }
 
+/// A load held for blocking webRequest listeners.
+struct BlockedLoad {
+    load: servo::WebResourceLoad,
+    details: Value,
+    /// The event whose answers are awaited.
+    event: &'static str,
+    /// Request headers set by an `onBeforeSendHeaders` listener.
+    headers: Option<Vec<Value>>,
+}
+
 struct WebRequestListener {
     ext: String,
+    /// The listener's id in its background page (`api.js`), so only listeners whose filter
+    /// matched are called.
+    lid: u64,
     event: String,
     urls: Vec<servo::match_pattern::MatchPattern>,
     types: Option<Vec<String>>,
@@ -145,7 +160,13 @@ struct Host {
     alarms: RefCell<Vec<Alarm>>,
     menus: RefCell<HashMap<String, Vec<Value>>>,
     web_request: RefCell<Vec<WebRequestListener>>,
-    blocked_loads: RefCell<HashMap<u64, servo::WebResourceLoad>>,
+    /// Per extension: how many listeners its background page has per event. They stay while it
+    /// is suspended, and an event with listeners wakes it, as Chrome does for service workers.
+    background_listeners: RefCell<HashMap<String, HashMap<String, usize>>>,
+    blocked_loads: RefCell<HashMap<u64, BlockedLoad>>,
+    /// Responses held for blocking `onHeadersReceived` listeners: the headers so far, as
+    /// listeners change them.
+    held_responses: RefCell<HashMap<u64, (servo::ResponseHeaders, Option<Vec<Value>>)>>,
     dnr: RefCell<HashMap<String, DnrState>>,
     /// Extensions installed or updated since start, for `runtime.onInstalled`.
     installed: RefCell<HashMap<String, &'static str>>,
@@ -214,6 +235,8 @@ fn apply_changes(host: &Host) {
         host.stop_background(&id);
         host.contexts.borrow_mut().retain(|c| c.endpoint.ext != id);
         host.web_request.borrow_mut().retain(|l| l.ext != id);
+        host.sync_response_header_hook();
+        host.background_listeners.borrow_mut().remove(&id);
         host.alarms.borrow_mut().retain(|a| a.ext != id);
         if enabled && host.started.get() {
             host.start_background(&id);
@@ -276,6 +299,16 @@ pub(crate) fn tab_updated(webview: &WebView, status: Option<LoadStatus>, title_c
         },
         _ => {},
     }
+}
+
+/// A tab was added to a window.
+pub(crate) fn tab_created(webview_id: WebViewId) {
+    if !active() {
+        return;
+    }
+    let host = host();
+    let tab = host.tab_json_for(webview_id);
+    host.broadcast_event(None, "tabs.onCreated", json!([tab]));
 }
 
 pub(crate) fn tab_activated(webview_id: WebViewId, window_id: u64) {
@@ -347,6 +380,173 @@ pub(crate) fn popup_closed(webview_id: WebViewId) {
     host.popups.borrow_mut().remove(&webview_id);
     host.contexts.borrow_mut().retain(|c| c.endpoint.webview != webview_id);
     host.disconnect_ports_of(webview_id);
+}
+
+/// Show an extension notification through the OS.
+// ponytail: macOS posts it with `osascript` (Script Editor's notification permission; works
+// for an unbundled binary, unlike UNUserNotificationCenter); no click/close events. Elsewhere
+// it is logged. Use the native notification APIs once Ferrate ships as a signed bundle.
+fn show_notification(extension: &str, title: &str, message: &str) {
+    info!("extension notification from {extension}: {title} - {message}");
+    #[cfg(target_os = "macos")]
+    {
+        // Strings go in as arguments, never into the script text.
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", "on run argv", "-e", "display notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv)", "-e", "end run"])
+            .args([extension, title, message])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
+/// The extension command bound to this key press, if any: (extension, command name).
+/// `suggested_key` (its `mac` entry on macOS, where `Ctrl` means Command, as in Chrome).
+pub(crate) fn command_for_key(event: &servo::KeyboardEvent) -> Option<(String, String)> {
+    if !active() || event.event.state != servo::KeyState::Down || event.event.repeat {
+        return None;
+    }
+    let code = event.event.code.to_string();
+    let mods = event.event.modifiers;
+    super::with(|extensions| {
+        extensions.enabled().find_map(|extension| {
+            extension.manifest.commands.iter().find_map(|(name, command)| {
+                let shortcut = if cfg!(target_os = "macos") {
+                    command.suggested_key_mac.as_ref().or(command.suggested_key_default.as_ref())
+                } else {
+                    command.suggested_key_default.as_ref()
+                }?;
+                shortcut_matches(shortcut, &code, mods).then(|| (extension.record.id.clone(), name.clone()))
+            })
+        })
+    })
+    .flatten()
+}
+
+/// Whether `shortcut` ("Ctrl+Shift+Y", "Alt+Comma", "MacCtrl+Shift+E", ...) is this key press.
+fn shortcut_matches(shortcut: &str, code: &str, mods: servo::Modifiers) -> bool {
+    use servo::Modifiers as M;
+    let mac = cfg!(target_os = "macos");
+    let mut want = M::empty();
+    let mut key_code = None;
+    for part in shortcut.split('+').map(str::trim) {
+        match part {
+            "Ctrl" => want |= if mac { M::META } else { M::CONTROL },
+            "MacCtrl" => want |= M::CONTROL,
+            "Command" => want |= M::META,
+            "Alt" | "Option" => want |= M::ALT,
+            "Shift" => want |= M::SHIFT,
+            key => {
+                key_code = Some(match key {
+                    "Comma" => "Comma".to_owned(),
+                    "Period" => "Period".to_owned(),
+                    "Space" => "Space".to_owned(),
+                    "Up" | "Down" | "Left" | "Right" => format!("Arrow{key}"),
+                    "Home" | "End" | "PageUp" | "PageDown" | "Insert" | "Delete" => key.to_owned(),
+                    k if k.len() == 1 && k.chars().all(|c| c.is_ascii_digit()) => format!("Digit{k}"),
+                    k if k.len() == 1 => format!("Key{}", k.to_ascii_uppercase()),
+                    k => k.to_owned(), // F1..F12, MediaNextTrack, ...
+                })
+            },
+        }
+    }
+    let relevant = M::META | M::CONTROL | M::ALT | M::SHIFT;
+    key_code.is_some_and(|k| k == code) && (mods & relevant) == want
+}
+
+/// Run an extension command: the `_execute_*action` commands open the action, others fire
+/// `commands.onCommand` in the background.
+pub(crate) fn run_command(ext: &str, name: &str, active: Option<WebViewId>) {
+    if matches!(name, "_execute_action" | "_execute_browser_action" | "_execute_page_action") {
+        crate::desktop::extensions_ui::request_popup(ext);
+        return;
+    }
+    let host = host();
+    let tab = active.map(|id| host.tab_json_for(id)).unwrap_or(Value::Null);
+    host.send_to_background(ext, json!({"type": "event", "name": "commands.onCommand", "args": [name, tab]}).to_string());
+}
+
+/// An extension's item in the page context menu.
+pub(crate) struct MenuEntry {
+    pub ext: String,
+    pub id: Value,
+    pub title: String,
+}
+
+/// The `contextMenus` items that apply to a context menu opened in `webview_id`: top-level,
+/// visible items whose `contexts`, `documentUrlPatterns` and `targetUrlPatterns` match.
+// ponytail: no submenus (children are skipped), checkbox/radio state or `%s` selection text;
+// add them when an extension needs more than a flat list.
+pub(crate) fn context_menu_items(webview_id: WebViewId, info: &servo::ContextMenuElementInformation) -> Vec<MenuEntry> {
+    if !active() {
+        return vec![];
+    }
+    use servo::ContextMenuElementInformationFlags as F;
+    let host = host();
+    let page_url = host.webview(webview_id).and_then(|w| w.url());
+    let mut contexts = vec!["all"];
+    for (flag, name) in [(F::Link, "link"), (F::Image, "image"), (F::EditableText, "editable"), (F::Selection, "selection")] {
+        if info.flags.contains(flag) {
+            contexts.push(name);
+        }
+    }
+    if contexts.len() == 1 {
+        contexts.push("page");
+    }
+    let target = info.link_url.as_ref().or(info.image_url.as_ref());
+    let names: HashMap<String, String> = super::with(|e| e.enabled().map(|x| (x.record.id.clone(), x.name().to_owned())).collect()).unwrap_or_default();
+    let menus = host.menus.borrow();
+    let mut entries = vec![];
+    for (ext, items) in menus.iter().filter(|(ext, _)| names.contains_key(*ext)) {
+        for item in items {
+            if !menu_item_applies(item, &contexts, page_url.as_ref(), target) {
+                continue;
+            }
+            let title = item["title"].as_str().unwrap_or_else(|| names[ext].as_str()).replace("%s", "");
+            entries.push(MenuEntry { ext: ext.clone(), id: item["id"].clone(), title });
+        }
+    }
+    entries
+}
+
+/// Whether a `contextMenus.create` item shows in a menu for `contexts` ("all", "page", "link",
+/// ...) on `page_url`, with `target` the link or image URL.
+fn menu_item_applies(item: &Value, contexts: &[&str], page_url: Option<&Url>, target: Option<&Url>) -> bool {
+    let matches = |patterns: &Value, url: Option<&Url>| {
+        patterns.as_array().is_none_or(|patterns| {
+            url.is_some_and(|url| {
+                patterns.iter().filter_map(|p| p.as_str()).filter_map(|p| servo::match_pattern::MatchPattern::parse(p).ok()).any(|p| p.matches(url))
+            })
+        })
+    };
+    let item_contexts = item["contexts"].as_array().map(|c| c.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>()).unwrap_or_else(|| vec!["page"]);
+    item["parentId"].is_null() &&
+        item["type"] != "separator" &&
+        item["visible"] != false &&
+        item["enabled"] != false &&
+        item_contexts.iter().any(|c| contexts.contains(c)) &&
+        matches(&item["documentUrlPatterns"], page_url) &&
+        (target.is_none() || matches(&item["targetUrlPatterns"], target))
+}
+
+/// The user chose an extension's context menu item: `contextMenus.onClicked` in its background.
+pub(crate) fn context_menu_clicked(entry: &MenuEntry, webview_id: WebViewId, info: &servo::ContextMenuElementInformation) {
+    let host = host();
+    let tab = host.tab_json_for(webview_id);
+    let mut click = json!({
+        "menuItemId": entry.id,
+        "pageUrl": host.webview(webview_id).and_then(|w| w.url()).map(|u| u.to_string()),
+        "frameId": 0,
+        "editable": info.flags.contains(servo::ContextMenuElementInformationFlags::EditableText),
+    });
+    if let Some(link) = &info.link_url {
+        click["linkUrl"] = json!(link.as_str());
+    }
+    if let Some(image) = &info.image_url {
+        click["srcUrl"] = json!(image.as_str());
+        click["mediaType"] = json!("image");
+    }
+    host.send_to_background(&entry.ext, json!({"type": "event", "name": "contextMenus.onClicked", "args": [click, tab]}).to_string());
 }
 
 /// The delegate of background, offscreen and popup `WebView`s.
@@ -461,10 +661,21 @@ impl Host {
             .iter()
             .filter(|c| ext.is_none_or(|ext| c.endpoint.ext == ext) && c.endpoint.ext != ADDONS_PAGE_ID)
             .filter(|c| ext.is_some() || c.endpoint.page)
+            .filter(|c| !self.backgrounds.borrow().values().any(|b| b.webview.id() == c.endpoint.webview))
             .map(|c| c.endpoint.clone())
             .collect();
         for target in targets {
             self.deliver(&target, payload.clone(), None);
+        }
+        // Backgrounds: delivered when running, queued while starting, and woken when suspended
+        // with a listener for this event.
+        let backgrounds: Vec<String> = super::with(|e| e.enabled().map(|e| e.record.id.clone()).collect()).unwrap_or_default();
+        for id in backgrounds.into_iter().filter(|id| ext.is_none_or(|ext| ext == id)) {
+            let running = self.backgrounds.borrow().contains_key(&id);
+            let listening = self.background_listeners.borrow().get(&id).and_then(|e| e.get(name)).is_some_and(|n| *n > 0);
+            if running || listening {
+                self.send_to_background(&id, payload.clone());
+            }
         }
     }
 
@@ -645,6 +856,7 @@ impl Host {
                 background.last_activity = Instant::now();
             }
         }
+        debug!("extensions: {} {api} {:.300}", endpoint.ext, payload);
         let result = self.call(&webview, &sender, &endpoint, &api, &args, id);
         if let Some(Err(error)) = &result {
             info!("extensions: {} {api}: {error}", endpoint.ext);
@@ -693,12 +905,24 @@ impl Host {
                 None
             },
             "events.listen" => {
-                self.listen(ext, arg(0).as_str().unwrap_or_default(), &arg(1), &arg(2));
+                // Events wake and go to the background page only, so only its listeners count.
+                if self.is_background(webview.id()) {
+                    let event = arg(0).as_str().unwrap_or_default().to_owned();
+                    *self.background_listeners.borrow_mut().entry(ext.to_owned()).or_default().entry(event.clone()).or_default() += 1;
+                    self.listen(ext, &event, &arg(1), &arg(2), arg(3).as_u64().unwrap_or(0));
+                }
                 None
             },
             "events.unlisten" => {
                 let event = arg(0).as_str().unwrap_or_default().to_owned();
-                self.web_request.borrow_mut().retain(|l| !(l.ext == ext && l.event == event));
+                let lid = arg(1).as_u64().unwrap_or(0);
+                if self.is_background(webview.id()) {
+                    if let Some(count) = self.background_listeners.borrow_mut().get_mut(ext).and_then(|e| e.get_mut(&event)) {
+                        *count = count.saturating_sub(1);
+                    }
+                    self.web_request.borrow_mut().retain(|l| !(l.ext == ext && l.event.as_str() == event.trim_start_matches("webRequest.") && l.lid == lid));
+                    self.sync_response_header_hook();
+                }
                 None
             },
             "runtime.sendMessage" => {
@@ -1046,7 +1270,14 @@ impl Host {
                 self.menus.borrow_mut().entry(ext.to_owned()).or_default().push(arg(0));
                 ok(Value::Null)
             },
-            "contextMenus.update" => ok(Value::Null),
+            "contextMenus.update" => {
+                if let Some(item) = self.menus.borrow_mut().get_mut(ext).and_then(|m| m.iter_mut().find(|m| m["id"] == arg(0))) {
+                    for (k, v) in arg(1).as_object().cloned().unwrap_or_default() {
+                        item[k] = v;
+                    }
+                }
+                ok(Value::Null)
+            },
             "contextMenus.remove" => {
                 if let Some(menus) = self.menus.borrow_mut().get_mut(ext) {
                     menus.retain(|m| m["id"] != arg(0));
@@ -1059,7 +1290,8 @@ impl Host {
             },
             "notifications.create" => {
                 let id = arg(0).as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("n{}", self.next()));
-                info!("extension notification from {ext}: {} - {}", arg(1)["title"].as_str().unwrap_or_default(), arg(1)["message"].as_str().unwrap_or_default());
+                let name = super::with(|e| e.get(ext).map(|x| x.name().to_owned())).flatten().unwrap_or_default();
+                show_notification(&name, arg(1)["title"].as_str().unwrap_or_default(), arg(1)["message"].as_str().unwrap_or_default());
                 ok(json!(id))
             },
             "notifications.clear" => ok(json!(true)),
@@ -1080,10 +1312,7 @@ impl Host {
             "commands.getAll" => ok(Value::Array(super::with(|e| e.get(ext).map(|x| x.manifest.commands.iter().map(|(name, c)| json!({"name": name, "description": c.description, "shortcut": c.suggested_key_mac.clone().or(c.suggested_key_default.clone()).unwrap_or_default()})).collect::<Vec<_>>())).flatten().unwrap_or_default())),
             "webNavigation.getFrame" => ok(json!({"errorOccurred": false, "url": self.webview_for_tab(arg(0)["tabId"].as_i64().unwrap_or(-1)).and_then(|(_, w)| w.url()).map(|u| u.to_string()), "parentFrameId": -1, "frameId": 0})),
             "webNavigation.getAllFrames" => ok(json!([{"errorOccurred": false, "url": self.webview_for_tab(arg(0)["tabId"].as_i64().unwrap_or(-1)).and_then(|(_, w)| w.url()).map(|u| u.to_string()), "parentFrameId": -1, "frameId": 0, "processId": 0}])),
-            "cookies.get" | "cookies.getAll" | "cookies.set" | "cookies.remove" => {
-                // ponytail: Servo exposes no cookie store to the embedder yet.
-                ok(if api == "cookies.getAll" { json!([]) } else { Value::Null })
-            },
+            "cookies.get" | "cookies.getAll" | "cookies.set" | "cookies.remove" => Some(self.cookies_call(ext, api, &arg(0))),
             "offscreen.createDocument" => {
                 let url = self.resolve_url(ext, arg(0)["url"].as_str().unwrap_or_default());
                 if self.offscreen.borrow().contains_key(ext) {
@@ -1105,7 +1334,12 @@ impl Host {
             },
             "offscreen.hasDocument" => ok(json!(self.offscreen.borrow().contains_key(ext))),
             "webRequest.response" => {
-                self.web_request_response(arg(0).as_u64().unwrap_or(0), &arg(1));
+                let request = arg(0).as_u64().unwrap_or(0);
+                if self.held_responses.borrow().contains_key(&request) {
+                    self.response_headers_answer(request, &arg(1));
+                } else {
+                    self.web_request_response(request, &arg(1));
+                }
                 None
             },
             a if a.starts_with("addons.") => self.addons_call(endpoint, &a[7..], args, id),
@@ -1124,6 +1358,12 @@ impl Host {
             .collect();
         for id in stale {
             self.disconnect_port(&id, endpoint);
+        }
+        if sender.top_level && endpoint.page && self.backgrounds.borrow().get(&endpoint.ext).is_some_and(|b| b.webview.id() == endpoint.webview) {
+            // A (re)started background page registers its listeners again.
+            self.background_listeners.borrow_mut().remove(&endpoint.ext);
+            self.web_request.borrow_mut().retain(|l| l.ext != endpoint.ext);
+            self.sync_response_header_hook();
         }
         let mut contexts = self.contexts.borrow_mut();
         contexts.retain(|c| c.endpoint != *endpoint);
@@ -1269,6 +1509,7 @@ impl Host {
                 self.respond(&to, id, Ok(result));
             },
             ReplyTo::WebRequest(request) => self.web_request_response(request, &Value::Null),
+            ReplyTo::ResponseHeaders(request) => self.response_headers_answer(request, &Value::Null),
         }
     }
 
@@ -1707,32 +1948,209 @@ impl Host {
 
     // ---- webRequest ----
 
-    fn listen(&self, ext: &str, event: &str, filter: &Value, extra: &Value) {
+    fn listen(&self, ext: &str, event: &str, filter: &Value, extra: &Value, lid: u64) {
         let Some(event) = event.strip_prefix("webRequest.") else { return };
         let urls = filter["urls"].as_array().map(|a| a.iter().filter_map(|u| u.as_str()).filter_map(|u| servo::match_pattern::MatchPattern::parse(u).ok()).collect()).unwrap_or_default();
         let types = filter["types"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect());
         let blocking = extra.as_array().is_some_and(|a| a.iter().any(|v| v == "blocking"));
         let has_permission = super::with(|e| e.get(ext).is_some_and(|x| x.has_permission("webRequestBlocking"))).unwrap_or(false);
-        self.web_request.borrow_mut().push(WebRequestListener { ext: ext.to_owned(), event: event.to_owned(), urls, types, blocking: blocking && has_permission });
+        self.web_request.borrow_mut().push(WebRequestListener { ext: ext.to_owned(), lid, event: event.to_owned(), urls, types, blocking: blocking && has_permission });
+        self.sync_response_header_hook();
+    }
+
+    /// Net asks about response headers only while someone listens for them.
+    fn sync_response_header_hook(&self) {
+        let listening = self.web_request.borrow().iter().any(|l| l.event == "onHeadersReceived");
+        net_dnr_hook::set_response_header_listeners(listening);
+    }
+
+    fn response_headers_answer(&self, request: u64, answer: &Value) {
+        let Some((response, mut headers)) = self.held_responses.borrow_mut().remove(&request) else { return };
+        let pending_left = self.pending.borrow_mut().remove(&request);
+        if answer["cancel"].as_bool() == Some(true) {
+            response.answer(true, None);
+            return;
+        }
+        if let Some(changed) = answer["responseHeaders"].as_array() {
+            headers = Some(changed.clone());
+        }
+        if let Some(mut pending) = pending_left {
+            pending.outstanding = pending.outstanding.saturating_sub(1);
+            if pending.outstanding > 0 {
+                self.held_responses.borrow_mut().insert(request, (response, headers));
+                self.pending.borrow_mut().insert(request, pending);
+                return;
+            }
+        }
+        response.answer(false, headers.as_deref().map(header_map));
     }
 
     fn web_request_response(&self, request: u64, response: &Value) {
-        let Some(load) = self.blocked_loads.borrow_mut().remove(&request) else { return };
+        let Some(mut blocked) = self.blocked_loads.borrow_mut().remove(&request) else { return };
         // Several listeners may answer one request: the first cancel or redirect wins.
         let pending_left = self.pending.borrow_mut().remove(&request);
         let cancel = response["cancel"].as_bool() == Some(true);
         let redirect = response["redirectUrl"].as_str().and_then(|u| Url::parse(u).ok());
         if cancel {
-            let url = load_url(&load);
-            load.intercept(servo::WebResourceResponse::new(url)).cancel();
-        } else if let Some(redirect) = redirect {
-            serve_redirect(load, redirect);
-        } else if let Some(mut pending) = pending_left {
+            let url = load_url(&blocked.load);
+            blocked.load.intercept(servo::WebResourceResponse::new(url)).cancel();
+            return;
+        }
+        if let Some(redirect) = redirect.filter(|_| blocked.event == "onBeforeRequest") {
+            serve_redirect(blocked.load, redirect);
+            return;
+        }
+        if let Some(headers) = response["requestHeaders"].as_array().filter(|_| blocked.event == "onBeforeSendHeaders") {
+            blocked.headers = Some(headers.clone());
+        }
+        if let Some(mut pending) = pending_left {
             pending.outstanding = pending.outstanding.saturating_sub(1);
             if pending.outstanding > 0 {
-                self.blocked_loads.borrow_mut().insert(request, load);
+                self.blocked_loads.borrow_mut().insert(request, blocked);
                 self.pending.borrow_mut().insert(request, pending);
+                return;
             }
+        }
+        self.advance_web_request(request, blocked);
+    }
+
+    /// The listeners of `event` whose filter matches: per extension, their ids and whether any
+    /// is blocking.
+    fn web_request_listeners(&self, event: &str, url: &Url, kind: &str) -> Vec<(String, Vec<u64>, bool)> {
+        let mut listeners: Vec<(String, Vec<u64>, bool)> = vec![];
+        for l in self.web_request.borrow().iter() {
+            if l.event != event ||
+                !l.urls.iter().any(|p| p.matches(url)) ||
+                !l.types.as_ref().is_none_or(|t| t.iter().any(|t| t == kind)) ||
+                !super::with(|e| e.get(&l.ext).is_some_and(|x| x.has_host_permission(url))).unwrap_or(false)
+            {
+                continue;
+            }
+            match listeners.iter_mut().find(|(ext, ..)| *ext == l.ext) {
+                Some((_, lids, blocking)) => {
+                    lids.push(l.lid);
+                    *blocking |= l.blocking;
+                },
+                None => listeners.push((l.ext.clone(), vec![l.lid], l.blocking)),
+            }
+        }
+        listeners
+    }
+
+    /// Fire `event` for a load. Returns it back when no blocking listener holds it.
+    fn fire_web_request(&self, request: u64, mut blocked: BlockedLoad, event: &'static str) -> Option<BlockedLoad> {
+        let url = load_url(&blocked.load);
+        let kind = blocked.details["type"].as_str().unwrap_or_default().to_owned();
+        let listeners = self.web_request_listeners(event, &url, &kind);
+        if listeners.is_empty() {
+            return Some(blocked);
+        }
+        let mut details = blocked.details.clone();
+        details["timeStamp"] = json!(now_ms());
+        if event != "onBeforeRequest" {
+            details["requestHeaders"] = blocked.headers.clone().map(Value::Array).unwrap_or_else(|| header_list(&blocked.load.request().headers));
+        }
+        let name = format!("webRequest.{event}");
+        let mut blocking = 0;
+        for (ext, lids, is_blocking) in &listeners {
+            // onSendHeaders is informational only, as in Chrome.
+            let is_blocking = &(*is_blocking && event != "onSendHeaders");
+            let payload = json!({"type": if *is_blocking { "webRequest" } else { "event" }, "requestId": request, "name": name, "args": [details], "details": details, "listeners": lids}).to_string();
+            if self.send_to_background(ext, payload) {
+                blocking += usize::from(*is_blocking);
+            }
+        }
+        if blocking == 0 {
+            return Some(blocked);
+        }
+        blocked.event = event;
+        self.pending.borrow_mut().insert(request, PendingReply { to: ReplyTo::WebRequest(request), outstanding: blocking, deadline: Instant::now() + Duration::from_secs(2), results: vec![], mv2_results: false });
+        super::wake_after(Duration::from_millis(2010));
+        self.blocked_loads.borrow_mut().insert(request, blocked);
+        None
+    }
+
+    /// Move a load that blocking listeners let through to its next event, or send it.
+    fn advance_web_request(&self, request: u64, blocked: BlockedLoad) {
+        let blocked = match blocked.event {
+            "onBeforeRequest" => match self.fire_web_request(request, blocked, "onBeforeSendHeaders") {
+                Some(blocked) => blocked,
+                None => return,
+            },
+            _ => blocked,
+        };
+        let Some(blocked) = self.fire_web_request(request, blocked, "onSendHeaders") else {
+            return;
+        };
+        let Some(headers) = blocked.headers else {
+            return; // Dropping the load lets it go unchanged.
+        };
+        blocked.load.continue_with_headers(header_map(&headers));
+    }
+
+    // ---- cookies ----
+
+    /// `cookies.get/getAll/set/remove` on the normal (non-private) cookie store, for URLs the
+    /// extension has host permission for.
+    // ponytail: synchronous IPC to the resource thread, and getAll needs a `url` or `domain`
+    // (net has no "all cookies" query for the embedder); no `onChanged`, no private store.
+    fn cookies_call(&self, ext: &str, api: &str, details: &Value) -> Result<Value, String> {
+        let url = details["url"].as_str().map(str::to_owned).or_else(|| {
+            details["domain"].as_str().map(|d| format!("https://{}/", d.trim_start_matches('.')))
+        });
+        let Some(url) = url.and_then(|u| Url::parse(&u).ok()) else {
+            return if api == "cookies.getAll" { Ok(json!([])) } else { Err("No url given".into()) };
+        };
+        if !super::with(|e| e.get(ext).is_some_and(|x| x.has_host_permission(&url))).unwrap_or(false) {
+            return Err(format!("No host permissions for cookies at url: \"{url}\"."));
+        }
+        let app = self.app().ok_or("no browser")?;
+        let manager = app.servo().site_data_manager();
+        let name = details["name"].as_str();
+        let to_json = |c: &cookie::Cookie<'static>| {
+            json!({
+                "name": c.name(), "value": c.value(),
+                "domain": c.domain().map(str::to_owned).unwrap_or_else(|| url.host_str().unwrap_or_default().to_owned()),
+                "hostOnly": c.domain().is_none(), "path": c.path().unwrap_or("/"),
+                "secure": c.secure().unwrap_or(false), "httpOnly": c.http_only().unwrap_or(false),
+                "sameSite": match c.same_site() { Some(cookie::SameSite::Strict) => "strict", Some(cookie::SameSite::Lax) => "lax", Some(cookie::SameSite::None) => "no_restriction", None => "unspecified" },
+                "session": c.expires_datetime().is_none(),
+                "expirationDate": c.expires_datetime().map(|t| t.unix_timestamp() as f64),
+                "storeId": "0",
+            })
+        };
+        let cookies = || manager.cookies_for_url(url.clone(), servo::CookieSource::HTTP);
+        match api {
+            "cookies.get" => Ok(cookies().iter().find(|c| Some(c.name()) == name).map(to_json).unwrap_or(Value::Null)),
+            "cookies.getAll" => Ok(Value::Array(cookies().iter().filter(|c| name.is_none_or(|n| n == c.name())).map(to_json).collect())),
+            _ => {
+                let name = name.unwrap_or_default().to_owned();
+                let mut cookie = cookie::Cookie::new(name, details["value"].as_str().unwrap_or_default().to_owned());
+                cookie.set_path(details["path"].as_str().unwrap_or("/").to_owned());
+                if let Some(domain) = details["domain"].as_str() {
+                    cookie.set_domain(domain.to_owned());
+                }
+                cookie.set_secure(details["secure"].as_bool());
+                cookie.set_http_only(details["httpOnly"].as_bool());
+                cookie.set_same_site(match details["sameSite"].as_str() {
+                    Some("strict") => Some(cookie::SameSite::Strict),
+                    Some("lax") => Some(cookie::SameSite::Lax),
+                    Some("no_restriction") => Some(cookie::SameSite::None),
+                    _ => None,
+                });
+                if api == "cookies.remove" {
+                    manager.delete_cookie(url.clone(), cookie.name().to_owned());
+                    return Ok(json!({"url": url.as_str(), "name": cookie.name(), "storeId": "0"}));
+                }
+                if let Some(seconds) = details["expirationDate"].as_f64() {
+                    if let Ok(time) = cookie::time::OffsetDateTime::from_unix_timestamp(seconds as i64) {
+                        cookie.set_expires(time);
+                    }
+                }
+                let result = to_json(&cookie);
+                manager.set_cookie_for_url(url.clone(), cookie, None);
+                Ok(result)
+            },
         }
     }
 
@@ -1978,6 +2396,18 @@ pub(crate) fn update_dnr(extensions: &Extensions) {
     static CACHE: Mutex<Option<HashMap<(String, String), Arc<net_dnr::Ruleset>>>> = Mutex::new(None);
     static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+    // Extension pages read hosts they have permission for across origins, as in Chrome.
+    net_dnr_hook::set_host_access(
+        extensions
+            .enabled()
+            .map(|e| {
+                let patterns = e.manifest.host_permissions.iter().filter_map(|p| servo::match_pattern::MatchPattern::parse(p).ok());
+                (format!("{}://{}", e.record.scheme, e.record.host), patterns.collect())
+            })
+            .filter(|(_, patterns): &(String, Vec<_>)| !patterns.is_empty())
+            .collect(),
+    );
+
     // Gather what to compile here; parse off the main thread, since 20k rules take ~50 ms.
     // Requests made meanwhile see the previous rules (none at startup), as with ADR-0002.
     let host = host();
@@ -2059,6 +2489,63 @@ pub(crate) fn update_dnr(extensions: &Extensions) {
 
 // ---- webRequest interception (MV2) ----
 
+/// webRequest's `[{name, value}]` header lists as a header map.
+fn header_map(headers: &[Value]) -> headers::HeaderMap {
+    let mut map = headers::HeaderMap::new();
+    for header in headers {
+        let name = headers::HeaderName::from_bytes(header["name"].as_str().unwrap_or_default().as_bytes());
+        let value = headers::HeaderValue::from_str(header["value"].as_str().unwrap_or_default());
+        if let (Ok(name), Ok(value)) = (name, value) {
+            map.append(name, value);
+        }
+    }
+    map
+}
+
+fn header_list(headers: &headers::HeaderMap) -> Value {
+    headers.iter().map(|(n, v)| json!({"name": n.as_str(), "value": v.to_str().unwrap_or_default()})).collect()
+}
+
+/// Response headers arrived for a tab's load: run `webRequest.onHeadersReceived` listeners.
+/// Dropping `response` (no blocking listener) leaves it unchanged.
+pub(crate) fn headers_received(webview: &WebView, response: servo::ResponseHeaders) {
+    let host = host();
+    let url = response.request.url.clone().into_url();
+    if servo::extensions::is_extension_scheme(url.scheme()) {
+        return;
+    }
+    let kind = resource_type(response.request.destination, response.request.is_for_main_frame);
+    let listeners = host.web_request_listeners("onHeadersReceived", &url, kind);
+    if listeners.is_empty() {
+        return;
+    }
+    // ponytail: a new requestId, not the one onBeforeRequest used for this request; net would
+    // have to carry the id between the two hooks.
+    let request = host.next();
+    let details = json!({
+        "requestId": request.to_string(), "url": url.as_str(), "method": response.request.method.as_str(),
+        "frameId": if kind == "sub_frame" { request as i64 } else { 0 }, "parentFrameId": if kind == "sub_frame" { 0 } else { -1 },
+        "tabId": host.tab_id(webview.id()), "type": kind, "timeStamp": now_ms(),
+        "statusCode": response.status, "statusLine": format!("HTTP/1.1 {}", response.status),
+        "responseHeaders": header_list(&response.headers),
+        "documentUrl": response.request.referrer_url.as_ref().map(|u| u.as_str()),
+        "originUrl": response.request.referrer_url.as_ref().map(|u| u.as_str()),
+    });
+    let mut blocking = 0;
+    for (ext, lids, is_blocking) in &listeners {
+        let payload = json!({"type": if *is_blocking { "webRequest" } else { "event" }, "requestId": request, "name": "webRequest.onHeadersReceived", "args": [details], "details": details, "listeners": lids}).to_string();
+        if host.send_to_background(ext, payload) {
+            blocking += usize::from(*is_blocking);
+        }
+    }
+    if blocking == 0 {
+        return;
+    }
+    host.pending.borrow_mut().insert(request, PendingReply { to: ReplyTo::ResponseHeaders(request), outstanding: blocking, deadline: Instant::now() + Duration::from_secs(2), results: vec![], mv2_results: false });
+    super::wake_after(Duration::from_millis(2010));
+    host.held_responses.borrow_mut().insert(request, (response, None));
+}
+
 fn load_url(load: &servo::WebResourceLoad) -> Url {
     load.request().url.clone().into_url()
 }
@@ -2099,8 +2586,8 @@ fn resource_type(destination: servo::Destination, main_frame: bool) -> &'static 
     }
 }
 
-/// `load_web_resource` for tabs: run blocking `webRequest.onBeforeRequest` listeners.
-/// Returns the load back when nothing intercepts it.
+/// `load_web_resource` for tabs: run webRequest `onBeforeRequest`, `onBeforeSendHeaders` and
+/// `onSendHeaders` listeners. Returns the load back when nothing holds or changes it.
 pub(crate) fn web_request(webview: &WebView, load: servo::WebResourceLoad) -> Option<servo::WebResourceLoad> {
     let host = host();
     if host.web_request.borrow().is_empty() {
@@ -2111,40 +2598,64 @@ pub(crate) fn web_request(webview: &WebView, load: servo::WebResourceLoad) -> Op
         return Some(load);
     }
     let kind = resource_type(load.request().destination, load.request().is_for_main_frame);
-    let listeners: Vec<(String, bool)> = host
-        .web_request
-        .borrow()
-        .iter()
-        .filter(|l| l.event == "onBeforeRequest")
-        .filter(|l| l.urls.iter().any(|p| p.matches(&url)) && l.types.as_ref().is_none_or(|t| t.iter().any(|t| t == kind)))
-        .filter(|l| super::with(|e| e.get(&l.ext).is_some_and(|x| x.has_host_permission(&url))).unwrap_or(false))
-        .map(|l| (l.ext.clone(), l.blocking))
-        .collect();
-    if listeners.is_empty() {
-        return Some(load);
-    }
     let request = host.next();
     let tab_id = host.tab_id(webview.id());
+    // Servo does not say which frame a request comes from: subresources are attributed to the
+    // top frame, subframe documents get a frame id of their own under it.
+    let (frame_id, parent_frame_id) = match kind {
+        "main_frame" => (0, -1),
+        "sub_frame" => (request as i64, 0),
+        _ => (0, -1),
+    };
     let details = json!({
         "requestId": request.to_string(), "url": url.as_str(), "method": load.request().method.as_str(),
-        "frameId": if load.request().is_for_main_frame { 0 } else { -1 }, "parentFrameId": -1, "tabId": tab_id,
+        "frameId": frame_id, "parentFrameId": parent_frame_id, "tabId": tab_id,
         "type": kind, "timeStamp": now_ms(), "originUrl": load.request().referrer_url.as_ref().map(|u| u.as_str()),
         "documentUrl": load.request().referrer_url.as_ref().map(|u| u.as_str()),
         "initiator": load.request().referrer_url.as_ref().map(|u| u.origin().ascii_serialization().into_owned()),
     });
-    let mut blocking = 0;
-    for (ext, is_blocking) in &listeners {
-        let payload = json!({"type": if *is_blocking { "webRequest" } else { "event" }, "requestId": request, "name": "webRequest.onBeforeRequest", "args": [details], "details": details}).to_string();
-        if !host.send_to_background(ext, payload) {
-            continue;
-        }
-        blocking += usize::from(*is_blocking);
+    let blocked = BlockedLoad { load, details, event: "onBeforeRequest", headers: None };
+    let blocked = host.fire_web_request(request, blocked, "onBeforeRequest")?;
+    let blocked = host.fire_web_request(request, blocked, "onBeforeSendHeaders")?;
+    let blocked = host.fire_web_request(request, blocked, "onSendHeaders")?;
+    Some(blocked.load)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use url::Url;
+
+    use super::{menu_item_applies, shortcut_matches};
+
+    #[test]
+    fn shortcuts() {
+        use servo::Modifiers as M;
+        let ctrl = if cfg!(target_os = "macos") { M::META } else { M::CONTROL };
+        assert!(shortcut_matches("Ctrl+Shift+Y", "KeyY", ctrl | M::SHIFT));
+        assert!(!shortcut_matches("Ctrl+Shift+Y", "KeyY", ctrl));
+        assert!(!shortcut_matches("Ctrl+Shift+Y", "KeyU", ctrl | M::SHIFT));
+        assert!(shortcut_matches("Alt+Comma", "Comma", M::ALT));
+        assert!(shortcut_matches("Alt+Shift+1", "Digit1", M::ALT | M::SHIFT));
+        assert!(shortcut_matches("MacCtrl+Up", "ArrowUp", M::CONTROL));
+        assert!(!shortcut_matches("Alt+Comma", "Comma", M::ALT | M::SHIFT));
     }
-    if blocking == 0 {
-        return Some(load);
+
+    #[test]
+    fn menu_items() {
+        let page = Url::parse("https://example.com/a").unwrap();
+        let link = Url::parse("https://other.org/x").unwrap();
+        let plain = json!({"id": "a", "title": "A"});
+        assert!(menu_item_applies(&plain, &["all", "page"], Some(&page), None));
+        assert!(!menu_item_applies(&plain, &["all", "link"], Some(&page), Some(&link)));
+        let links = json!({"id": "b", "contexts": ["link"], "targetUrlPatterns": ["https://other.org/*"]});
+        assert!(menu_item_applies(&links, &["all", "link"], Some(&page), Some(&link)));
+        let elsewhere = json!({"id": "c", "contexts": ["link"], "targetUrlPatterns": ["https://nope.net/*"]});
+        assert!(!menu_item_applies(&elsewhere, &["all", "link"], Some(&page), Some(&link)));
+        let doc = json!({"id": "d", "contexts": ["all"], "documentUrlPatterns": ["https://example.com/*"]});
+        assert!(menu_item_applies(&doc, &["all", "page"], Some(&page), None));
+        assert!(!menu_item_applies(&doc, &["all", "page"], Some(&link), None));
+        assert!(!menu_item_applies(&json!({"id": "e", "parentId": "a"}), &["all", "page"], Some(&page), None));
+        assert!(!menu_item_applies(&json!({"id": "f", "visible": false}), &["all", "page"], Some(&page), None));
     }
-    host.pending.borrow_mut().insert(request, PendingReply { to: ReplyTo::WebRequest(request), outstanding: blocking, deadline: Instant::now() + Duration::from_secs(2), results: vec![], mv2_results: false });
-    super::wake_after(Duration::from_millis(2010));
-    host.blocked_loads.borrow_mut().insert(request, load);
-    None
 }

@@ -794,6 +794,15 @@ pub enum WebResourceResponseMsg {
     CancelLoad,
     /// Signal that this load will not be intercepted.
     DoNotIntercept,
+    /// Do not intercept, but send the request with these headers instead (WebExtensions'
+    /// blocking `webRequest.onBeforeSendHeaders`).
+    ContinueWithHeaders(
+        #[serde(
+            deserialize_with = "::hyper_serde::deserialize",
+            serialize_with = "::hyper_serde::serialize"
+        )]
+        HeaderMap,
+    ),
 }
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]

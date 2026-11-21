@@ -28,6 +28,15 @@ pub enum NetToEmbedderMsg {
         WebResourceRequest,
         TokioSender<WebResourceResponseMsg>,
     ),
+    /// The response headers of a load arrived (only while an extension listens for them). The
+    /// embedder answers whether to cancel the load and, optionally, replacement headers.
+    WebResourceHeadersReceived(
+        WebViewId,
+        WebResourceRequest,
+        u16,
+        http::HeaderMap,
+        TokioOneshotSender<(bool, Option<http::HeaderMap>)>,
+    ),
     /// Request authentication for a load or navigation from the embedder.
     RequestAuthentication(
         WebViewId,
