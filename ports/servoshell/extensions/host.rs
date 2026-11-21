@@ -13,7 +13,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use log::{info, warn};
+use log::{debug, info, warn};
 use serde_json::{Map, Value, json};
 use servo::extensions::{ExtensionCommand, ExtensionSender, ExtensionTarget, ADDONS_PAGE_ID};
 use servo::{LoadStatus, WebView, WebViewBuilder, WebViewDelegate, WebViewId};
@@ -112,6 +112,9 @@ struct Alarm {
 
 struct WebRequestListener {
     ext: String,
+    /// The listener's id in its background page (`api.js`), so only listeners whose filter
+    /// matched are called.
+    lid: u64,
     event: String,
     urls: Vec<servo::match_pattern::MatchPattern>,
     types: Option<Vec<String>>,
@@ -493,6 +496,9 @@ impl Host {
         let Some(webview) = self.hidden_webview(&url) else {
             return false;
         };
+        // Listeners of the previous (suspended) page stayed registered so their events wake
+        // this one; the new page registers its own.
+        self.web_request.borrow_mut().retain(|l| l.ext != id);
         if !persistent {
             super::wake_after(IDLE_SUSPEND + Duration::from_secs(1));
         }
@@ -645,6 +651,7 @@ impl Host {
                 background.last_activity = Instant::now();
             }
         }
+        debug!("extensions: {} {api} {:.300}", endpoint.ext, payload);
         let result = self.call(&webview, &sender, &endpoint, &api, &args, id);
         if let Some(Err(error)) = &result {
             info!("extensions: {} {api}: {error}", endpoint.ext);
@@ -693,12 +700,18 @@ impl Host {
                 None
             },
             "events.listen" => {
-                self.listen(ext, arg(0).as_str().unwrap_or_default(), &arg(1), &arg(2));
+                // webRequest events go to the background page only, so only its listeners count.
+                if self.is_background(webview.id()) {
+                    self.listen(ext, arg(0).as_str().unwrap_or_default(), &arg(1), &arg(2), arg(3).as_u64().unwrap_or(0));
+                }
                 None
             },
             "events.unlisten" => {
                 let event = arg(0).as_str().unwrap_or_default().to_owned();
-                self.web_request.borrow_mut().retain(|l| !(l.ext == ext && l.event == event));
+                let lid = arg(1).as_u64().unwrap_or(0);
+                if self.is_background(webview.id()) {
+                    self.web_request.borrow_mut().retain(|l| !(l.ext == ext && l.event.as_str() == event.trim_start_matches("webRequest.") && l.lid == lid));
+                }
                 None
             },
             "runtime.sendMessage" => {
@@ -1707,13 +1720,13 @@ impl Host {
 
     // ---- webRequest ----
 
-    fn listen(&self, ext: &str, event: &str, filter: &Value, extra: &Value) {
+    fn listen(&self, ext: &str, event: &str, filter: &Value, extra: &Value, lid: u64) {
         let Some(event) = event.strip_prefix("webRequest.") else { return };
         let urls = filter["urls"].as_array().map(|a| a.iter().filter_map(|u| u.as_str()).filter_map(|u| servo::match_pattern::MatchPattern::parse(u).ok()).collect()).unwrap_or_default();
         let types = filter["types"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect());
         let blocking = extra.as_array().is_some_and(|a| a.iter().any(|v| v == "blocking"));
         let has_permission = super::with(|e| e.get(ext).is_some_and(|x| x.has_permission("webRequestBlocking"))).unwrap_or(false);
-        self.web_request.borrow_mut().push(WebRequestListener { ext: ext.to_owned(), event: event.to_owned(), urls, types, blocking: blocking && has_permission });
+        self.web_request.borrow_mut().push(WebRequestListener { ext: ext.to_owned(), lid, event: event.to_owned(), urls, types, blocking: blocking && has_permission });
     }
 
     fn web_request_response(&self, request: u64, response: &Value) {
@@ -2111,30 +2124,46 @@ pub(crate) fn web_request(webview: &WebView, load: servo::WebResourceLoad) -> Op
         return Some(load);
     }
     let kind = resource_type(load.request().destination, load.request().is_for_main_frame);
-    let listeners: Vec<(String, bool)> = host
-        .web_request
-        .borrow()
-        .iter()
-        .filter(|l| l.event == "onBeforeRequest")
-        .filter(|l| l.urls.iter().any(|p| p.matches(&url)) && l.types.as_ref().is_none_or(|t| t.iter().any(|t| t == kind)))
-        .filter(|l| super::with(|e| e.get(&l.ext).is_some_and(|x| x.has_host_permission(&url))).unwrap_or(false))
-        .map(|l| (l.ext.clone(), l.blocking))
-        .collect();
+    // Per extension: the matching listeners and whether any of them is blocking.
+    let mut listeners: Vec<(String, Vec<u64>, bool)> = vec![];
+    for l in host.web_request.borrow().iter() {
+        if l.event != "onBeforeRequest" ||
+            !l.urls.iter().any(|p| p.matches(&url)) ||
+            !l.types.as_ref().is_none_or(|t| t.iter().any(|t| t == kind)) ||
+            !super::with(|e| e.get(&l.ext).is_some_and(|x| x.has_host_permission(&url))).unwrap_or(false)
+        {
+            continue;
+        }
+        match listeners.iter_mut().find(|(ext, ..)| *ext == l.ext) {
+            Some((_, lids, blocking)) => {
+                lids.push(l.lid);
+                *blocking |= l.blocking;
+            },
+            None => listeners.push((l.ext.clone(), vec![l.lid], l.blocking)),
+        }
+    }
     if listeners.is_empty() {
         return Some(load);
     }
     let request = host.next();
     let tab_id = host.tab_id(webview.id());
+    // Servo does not say which frame a request comes from: subresources are attributed to the
+    // top frame, subframe documents get a frame id of their own under it.
+    let (frame_id, parent_frame_id) = match kind {
+        "main_frame" => (0, -1),
+        "sub_frame" => (request as i64, 0),
+        _ => (0, -1),
+    };
     let details = json!({
         "requestId": request.to_string(), "url": url.as_str(), "method": load.request().method.as_str(),
-        "frameId": if load.request().is_for_main_frame { 0 } else { -1 }, "parentFrameId": -1, "tabId": tab_id,
+        "frameId": frame_id, "parentFrameId": parent_frame_id, "tabId": tab_id,
         "type": kind, "timeStamp": now_ms(), "originUrl": load.request().referrer_url.as_ref().map(|u| u.as_str()),
         "documentUrl": load.request().referrer_url.as_ref().map(|u| u.as_str()),
         "initiator": load.request().referrer_url.as_ref().map(|u| u.origin().ascii_serialization().into_owned()),
     });
     let mut blocking = 0;
-    for (ext, is_blocking) in &listeners {
-        let payload = json!({"type": if *is_blocking { "webRequest" } else { "event" }, "requestId": request, "name": "webRequest.onBeforeRequest", "args": [details], "details": details}).to_string();
+    for (ext, lids, is_blocking) in &listeners {
+        let payload = json!({"type": if *is_blocking { "webRequest" } else { "event" }, "requestId": request, "name": "webRequest.onBeforeRequest", "args": [details], "details": details, "listeners": lids}).to_string();
         if !host.send_to_background(ext, payload) {
             continue;
         }
