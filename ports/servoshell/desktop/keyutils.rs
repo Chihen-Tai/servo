@@ -589,13 +589,74 @@ pub(crate) fn keyboard_modifiers_from_winit_modifiers(mods: ModifiersState) -> M
 }
 
 pub fn keyboard_event_from_winit(key_event: &KeyEvent, state: ModifiersState) -> KeyboardEvent {
+    let code = Code::from_winit_key_event(key_event);
+    let modifiers = keyboard_modifiers_from_winit_modifiers(state);
+    let key = latin_key_for_shortcut(Key::from_winit_key_event(key_event), code, modifiers);
     KeyboardEvent::new_without_event(
         KeyState::from_winit_key_event(key_event),
-        Key::from_winit_key_event(key_event),
-        Code::from_winit_key_event(key_event),
+        key,
+        code,
         Location::from_winit_key_event(key_event),
-        keyboard_modifiers_from_winit_modifiers(state),
+        modifiers,
         false,
         false,
     )
+}
+
+/// With Cmd/Ctrl held, a layout that types non-Latin characters (Zhuyin, Cyrillic, Greek...)
+/// reports the Latin letter of the physical key instead, as macOS and other browsers do, so that
+/// editing shortcuts such as Cmd+C and Cmd+V keep working in web content.
+fn latin_key_for_shortcut(key: Key, code: Code, modifiers: Modifiers) -> Key {
+    if !modifiers.intersects(Modifiers::META | Modifiers::CONTROL) {
+        return key;
+    }
+    match &key {
+        Key::Character(text) if !text.is_ascii() => {
+            let code = code.to_string();
+            code.strip_prefix("Key")
+                .or_else(|| code.strip_prefix("Digit"))
+                .filter(|latin| latin.len() == 1)
+                .map_or(key.clone(), |latin| {
+                    let latin = if modifiers.contains(Modifiers::SHIFT) {
+                        latin.to_owned()
+                    } else {
+                        latin.to_lowercase()
+                    };
+                    Key::Character(latin)
+                })
+        },
+        _ => key,
+    }
+}
+
+#[cfg(test)]
+mod latin_tests {
+    use keyboard_types::{Code, Key, Modifiers};
+
+    use super::latin_key_for_shortcut;
+
+    #[test]
+    fn zhuyin_shortcuts_map_to_latin() {
+        let zhuyin_c = Key::Character("ㄏ".into());
+        assert_eq!(
+            latin_key_for_shortcut(zhuyin_c.clone(), Code::KeyC, Modifiers::META),
+            Key::Character("c".into())
+        );
+        assert_eq!(
+            latin_key_for_shortcut(zhuyin_c.clone(), Code::KeyC, Modifiers::empty()),
+            zhuyin_c
+        );
+        assert_eq!(
+            latin_key_for_shortcut(
+                Key::Character("ㄅ".into()),
+                Code::Digit1,
+                Modifiers::CONTROL
+            ),
+            Key::Character("1".into())
+        );
+        assert_eq!(
+            latin_key_for_shortcut(Key::Character("v".into()), Code::KeyV, Modifiers::META),
+            Key::Character("v".into())
+        );
+    }
 }
