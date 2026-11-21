@@ -594,6 +594,28 @@ impl OneshotTimers {
 
     pub(crate) fn speed_up(&self) {
         self.js_timers.remove_min_duration();
+
+        // Timers scheduled while hidden keep their padded deadline (the 1 s minimum on the
+        // aligned grid, or up to 15 s when the budget was overdrawn). Pull each in to its
+        // own timeout from now, so a page that is shown runs them promptly; Gecko
+        // reschedules the same way when a window comes to the foreground.
+        let now = self.base_time();
+        let mut timers = self.timers.borrow_mut();
+        let mut changed = false;
+        for timer in timers.iter_mut() {
+            if let OneshotTimerOrJsCallback::Js(task) = &timer.callback {
+                let due = now + task.data.duration;
+                if due < timer.data.scheduled_for {
+                    timer.data.scheduled_for = due;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            timers.make_contiguous().sort();
+            drop(timers);
+            self.schedule_timer_call();
+        }
     }
 
     pub(crate) fn suspend(&self) {
@@ -719,7 +741,23 @@ pub(crate) struct JsTimers {
     nesting_level: Cell<u32>,
     /// Used to introduce a minimum delay in event intervals
     min_duration: Cell<Option<Duration>>,
+    /// The execution budget of timers in a hidden page, in milliseconds, and when it was
+    /// last updated. See [`JsTimers::update_budget`].
+    #[ignore_malloc_size_of = "Plain data"]
+    budget: Cell<(f64, Instant)>,
 }
+
+/// Budget-based throttling of timers in hidden pages, ported from Gecko's `TimeoutManager`
+/// (`dom/base/TimeoutManager.cpp`, MPL-2.0) with its default preferences: a hidden page
+/// regains 1 ms of timer execution time per 100 ms (`background_budget_regeneration_rate`),
+/// holds at most 50 ms (`background_throttling_max_budget`), and while its budget is
+/// negative its timers wait until it is positive again, at most 15 s
+/// (`budget_throttling_max_delay`). Pages whose timers stay cheap keep the 1 s minimum.
+/// ponytail: Gecko also exempts pages with WebSockets, WebRTC or open IndexedDB databases
+/// and starts 30 s after load; add those exemptions if a background app is starved.
+const BUDGET_REGENERATION_RATE: f64 = 100.0;
+const MAX_BUDGET_MS: f64 = 50.0;
+const MIN_BUDGET_MS: f64 = -15000.0 / BUDGET_REGENERATION_RATE;
 
 impl JsTimers {
     fn clear(&self) {
@@ -803,6 +841,7 @@ impl Default for JsTimers {
             active_timers: DomRefCell::new(FxHashMap::default()),
             nesting_level: Cell::new(0),
             min_duration: Cell::new(None),
+            budget: Cell::new((MAX_BUDGET_MS, Instant::now())),
         }
     }
 }
@@ -922,14 +961,39 @@ impl JsTimers {
 
     pub(crate) fn remove_min_duration(&self) {
         self.min_duration.set(None);
+        // A visible page is not budget-throttled; it starts hidden with a full budget.
+        self.budget.set((MAX_BUDGET_MS, Instant::now()));
+    }
+
+    /// Regenerate the budget for the time since the last update and charge `spent` to it
+    /// (Gecko's `TimeoutManager::UpdateBudget`).
+    fn update_budget(&self, spent: Duration) {
+        let (budget, last_update) = self.budget.get();
+        let now = Instant::now();
+        let regenerated =
+            now.duration_since(last_update).as_secs_f64() * 1000.0 / BUDGET_REGENERATION_RATE;
+        let budget = budget - spent.as_secs_f64() * 1000.0 + regenerated;
+        self.budget
+            .set((budget.clamp(MIN_BUDGET_MS, MAX_BUDGET_MS), now));
     }
 
     // see step 13 of https://html.spec.whatwg.org/multipage/#timer-initialisation-steps
     fn user_agent_pad(&self, current_duration: Duration) -> Duration {
-        match self.min_duration.get() {
-            Some(min_duration) => align_throttled(min_duration.max(current_duration), min_duration),
-            None => current_duration,
-        }
+        let Some(min_duration) = self.min_duration.get() else {
+            return current_duration;
+        };
+        // Gecko's `TimeoutManager::MinSchedulingDelay`: an overdrawn budget delays the
+        // timer until it has regenerated.
+        self.update_budget(Duration::ZERO);
+        let (budget, _) = self.budget.get();
+        let min_delay = if budget < 0.0 {
+            min_duration.max(Duration::from_secs_f64(
+                -budget * BUDGET_REGENERATION_RATE / 1000.0,
+            ))
+        } else {
+            min_duration
+        };
+        align_throttled(min_delay.max(current_duration), min_duration)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
@@ -999,6 +1063,8 @@ fn invoke_js_timer(
     timers.nesting_level.set(data.nesting_level);
 
     let _guard = ScriptThread::user_interacting_guard();
+    // Charge the time spent to the budget of a throttled (hidden) page.
+    let throttled_start = timers.min_duration.get().map(|_| Instant::now());
     match callback {
         RootedInternalTimerCallback::StringTimerCallback(ref code_str, ref fetch_info) => {
             // Step 6.4. Let settings object be global's relevant settings object.
@@ -1042,6 +1108,10 @@ fn invoke_js_timer(
 
     // reset nesting level (see above)
     timers.nesting_level.set(0);
+
+    if let Some(start) = throttled_start {
+        timers.update_budget(start.elapsed());
+    }
 
     // Step 9.9. If repeat is true, then perform the timer initialization steps again,
     // given global, handler, timeout, arguments, true, and id.
