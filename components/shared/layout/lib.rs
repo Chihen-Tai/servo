@@ -385,7 +385,11 @@ pub trait Layout {
     fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
     fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
     fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-    fn query_offset_parent(&self, node: TrustedNodeAddress) -> OffsetParentResponse;
+    fn query_offset_parent(
+        &self,
+        node: TrustedNodeAddress,
+        viewport_details: ViewportDetails,
+    ) -> OffsetParentResponse;
     /// Query the scroll container for the given node. If node is `None`, the scroll container for
     /// the viewport is returned.
     fn query_scroll_container(

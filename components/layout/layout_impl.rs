@@ -92,11 +92,11 @@ use crate::display_list::{DisplayListBuilder, HitTest, PaintTimingHandler, Stack
 use crate::dom::NodeExt;
 use crate::query::{
     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
-    process_box_area_request, process_box_areas_request, process_client_rect_request,
-    process_containing_block_descendant_query, process_containing_block_query,
-    process_current_css_zoom_query, process_effective_overflow_query,
-    process_node_scroll_area_request, process_offset_parent_query, process_padding_request,
-    process_resolved_font_style_query, process_resolved_style_request,
+    has_sticky_inclusive_ancestor, process_box_area_request, process_box_areas_request,
+    process_client_rect_request, process_containing_block_descendant_query,
+    process_containing_block_query, process_current_css_zoom_query,
+    process_effective_overflow_query, process_node_scroll_area_request,
+    process_offset_parent_query, process_padding_request, process_resolved_font_style_query, process_resolved_style_request,
     process_scroll_container_query,
 };
 use crate::selection::PositionInInlineFormattingContext;
@@ -490,12 +490,29 @@ impl Layout for LayoutThread {
         })
     }
     #[servo_tracing::instrument(skip_all)]
-    fn query_offset_parent(&self, node: TrustedNodeAddress) -> OffsetParentResponse {
+    fn query_offset_parent(
+        &self,
+        node: TrustedNodeAddress,
+        viewport_details: ViewportDetails,
+    ) -> OffsetParentResponse {
         with_layout_state(|| {
             let node = unsafe { ServoLayoutNode::new(&node) };
+            // The stacking context tree only contributes sticky offsets, so it is only
+            // built for elements inside a sticky box, and offsetWidth & co. do not pay for
+            // rebuilding it after every change.
+            let needs_scroll_tree = has_sticky_inclusive_ancestor(node);
+            if needs_scroll_tree &&
+                (self.stacking_context_tree.borrow().is_none() ||
+                    self.need_new_stacking_context_tree.get())
+            {
+                self.build_stacking_context_tree(viewport_details);
+            }
             let stacking_context_tree = self.stacking_context_tree.borrow();
-            let stacking_context_tree = stacking_context_tree.as_ref()?;
-            process_offset_parent_query(self, &stacking_context_tree.paint_info.scroll_tree, node)
+            let scroll_tree = stacking_context_tree
+                .as_ref()
+                .filter(|_| needs_scroll_tree)
+                .map(|tree| &tree.paint_info.scroll_tree);
+            process_offset_parent_query(self, scroll_tree, node)
         })
         .unwrap_or_default()
     }
@@ -1479,6 +1496,7 @@ impl LayoutThread {
                 .iter()
                 .all(|layout_root| layout_root.try_layout(&layout_context))
             {
+                self.need_containing_block_calculation.set(true);
                 return (
                     ReflowPhasesRun::RanLayout,
                     std::mem::take(&mut *layout_context.iframe_sizes.lock()),
@@ -1512,6 +1530,7 @@ impl LayoutThread {
         });
 
         *self.fragment_tree.borrow_mut() = Some(fragment_tree);
+        self.need_containing_block_calculation.set(true);
 
         if self.debug.is_enabled(DiagnosticsLoggingOption::StyleTree) {
             println!(
@@ -2140,7 +2159,6 @@ impl ReflowPhases {
                 QueryMsg::BoxAreas |
                 QueryMsg::ElementsFromPoint |
                 QueryMsg::FlushForUpdateTheRenderingQuery |
-                QueryMsg::OffsetParentQuery |
                 QueryMsg::ScrollingAreaOrOffsetQuery |
                 QueryMsg::TextIndexOrSegmentQuery => Self::StackingContextTreeConstruction,
                 QueryMsg::ClientRectQuery |
@@ -2148,6 +2166,7 @@ impl ReflowPhases {
                 QueryMsg::EffectiveOverflow |
                 QueryMsg::ElementInnerOuterTextQuery |
                 QueryMsg::InnerWindowDimensionsQuery |
+                QueryMsg::OffsetParentQuery |
                 QueryMsg::PaddingQuery |
                 QueryMsg::ResolvedFontStyleQuery |
                 QueryMsg::ScrollParentQuery |

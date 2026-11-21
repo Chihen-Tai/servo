@@ -658,10 +658,28 @@ fn offset_parent_fragments(node: ServoLayoutNode<'_>) -> Option<OffsetParentFrag
     None
 }
 
+/// Whether `node` or one of its flat tree ancestors is laid out as a sticky box.
+#[expect(unsafe_code)]
+pub(crate) fn has_sticky_inclusive_ancestor(node: ServoLayoutNode<'_>) -> bool {
+    let mut maybe_node = Some(node);
+    while let Some(node) = maybe_node {
+        if node
+            .fragments_for_pseudo(None)
+            .first()
+            .and_then(Fragment::retrieve_box_fragment)
+            .is_some_and(|fragment| fragment.style().get_box().position == Position::Sticky)
+        {
+            return true;
+        }
+        maybe_node = unsafe { node.dangerous_flat_tree_parent() };
+    }
+    false
+}
+
 #[inline]
 pub fn process_offset_parent_query(
     layout_thread: &LayoutThread,
-    scroll_tree: &ScrollTree,
+    scroll_tree: Option<&ScrollTree>,
     node: ServoLayoutNode<'_>,
 ) -> Option<OffsetParentResponse> {
     // Only consider the first fragment of the node found as per a
@@ -683,12 +701,15 @@ pub fn process_offset_parent_query(
     let fragment = node.fragments_for_pseudo(None).first().cloned()?;
     let mut border_box =
         fragment.cumulative_box_area_rect(BoxAreaType::Border, layout_thread.into())?;
-    let cumulative_sticky_offsets = fragment.spatial_tree_node().map(|node_id| {
-        scroll_tree
-            .cumulative_sticky_offsets(node_id)
-            .map(Au::from_f32_px)
-            .cast_unit()
-    });
+    let cumulative_sticky_offsets = fragment
+        .spatial_tree_node()
+        .zip(scroll_tree)
+        .map(|(node_id, scroll_tree)| {
+            scroll_tree
+                .cumulative_sticky_offsets(node_id)
+                .map(Au::from_f32_px)
+                .cast_unit()
+        });
     border_box = border_box.translate(cumulative_sticky_offsets.unwrap_or_default());
 
     // 2.  If the offsetParent of the element is null return the x-coordinate of the left
@@ -745,8 +766,8 @@ pub fn process_offset_parent_query(
     }
     .translate(
         cumulative_sticky_offsets
-            .and_then(|_| parent_fragment.spatial_tree_node())
-            .map(|node_id| {
+            .and_then(|_| parent_fragment.spatial_tree_node().zip(scroll_tree))
+            .map(|(node_id, scroll_tree)| {
                 scroll_tree
                     .cumulative_sticky_offsets(node_id)
                     .map(Au::from_f32_px)
