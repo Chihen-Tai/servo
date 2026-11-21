@@ -41,7 +41,6 @@ struct Endpoint {
 
 struct Context {
     endpoint: Endpoint,
-    kind: String,
     url: String,
     top_level: bool,
 }
@@ -1128,7 +1127,8 @@ impl Host {
         }
         let mut contexts = self.contexts.borrow_mut();
         contexts.retain(|c| c.endpoint != *endpoint);
-        contexts.push(Context { endpoint: endpoint.clone(), kind, url: sender.url.to_string(), top_level: sender.top_level });
+        let _ = kind;
+        contexts.push(Context { endpoint: endpoint.clone(), url: sender.url.to_string(), top_level: sender.top_level });
     }
 
     fn background_ready(&self, webview: &WebView, sender: &ExtensionSender, endpoint: &Endpoint) {

@@ -2,6 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+// Parts of the parsed data are only read by tests and future APIs.
+#![allow(dead_code)]
+
 //! manifest.json (MV2 and MV3) and `_locales/*/messages.json` parsing.
 
 use std::collections::{BTreeMap, HashMap};
