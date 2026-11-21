@@ -24,6 +24,7 @@ use xml5ever::serialize::TraversalScope;
 
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+use crate::dom::bindings::codegen::Bindings::SVGSVGElementBinding::SVGSVGElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, LayoutDom};
@@ -38,6 +39,7 @@ use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+use crate::dom::svg::svgtransform::SVGTransform;
 
 #[dom_struct]
 pub(crate) struct SVGSVGElement {
@@ -326,5 +328,12 @@ impl VirtualMethods for SVGSVGElement {
         }
 
         self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
+    }
+}
+
+impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGTransform>
+    fn CreateSVGTransform(&self, cx: &mut JSContext) -> DomRoot<SVGTransform> {
+        SVGTransform::new(cx, &self.global())
     }
 }

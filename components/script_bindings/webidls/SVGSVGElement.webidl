@@ -27,7 +27,7 @@ interface SVGSVGElement : SVGGraphicsElement {
   //DOMPoint createSVGPoint();
   //DOMMatrix createSVGMatrix();
   //DOMRect createSVGRect();
-  //SVGTransform createSVGTransform();
+  SVGTransform createSVGTransform();
   //SVGTransform createSVGTransformFromMatrix(DOMMatrixReadOnly matrix);
 
   //Element getElementById(DOMString elementId);

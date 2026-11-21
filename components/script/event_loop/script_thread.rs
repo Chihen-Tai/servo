@@ -429,6 +429,9 @@ pub struct ScriptThread {
     /// Whether the freeze or shrinking garbage collection delay of a hidden document may have
     /// passed. See [`Self::handle_hidden_document_deadlines`].
     hidden_document_deadline_due: Arc<AtomicBool>,
+    /// Whether this thread currently runs at background QoS because all of its documents
+    /// are hidden. See [`ScriptThread::update_thread_qos`].
+    background_qos: Cell<bool>,
 
     #[cfg(feature = "devtools")]
     debugger_global: Option<Dom<DebuggerGlobalScope>>,
@@ -1024,6 +1027,7 @@ impl ScriptThread {
                     scheduled_update_the_rendering: Default::default(),
                     needs_rendering_update: Arc::new(AtomicBool::new(false)),
                     hidden_document_deadline_due: Arc::new(AtomicBool::new(false)),
+                    background_qos: Cell::new(false),
                     #[cfg(feature = "devtools")]
                     debugger_global: debugger_global
                         .map(|debugger_global| debugger_global.as_traced()),
@@ -2921,6 +2925,7 @@ impl ScriptThread {
         match window {
             Some(window) => {
                 self.set_window_throttled(&window, throttled);
+                self.update_thread_qos();
                 return;
             },
             None => {
@@ -3381,6 +3386,7 @@ impl ScriptThread {
         // Abort the parser, if any,
         // to prevent any further incoming networking messages from being handled.
         let document = self.documents.borrow_mut().remove(pipeline_id);
+        self.update_thread_qos();
         if let Some(document) = document {
             // We should never have a pipeline that's still an incomplete load, but also has a Document.
             debug_assert!(
@@ -4014,8 +4020,26 @@ impl ScriptThread {
         if incomplete.throttled {
             self.set_window_throttled(&window, true);
         }
+        self.update_thread_qos();
 
         document
+    }
+
+    /// Run this thread at utility QoS while every document it hosts is hidden, and at its
+    /// normal QoS otherwise. macOS gives lower-QoS threads more timer leeway (up to 75 ms
+    /// instead of 1-5 ms), so the timers of hidden tabs coalesce with each other and with the
+    /// rest of the system instead of each waking an idle CPU. Hidden work also stops competing
+    /// with the visible tab for performance cores. Chromium does the same per renderer process
+    /// for background tabs (`TASK_BACKGROUND_APPLICATION`).
+    fn update_thread_qos(&self) {
+        let documents = self.documents.borrow();
+        let all_hidden = documents.iter().next().is_some() &&
+            documents
+                .iter()
+                .all(|(_, document)| document.window().throttled());
+        if all_hidden != self.background_qos.replace(all_hidden) {
+            set_current_thread_background_qos(all_hidden);
+        }
     }
 
     #[cfg(feature = "devtools")]
@@ -4949,3 +4973,44 @@ fn obtain_a_browsing_context(
     // TODO
     Some(browsing_context)
 }
+
+#[cfg(target_vendor = "apple")]
+fn set_current_thread_background_qos(background: bool) {
+    use std::cell::Cell;
+    // From <pthread/qos.h>.
+    const QOS_CLASS_UTILITY: u32 = 0x11;
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_get_qos_class_np(thread: usize, qos_class: *mut u32, relative: *mut i32) -> i32;
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    thread_local! {
+        /// The QoS this thread had before it was first lowered, restored when a document
+        /// becomes visible again. Script threads inherit it from the thread that spawned them.
+        static ORIGINAL_QOS: Cell<Option<(u32, i32)>> = const { Cell::new(None) };
+    }
+    let original = ORIGINAL_QOS.with(|original| {
+        *original.get().get_or_insert_with(|| {
+            let (mut class, mut relative) = (0, 0);
+            // SAFETY: both out-pointers are valid for writes.
+            unsafe { pthread_get_qos_class_np(pthread_self(), &mut class, &mut relative) };
+            (class, relative)
+        })
+    });
+    // An unspecified QoS cannot be set again, so a thread without one is never lowered.
+    if original.0 == 0 {
+        return;
+    }
+    let (class, relative) = if background {
+        (QOS_CLASS_UTILITY, 0)
+    } else {
+        original
+    };
+    // SAFETY: only changes the scheduling class of the calling thread.
+    unsafe {
+        pthread_set_qos_class_self_np(class, relative);
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn set_current_thread_background_qos(_background: bool) {}

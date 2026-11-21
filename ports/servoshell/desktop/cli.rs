@@ -10,6 +10,8 @@ use crate::panic_hook;
 use crate::prefs::{ArgumentParsingResult, parse_command_line_arguments};
 
 pub fn main() {
+    #[cfg(target_os = "macos")]
+    disable_app_nap();
     crate::crash_handler::install();
     crate::init_crypto();
 
@@ -54,4 +56,27 @@ pub fn main() {
     }
 
     crate::platform::deinit(clean_shutdown)
+}
+
+/// Keep macOS App Nap off, as Firefox does (`RegisterEarlyUserDefaults` in Gecko's
+/// MacApplicationDelegate.mm). App Nap starts about 30 s after the window is occluded or not
+/// frontmost and then gives every timer up to 100 ms of slack, which throttles the visible tab
+/// to ~8 frames and ~10 timer callbacks a second. Hidden tabs have their own throttling
+/// (aligned 1 s timers, utility QoS, freezing), so App Nap only ever hit the tab the user
+/// left on screen. Must run before AppKit reads the defaults.
+#[cfg(target_os = "macos")]
+fn disable_app_nap() {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    let key = NSString::from_str("NSAppSleepDisabled");
+    // SAFETY: plain Foundation calls with valid arguments; the autoreleased objects outlive
+    // the calls that use them.
+    unsafe {
+        let yes: *mut AnyObject = msg_send![class!(NSNumber), numberWithBool: true];
+        let defaults: *mut AnyObject = msg_send![class!(NSDictionary), dictionaryWithObject: yes, forKey: &*key];
+        let user_defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let _: () = msg_send![user_defaults, registerDefaults: defaults];
+    }
 }
