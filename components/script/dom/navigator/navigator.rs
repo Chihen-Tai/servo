@@ -442,6 +442,7 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
         if !doc.is_fully_active() {
             return Ok(Vec::new());
         }
+        window.note_gamepads_requested();
 
         // Step 3. If doc is not allowed to use the "gamepad" permission,
         // then throw a "SecurityError" DOMException.

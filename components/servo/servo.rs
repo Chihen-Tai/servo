@@ -796,6 +796,12 @@ impl ServoInner {
                 }
             },
             #[cfg(feature = "gamepad")]
+            EmbedderMsg::GamepadsRequested(webview_id) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.gamepad_delegate().gamepads_requested();
+                }
+            },
+            #[cfg(feature = "gamepad")]
             EmbedderMsg::StopGamepadHapticEffect(webview_id, gamepad_index, callback) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     let request = GamepadHapticEffectRequest::new(

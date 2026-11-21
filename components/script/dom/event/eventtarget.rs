@@ -479,6 +479,12 @@ impl EventTarget {
         if let Some(interest) = self.interest_for_event_type(ty) {
             self.global().register_interest(interest);
         }
+        #[cfg(feature = "gamepad")]
+        if matches!(&**ty, "gamepadconnected" | "gamepaddisconnected") &&
+            let Some(window) = self.downcast::<Window>()
+        {
+            window.note_gamepads_requested();
+        }
     }
 
     /// Notify the global about a listener being removed for a given event type.

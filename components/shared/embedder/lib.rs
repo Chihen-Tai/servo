@@ -588,6 +588,10 @@ pub enum EmbedderMsg {
     /// Request to stop a haptic effect on a connected gamepad.
     #[cfg(feature = "gamepad")]
     StopGamepadHapticEffect(WebViewId, usize, GenericCallback<bool>),
+    /// A page used the Gamepad API for the first time (`navigator.getGamepads()` or a
+    /// gamepad event listener), so the embedder should start watching for gamepads.
+    #[cfg(feature = "gamepad")]
+    GamepadsRequested(WebViewId),
     /// Request to display a notification.
     ShowNotification(Option<WebViewId>, Notification),
     /// A message from an extension context (extension page or content script) to the

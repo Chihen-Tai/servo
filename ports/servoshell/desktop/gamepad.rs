@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
@@ -25,11 +26,28 @@ pub struct HapticEffect {
 }
 
 pub(crate) struct ServoshellGamepadDelegate {
-    sender: Sender<GamepadHapticEffectRequest>,
+    event_loop_proxy: EventLoopProxy<AppEvent>,
+    /// Haptic requests for the gamepad thread, which is started the first time a page uses
+    /// the Gamepad API: gilrs opens an IOHIDManager whose run loop wakes about 18 times a
+    /// second on Macs where the internal keyboard reports a gamepad usage, even with no
+    /// gamepad attached.
+    sender: OnceCell<Sender<GamepadHapticEffectRequest>>,
 }
 
 impl ServoshellGamepadDelegate {
     pub(crate) fn new(event_loop_proxy: EventLoopProxy<AppEvent>) -> Self {
+        Self {
+            event_loop_proxy,
+            sender: OnceCell::new(),
+        }
+    }
+
+    fn sender(&self) -> &Sender<GamepadHapticEffectRequest> {
+        self.sender
+            .get_or_init(|| Self::start(self.event_loop_proxy.clone()))
+    }
+
+    fn start(event_loop_proxy: EventLoopProxy<AppEvent>) -> Sender<GamepadHapticEffectRequest> {
         let (tx, rx) = channel::<GamepadHapticEffectRequest>();
 
         let _ = thread::Builder::new()
@@ -111,7 +129,7 @@ impl ServoshellGamepadDelegate {
                 }
             });
 
-        Self { sender: tx }
+        tx
     }
 
     /// Handle updates to connected gamepads from GilRs
@@ -310,8 +328,12 @@ impl ServoshellGamepadDelegate {
 
 impl GamepadDelegate for ServoshellGamepadDelegate {
     fn handle_haptic_effect_request(&self, request: GamepadHapticEffectRequest) {
-        if self.sender.send(request).is_err() {
+        if self.sender().send(request).is_err() {
             warn!("Haptic effect couldn't be played!")
         }
+    }
+
+    fn gamepads_requested(&self) {
+        self.sender();
     }
 }
