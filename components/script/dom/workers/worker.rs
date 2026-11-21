@@ -41,13 +41,13 @@ use crate::dom::dedicatedworkerglobalscope::{
 };
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::globalscope::auto_close_worker::WorkerJSContext;
 use crate::dom::messageevent::MessageEvent;
 use crate::dom::sharedworkerglobalscope::SharedWorkerGlobalScope;
 use crate::dom::trustedtypes::trustedscripturl::TrustedScriptURL;
 use crate::dom::window::Window;
 use crate::dom::workerglobalscope::prepare_workerscope_init;
 use crate::realms::enter_auto_realm;
-use crate::runtime::script_runtime::ThreadSafeJSContext;
 use crate::tasks::task::TaskOnce;
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
@@ -65,7 +65,7 @@ pub(crate) struct Worker {
     terminated: Cell<bool>,
     #[ignore_malloc_size_of = "mozjs"]
     #[no_trace]
-    context_for_interrupt: DomRefCell<Option<ThreadSafeJSContext>>,
+    context_for_interrupt: DomRefCell<Option<Arc<WorkerJSContext>>>,
 }
 
 impl Worker {
@@ -98,7 +98,7 @@ impl Worker {
         self.terminated.get()
     }
 
-    pub(crate) fn set_context_for_interrupt(&self, cx: ThreadSafeJSContext) {
+    pub(crate) fn set_context_for_interrupt(&self, cx: Arc<WorkerJSContext>) {
         assert!(
             self.context_for_interrupt.borrow().is_none(),
             "Context for interrupt must be set only once"
@@ -295,10 +295,7 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
             Arc::new(global.font_context().new_for_worker()),
         );
 
-        let context = context_receiver
-            .recv()
-            .expect("Couldn't receive a context for worker.");
-
+        let context = Arc::new(WorkerJSContext::new(context_receiver));
         worker.set_context_for_interrupt(context.clone());
         global.track_worker(
             closing,
