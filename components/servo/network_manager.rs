@@ -4,9 +4,14 @@
 
 use std::collections::HashSet;
 
-use net_traits::ResourceThreads;
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::request::{CredentialsMode, Initiator, Referrer, RequestBuilder};
+use net_traits::{CoreResourceMsg, FetchChannels, ResourceThreads};
 use servo_base::generic_channel;
+use servo_base::id::WebViewId;
 use servo_constellation_traits::EmbedderToConstellationMessage;
+use servo_url::ServoUrl;
+use url::Url;
 
 use crate::proxies::ConstellationProxy;
 
@@ -70,6 +75,30 @@ impl NetworkManager {
             .collect();
 
         unique_keys.into_iter().map(CacheEntry::new).collect()
+    }
+
+    /// Download `url` as if the user had asked for it, for example to retry a download. The
+    /// [`crate::DownloadRequest`] goes to the delegate of the given [`crate::WebView`]; `private`
+    /// selects the private browsing cookies and cache.
+    pub fn download(&self, webview_id: WebViewId, url: Url, private: bool) {
+        let url = ServoUrl::from_url(url);
+        let request = RequestBuilder::new(
+            Some(webview_id),
+            UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
+            Referrer::NoReferrer,
+        )
+        .origin(url.origin())
+        .initiator(Initiator::Download)
+        .credentials_mode(CredentialsMode::Include);
+        let threads = if private {
+            &self.private_resource_threads
+        } else {
+            &self.public_resource_threads
+        };
+        let _ = threads.core_thread.send(CoreResourceMsg::Fetch(
+            request,
+            FetchChannels::Download(None),
+        ));
     }
 
     /// Clears the network (HTTP) cache.

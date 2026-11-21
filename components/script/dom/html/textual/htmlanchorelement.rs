@@ -34,7 +34,7 @@ use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::links::htmlhyperlinkelementutils::{
     HyperlinkElement, HyperlinkElementTraits,
 };
-use crate::dom::html::links::relations::{LinkRelations, follow_hyperlink};
+use crate::dom::html::links::relations::{LinkRelations, download_hyperlink, follow_hyperlink};
 use crate::dom::mouseevent::MouseEvent;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
@@ -218,6 +218,12 @@ impl HTMLAnchorElementMethods<crate::DomTypeHolder> for HTMLAnchorElement {
     // https://html.spec.whatwg.org/multipage/#attr-hyperlink-target
     make_setter!(SetTarget, "target");
 
+    // https://html.spec.whatwg.org/multipage/#dom-a-download
+    make_getter!(Download, "download");
+
+    // https://html.spec.whatwg.org/multipage/#dom-a-download
+    make_setter!(SetDownload, "download");
+
     /// <https://html.spec.whatwg.org/multipage/#dom-hyperlink-href>
     fn Href(&self, no_gc: &NoGC) -> USVString {
         self.get_href(no_gc)
@@ -373,8 +379,11 @@ impl Activatable for HTMLAnchorElement {
             ))
         }
 
-        // Step 2.
-        // TODO: Download the link is `download` attribute is set.
-        follow_hyperlink(cx, element, self.relations.get(), ismap_suffix);
+        // Step 2. If element has a download attribute, or if the user has indicated a preference
+        // to download the hyperlink, then download the hyperlink created by element.
+        // Step 3. Otherwise, follow the hyperlink created by element.
+        if !download_hyperlink(element, ismap_suffix.clone()) {
+            follow_hyperlink(cx, element, self.relations.get(), ismap_suffix);
+        }
     }
 }

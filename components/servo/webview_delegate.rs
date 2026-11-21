@@ -8,11 +8,12 @@ use std::rc::Rc;
 use embedder_traits::{
     AlertResponse, AllowOrDeny, AuthenticationResponse, BluetoothDeviceDescription,
     ConfirmResponse, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformation,
-    ContextMenuItem, Cursor, EmbedderControlId, EmbedderControlResponse, FilePickerRequest,
-    FilterPattern, InputEventId, InputEventResult, InputMethodType, LoadStatus, MediaSessionEvent,
-    NewWebViewDetails, Notification, PermissionFeature, PromptResponse, RgbColor, ScreenGeometry,
-    SelectElementOptionOrOptgroup, SelectElementRequest, SimpleDialogRequest, TraversalId,
-    WebResourceRequest, WebResourceResponse, WebResourceResponseMsg,
+    ContextMenuItem, Cursor, DownloadCanceller, DownloadId, DownloadInfo, EmbedderControlId,
+    EmbedderControlResponse, FilePickerRequest, FilterPattern, InputEventId, InputEventResult,
+    InputMethodType, LoadStatus, MediaSessionEvent, NewWebViewDetails, Notification,
+    PermissionFeature, PromptResponse, RgbColor, ScreenGeometry, SelectElementOptionOrOptgroup,
+    SelectElementRequest, SimpleDialogRequest, TraversalId, WebResourceRequest,
+    WebResourceResponse, WebResourceResponseMsg,
 };
 use paint_api::rendering_context::RenderingContext;
 use servo_base::generic_channel::{GenericCallback, GenericSender, SendError};
@@ -231,6 +232,92 @@ impl AuthenticationRequest {
         {
             self.error_sender.raise_response_send_error(error);
         }
+    }
+}
+
+/// A response that is to be saved to a file rather than shown: an attachment, a type that cannot
+/// be rendered, or a link with a `download` attribute. The current page stays. Dropping the
+/// request without answering cancels the download.
+pub struct DownloadRequest {
+    pub(crate) info: DownloadInfo,
+    pub(crate) canceller: DownloadCanceller,
+    pub(crate) responder: AutomaticResponder<Option<PathBuf>>,
+    pub(crate) error_sender: ServoErrorSender,
+}
+
+impl DownloadRequest {
+    pub(crate) fn new(
+        info: DownloadInfo,
+        canceller: DownloadCanceller,
+        response_sender: Sender<Option<PathBuf>>,
+        error_sender: ServoErrorSender,
+    ) -> Self {
+        Self {
+            info,
+            canceller,
+            responder: AutomaticResponder::new_same_process(
+                Box::new(OneshotSender::from(response_sender)),
+                None,
+            ),
+            error_sender,
+        }
+    }
+
+    /// The id that later [`crate::ServoDelegate::notify_download_update`] calls carry.
+    pub fn id(&self) -> DownloadId {
+        self.info.id
+    }
+
+    pub fn url(&self) -> &Url {
+        &self.info.url
+    }
+
+    /// From `Content-Disposition` (RFC 6266), the `download` attribute or the last URL path
+    /// segment, sanitized so that it is safe to use as a file name.
+    pub fn suggested_filename(&self) -> &str {
+        &self.info.suggested_filename
+    }
+
+    pub fn mime_type(&self) -> Option<&str> {
+        self.info.mime_type.as_deref()
+    }
+
+    /// The size announced by the server, if any.
+    pub fn expected_size(&self) -> Option<u64> {
+        self.info.expected_size
+    }
+
+    /// Save the response to `path`. It is written to `<path>.part` and renamed when complete.
+    pub fn accept(mut self, path: PathBuf) -> DownloadHandle {
+        if let Err(error) = self.responder.send(Some(path)) {
+            self.error_sender.raise_response_send_error(error);
+        }
+        DownloadHandle {
+            id: self.info.id,
+            canceller: self.canceller.clone(),
+        }
+    }
+
+    /// Do not download.
+    pub fn cancel(self) {}
+}
+
+/// Cancels an accepted download.
+#[derive(Clone)]
+pub struct DownloadHandle {
+    id: DownloadId,
+    canceller: DownloadCanceller,
+}
+
+impl DownloadHandle {
+    pub fn id(&self) -> DownloadId {
+        self.id
+    }
+
+    /// Stop the download. Its partial file is removed and a
+    /// [`embedder_traits::DownloadUpdate::Canceled`] update follows.
+    pub fn cancel(&self) {
+        (self.canceller)()
     }
 }
 
@@ -1043,6 +1130,11 @@ pub trait WebViewDelegate {
         _authentication_request: AuthenticationRequest,
     ) {
     }
+
+    /// A response is to be saved to a file. Accept it with a path or cancel it; progress then
+    /// arrives through [`crate::ServoDelegate::notify_download_update`], since a download can
+    /// outlive its [`WebView`].
+    fn request_download(&self, _webview: WebView, _download_request: DownloadRequest) {}
 
     /// Open dialog to select bluetooth device.
     fn show_bluetooth_device_dialog(

@@ -788,6 +788,9 @@ pub enum FetchChannels {
     /// If the fetch is just being done to populate the cache,
     /// not because the data is needed now.
     Prefetch,
+    /// Save the response to a file chosen by the embedder, as for `<a download>`. Carries the
+    /// value of the `download` attribute, if any.
+    Download(Option<String>),
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -305,6 +305,34 @@ pub struct AuthenticationResponse {
     pub password: String,
 }
 
+/// Identifies a download for the lifetime of the process.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct DownloadId(pub u64);
+
+/// A response that the network layer will save to a file instead of rendering.
+#[derive(Clone, Debug)]
+pub struct DownloadInfo {
+    pub id: DownloadId,
+    pub url: Url,
+    /// From `Content-Disposition`, the `download` attribute or the URL; safe to use as a
+    /// file name.
+    pub suggested_filename: String,
+    pub mime_type: Option<String>,
+    pub expected_size: Option<u64>,
+}
+
+/// Progress and outcome of an accepted download.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DownloadUpdate {
+    Progress { received: u64, total: Option<u64> },
+    Finished { size: u64 },
+    Failed(String),
+    Canceled,
+}
+
+/// Cancels the fetch behind a download.
+pub type DownloadCanceller = Arc<dyn Fn() + Send + Sync>;
+
 /// A response to a request to allow or deny an action.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub enum AllowOrDeny {

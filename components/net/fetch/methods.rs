@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::{io, mem, str};
 
 use base64::Engine as _;
@@ -42,8 +42,8 @@ use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::CallbackSetter;
 use servo_base::id::PipelineId;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
-use tokio::sync::Mutex as TokioMutex;
 use tokio::sync::mpsc::{UnboundedReceiver as TokioReceiver, UnboundedSender as TokioSender};
+use tokio::sync::{Mutex as TokioMutex, Notify};
 
 use crate::connector::CACertificates;
 #[cfg(feature = "devtools")]
@@ -114,10 +114,17 @@ pub struct FetchContext {
     pub in_flight_keep_alive_records: SharedInflightKeepAliveRecords,
 }
 
+/// Per-fetch state shared by the network task and the fetch target: cancellation, and for
+/// downloads the bytes read from the network but not yet written to the file.
 #[derive(Default)]
 pub struct CancellationListener {
     cancelled: AtomicBool,
+    download_backlog: AtomicUsize,
+    download_progress: Notify,
 }
+
+/// A download stops reading from the network while this many bytes wait to be written.
+const DOWNLOAD_BACKLOG_LIMIT: usize = 4 << 20;
 
 impl CancellationListener {
     pub(crate) fn cancelled(&self) -> bool {
@@ -125,7 +132,30 @@ impl CancellationListener {
     }
 
     pub(crate) fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed)
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.download_progress.notify_one();
+    }
+
+    pub(crate) fn add_download_backlog(&self, bytes: usize) {
+        self.download_backlog.fetch_add(bytes, Ordering::AcqRel);
+    }
+
+    pub(crate) fn download_chunk_written(&self, bytes: usize) {
+        let _ = self
+            .download_backlog
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |backlog| {
+                Some(backlog.saturating_sub(bytes))
+            });
+        self.download_progress.notify_one();
+    }
+
+    /// Wait until the download file has caught up with the network, or the fetch is cancelled.
+    pub(crate) async fn wait_for_download_backlog(&self) {
+        while !self.cancelled() &&
+            self.download_backlog.load(Ordering::Acquire) > DOWNLOAD_BACKLOG_LIMIT
+        {
+            self.download_progress.notified().await;
+        }
     }
 }
 
