@@ -295,6 +295,14 @@ fn install_world(
             args.push(value.get());
             kind.to_jsval(cx, value.handle_mut());
             args.push(value.get());
+            if page {
+                // Extension pages also get `importScript(source, url)` for the service-worker
+                // `importScripts` shim: an inserted inline script would be refused by the
+                // extension's CSP.
+                let run = NewFunctionWithReserved(cx, Some(import_script), 2, 0, c"importScript".as_ptr());
+                assert!(!run.is_null());
+                args.push(ObjectValue(JS_GetFunctionObject(run)));
+            }
             let args = HandleValueArray::from(&args);
             rooted!(&in(cx) let this = UndefinedValue());
             let ok = Call(cx, this.handle(), shim.handle(), &args, receive.handle_mut());
@@ -347,6 +355,42 @@ fn evaluate(
         maybe_resume_unwind();
         Ok(())
     })
+}
+
+/// `importScript(source, url)`: run `source` as a classic script of this extension page's
+/// global. Only same-origin URLs, as `importScripts` in a service worker allows; the shim
+/// fetches the source itself and never lets page code pass one in.
+unsafe extern "C" fn import_script(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
+    let mut cx = unsafe { JSContext::from_ptr(NonNull::new(cx).unwrap()) };
+    let cx = &mut cx;
+    let args = unsafe { CallArgs::from_vp(vp, argc) };
+    let callee = args.callee();
+    let (source, url) = unsafe {
+        let mut strings = [String::new(), String::new()];
+        for (i, string) in strings.iter_mut().enumerate() {
+            let value = HandleValue::from_raw(args.get(i as u32));
+            let Some(js) = NonNull::new(ToString(cx, value)) else {
+                return false;
+            };
+            *string = jsstr_to_string(cx, js);
+        }
+        let [source, url] = strings;
+        (source, url)
+    };
+    args.rval().set(UndefinedValue());
+    let global = unsafe { GlobalScope::from_object(callee) };
+    let Some(window) = global.downcast::<Window>() else {
+        return true;
+    };
+    let same_origin = servo_url::ServoUrl::parse(&url)
+        .is_ok_and(|url| url.scheme() == window.get_url().scheme() && url.host_str() == window.get_url().host_str());
+    if !same_origin {
+        return true;
+    }
+    rooted!(&in(cx) let global_object = window.reflector().get_jsobject().get());
+    rooted!(&in(cx) let mut rval = UndefinedValue());
+    let _ = evaluate(cx, window, global_object.handle(), &source, &url, rval.handle_mut());
+    true
 }
 
 /// `send(payload)`, given to the shim of each world: forwards `payload` to the embedder with

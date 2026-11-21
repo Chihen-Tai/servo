@@ -10,7 +10,7 @@
 //
 // Every API call is a JSON request {id, api, args}; the host answers {type: "response"}.
 // APIs the host doesn't implement are left undefined so feature detection works.
-(function (send, initJson, kind) {
+(function (send, initJson, kind, importScript) {
   "use strict";
   const init = JSON.parse(initJson);
   const g = globalThis;
@@ -532,9 +532,7 @@
           const xhr = new XMLHttpRequest();
           xhr.open("GET", new URL(url, location.href).href, false);
           xhr.send();
-          const script = document.createElement("script");
-          script.textContent = xhr.responseText;
-          document.head.appendChild(script);
+          importScript(xhr.responseText, xhr.responseURL);
         }
       };
     }
