@@ -3984,8 +3984,6 @@ impl ScriptThread {
             );
         }
 
-        crate::extensions::document_start(cx, &document);
-
         if !incomplete.load_data.is_initial_about_blank {
             if is_html_document == IsHTMLDocument::NonHTMLDocument {
                 ServoParser::parse_xml_document(
