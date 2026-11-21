@@ -469,6 +469,19 @@ impl SourceBuffer {
                 self.append_error(cx);
                 return false;
             }
+            // Another representation may number its tracks differently. With one track of
+            // each type the IDs need not match, so map them by type and order.
+            let store = media_source.store().lock().unwrap();
+            let mut track_buffers = self.track_buffers.borrow_mut();
+            let mut mapped = Vec::new();
+            for track in &initialization.tracks {
+                if let Some(entry) = track_buffers.iter_mut().find(|(_, index)| {
+                    store.tracks[*index].kind == track.kind && !mapped.contains(index)
+                }) {
+                    entry.0 = track.id;
+                    mapped.push(entry.1);
+                }
+            }
             return true;
         }
 

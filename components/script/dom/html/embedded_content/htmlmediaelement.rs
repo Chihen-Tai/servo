@@ -514,6 +514,7 @@ impl HTMLMediaElement {
                 }
             }
         } else if is_playing
+            && !self.is_potentially_playing()
             && let Some(ref player) = *self.player.borrow()
             && let Err(error) = player.lock().unwrap().pause()
         {
@@ -3169,6 +3170,12 @@ impl HTMLMediaElement {
     fn playback_position_changed(&self, cx: &mut JSContext, position: f64) {
         // Abort the following steps of the current time update if seeking is in progress.
         if self.seeking.get() {
+            return;
+        }
+
+        // A paused element only moves by seeking. GstPlay reports position 0 once it stops
+        // after the end of the stream, which would otherwise undo `ended`.
+        if self.Paused() {
             return;
         }
 

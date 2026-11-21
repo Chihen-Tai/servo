@@ -173,6 +173,14 @@ pub struct Demuxer {
     format: ByteStreamFormat,
     input: Vec<u8>,
     state: State,
+    /// The media segment `input` starts with, once its moof is parsed: where its mdat ends
+    /// and the samples not handed out yet (offset, size, frame without data). Samples are
+    /// handed out as soon as their bytes arrive, since sites append segments piecemeal as
+    /// they download and expect `buffered` to grow meanwhile.
+    segment: Option<(
+        usize,
+        std::collections::VecDeque<(usize, usize, CodedFrame)>,
+    )>,
 }
 
 impl Demuxer {
@@ -193,6 +201,7 @@ impl Demuxer {
             format,
             input: Vec::new(),
             state,
+            segment: None,
         }
     }
 
@@ -203,6 +212,7 @@ impl Demuxer {
     /// <https://w3c.github.io/media-source/#sourcebuffer-reset-parser-state>
     pub fn reset(&mut self) {
         self.input.clear();
+        self.segment = None;
         if let State::WebM {
             cluster_timecode,
             cluster_remaining,
@@ -221,6 +231,7 @@ impl Demuxer {
     /// Whether part of a media segment is waiting for more bytes.
     pub fn is_parsing_segment(&self) -> bool {
         !self.input.is_empty()
+            || self.segment.is_some()
             || matches!(
                 self.state,
                 State::WebM {
@@ -233,19 +244,23 @@ impl Demuxer {
     pub fn parse(&mut self, data: &[u8]) -> Result<ParsedSegments, ParseError> {
         self.input.extend_from_slice(data);
         let mut out = ParsedSegments::default();
-        let consumed = match self.format {
-            ByteStreamFormat::IsoBmff => self.parse_isobmff(&mut out),
-            ByteStreamFormat::WebM => self.parse_webm(&mut out),
-        };
-        let consumed = match consumed {
-            Ok(consumed) => consumed,
-            Err(error) => {
-                self.input.clear();
-                return Err(error);
-            },
-        };
-        self.input.drain(..consumed);
-        Ok(out)
+        loop {
+            let consumed = match self.format {
+                ByteStreamFormat::IsoBmff => self.parse_isobmff(&mut out),
+                ByteStreamFormat::WebM => self.parse_webm(&mut out),
+            };
+            match consumed {
+                Ok(0) => return Ok(out),
+                Ok(consumed) => {
+                    self.input.drain(..consumed);
+                },
+                Err(error) => {
+                    self.input.clear();
+                    self.segment = None;
+                    return Err(error);
+                },
+            }
+        }
     }
 
     fn parse_isobmff(&mut self, out: &mut ParsedSegments) -> Result<usize, ParseError> {
@@ -254,7 +269,26 @@ impl Demuxer {
         };
         let data = &self.input;
         let mut pos = 0;
-        while data.len() - pos >= 8 {
+        loop {
+            if let Some((end, samples)) = &mut self.segment {
+                // The segment always starts at the beginning of the input.
+                while let Some((offset, size, _)) = samples.front() {
+                    let Some(bytes) = data.get(*offset..offset + size) else {
+                        break;
+                    };
+                    let (_, _, mut frame) = samples.pop_front().unwrap();
+                    frame.data = Arc::new(bytes.to_vec());
+                    out.frames.push(frame);
+                }
+                if !samples.is_empty() || data.len() < *end {
+                    return Ok(0);
+                }
+                pos = *end;
+                self.segment = None;
+            }
+            if data.len() - pos < 8 {
+                break;
+            }
             let Some((header, size)) = box_header(&data[pos..]) else {
                 return Err(ParseError);
             };
@@ -264,23 +298,20 @@ impl Demuxer {
                 if pos + size + 8 > data.len() {
                     break;
                 }
-                let Some((mdat_header, mdat_size)) = box_header(&data[pos + size..]) else {
+                let Some((_, mdat_size)) = box_header(&data[pos + size..]) else {
                     return Err(ParseError);
                 };
                 if &data[pos + size + 4..pos + size + 8] != b"mdat" {
                     return Err(ParseError);
                 }
-                let _ = mdat_header;
-                if pos + size + mdat_size > data.len() {
+                if pos > 0 {
+                    // Come back with the segment at the beginning of the input.
                     break;
                 }
-                parse_moof(
-                    tracks,
-                    &data[pos..pos + size + mdat_size],
-                    &data[pos + header..pos + size],
-                    &mut out.frames,
-                )?;
-                pos += size + mdat_size;
+                let mut samples = Vec::new();
+                parse_moof(tracks, &data[header..size], &mut samples)?;
+                samples.sort_by_key(|(offset, _, _)| *offset);
+                self.segment = Some((size + mdat_size, samples.into()));
                 continue;
             }
             if pos + size > data.len() {
@@ -646,17 +677,17 @@ fn opus_head(dops: &[u8]) -> Option<Vec<u8>> {
     Some(head)
 }
 
-/// `segment` is the moof and its mdat, `moof` the payload of the moof.
+/// Lists the samples of a movie fragment as (offset from the moof, size, frame without
+/// data).
 fn parse_moof(
     tracks: &BTreeMap<u32, Mp4Track>,
-    segment: &[u8],
     moof: &[u8],
-    frames: &mut Vec<CodedFrame>,
+    samples: &mut Vec<(usize, usize, CodedFrame)>,
 ) -> Result<(), ParseError> {
     let mut result = Ok(());
     boxes(moof, |kind, traf| {
         if kind == b"traf" && result.is_ok() {
-            result = parse_traf(tracks, segment, traf, frames);
+            result = parse_traf(tracks, traf, samples);
         }
     });
     result
@@ -664,9 +695,8 @@ fn parse_moof(
 
 fn parse_traf(
     tracks: &BTreeMap<u32, Mp4Track>,
-    segment: &[u8],
     traf: &[u8],
-    frames: &mut Vec<CodedFrame>,
+    samples: &mut Vec<(usize, usize, CodedFrame)>,
 ) -> Result<(), ParseError> {
     let tfhd = child(traf, b"tfhd").ok_or(ParseError)?;
     let flags = be(tfhd, 0, 4).ok_or(ParseError)? as u32 & 0xff_ffff;
@@ -739,21 +769,25 @@ fn parse_traf(
                     (0, Some(first)) => first,
                     _ => sample_flags.unwrap_or(default_flags),
                 };
-                let data = segment.get(data_pos..data_pos + size)?;
+                let sample_offset = data_pos;
                 data_pos += size;
                 let keyframe = config.codec == Codec::Aac
                     || config.codec == Codec::Opus
                     || sample_flags & 0x1_0000 == 0;
                 let dts = to_ns(decode_time);
-                frames.push(CodedFrame {
-                    track: id,
-                    pts: to_ns(decode_time + offset),
-                    dts,
-                    duration: to_ns(decode_time + duration as i64) - dts,
-                    keyframe,
-                    data: Arc::new(data.to_vec()),
-                    config: config.clone(),
-                });
+                samples.push((
+                    sample_offset,
+                    size,
+                    CodedFrame {
+                        track: id,
+                        pts: to_ns(decode_time + offset),
+                        dts,
+                        duration: to_ns(decode_time + duration as i64) - dts,
+                        keyframe,
+                        data: Arc::new(Vec::new()),
+                        config: config.clone(),
+                    },
+                ));
                 decode_time += duration as i64;
             }
             Some(())
@@ -1414,11 +1448,17 @@ mod tests {
             (Codec::H264, 640, 360)
         );
 
-        // Split the segment across two appends.
+        // Split the segment across appends: samples come out as their bytes arrive.
         let segment = media_segment(1000, 5);
         assert!(demuxer.parse(&segment[..20]).unwrap().frames.is_empty());
         assert!(demuxer.is_parsing_segment());
-        let frames = demuxer.parse(&segment[20..]).unwrap().frames;
+        let mut frames = demuxer
+            .parse(&segment[20..segment.len() - 4])
+            .unwrap()
+            .frames;
+        assert_eq!(frames.len(), 3);
+        frames.extend(demuxer.parse(&segment[segment.len() - 4..]).unwrap().frames);
+        assert!(!demuxer.is_parsing_segment());
         assert_eq!(frames.len(), 5);
         assert!(frames[0].keyframe && !frames[1].keyframe);
         assert_eq!(frames[1].pts, 1_040_000_000);
@@ -1434,6 +1474,12 @@ mod tests {
         store.reset_track(track);
         store.process_frames(track, frames, 0., 0.0..f64::INFINITY);
         assert_eq!(store.tracks[track].frames.len(), 5);
+
+        // Two segments in one append.
+        let mut two = media_segment(2000, 5);
+        two.extend(media_segment(2200, 5));
+        assert_eq!(demuxer.parse(&two).unwrap().frames.len(), 10);
+        assert!(!demuxer.is_parsing_segment());
 
         // A timestamp offset and an append window.
         let frames = demuxer.parse(&media_segment(0, 5)).unwrap().frames;
