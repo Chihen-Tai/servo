@@ -77,7 +77,8 @@ pub(crate) struct ExtensionWorld {
 const SLOT_EXT_ID: usize = 0;
 const SLOT_PAGE: usize = 1;
 
-/// Called once a new document's window and browsing context exist, before parsing starts.
+/// Called once a document object is initialized, before parsing starts: installs the API in
+/// extension pages and the add-ons page.
 pub(crate) fn document_start(cx: &mut JSContext, document: &Document) {
     let Some(runtime) = extensions::extension_runtime() else {
         return;
@@ -105,7 +106,17 @@ pub(crate) fn document_start(cx: &mut JSContext, document: &Document) {
         rooted!(&in(cx) let global = window.reflector().get_jsobject().get());
         install_world(cx, window, global.handle(), &runtime, ADDONS_PAGE_ID, "{}", "addons");
     }
-    run_content_scripts(cx, document, &runtime, 1);
+}
+
+/// The document element was inserted: `document_start` content scripts run now, as in
+/// Chromium, so they can rely on `document.documentElement`.
+pub(crate) fn document_element_inserted(cx: &mut JSContext, document: &Document) {
+    if !document.has_browsing_context() {
+        return;
+    }
+    if let Some(runtime) = extensions::extension_runtime() {
+        run_content_scripts(cx, document, &runtime, 1);
+    }
 }
 
 /// Called when the document's readiness changes: content scripts with `run_at`
@@ -118,30 +129,36 @@ pub(crate) fn document_readiness_changed(
     let Some(runtime) = extensions::extension_runtime() else {
         return;
     };
-    match state {
-        DocumentReadyState::Interactive => run_content_scripts(cx, document, &runtime, 2),
-        DocumentReadyState::Complete => {
-            run_content_scripts(cx, document, &runtime, 2);
-            run_content_scripts(cx, document, &runtime, 3);
-        },
-        DocumentReadyState::Loading => {},
-    }
+    let stage = match state {
+        DocumentReadyState::Interactive => 2,
+        DocumentReadyState::Complete => 3,
+        DocumentReadyState::Loading => return,
+    };
+    run_content_scripts(cx, document, &runtime, stage);
 }
 
+/// Run the content scripts of every stage up to `stage` that has not run yet, in order.
 fn run_content_scripts(
     cx: &mut JSContext,
     document: &Document,
     runtime: &ExtensionRuntime,
     stage: u8,
 ) {
-    let window = document.window();
-    {
-        let mut state = window.extension_state().borrow_mut();
-        if state.stage >= stage {
-            return;
-        }
-        state.stage = stage;
+    loop {
+        let next = {
+            let mut state = document.window().extension_state().borrow_mut();
+            if state.stage >= stage {
+                return;
+            }
+            state.stage += 1;
+            state.stage
+        };
+        run_stage(cx, document, runtime, next);
     }
+}
+
+fn run_stage(cx: &mut JSContext, document: &Document, runtime: &ExtensionRuntime, stage: u8) {
+    let window = document.window();
     let run_at = match stage {
         1 => RunAt::DocumentStart,
         2 => RunAt::DocumentEnd,
@@ -165,7 +182,7 @@ fn run_content_scripts(
             {
                 continue;
             }
-            // Stylesheets go in before any DOM is constructed, whatever `run_at` says.
+            // Stylesheets go in before any content is parsed, whatever `run_at` says.
             if stage == 1 {
                 for css in &script.css {
                     insert_css(cx, window, &extension.id, css);
