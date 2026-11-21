@@ -1411,11 +1411,22 @@ impl ScriptThread {
         // Receive at least one message so we don't spinloop.
         debug!("Waiting for event.");
         let fully_active = self.get_fully_active_document_ids();
+        // Wait at utility QoS while every document is hidden, so the wait's timer gets the
+        // larger leeway and coalesces; run the work itself at the normal QoS, so that threads
+        // spawned lazily while handling it (e.g. the process-wide FetchThread) do not inherit
+        // the lowered class.
+        let background = self.background_qos.get();
+        if background {
+            set_current_thread_background_qos(true);
+        }
         let mut event = self.receivers.recv(
             &self.task_queue,
             &self.timer_scheduler.borrow(),
             &fully_active,
         );
+        if background {
+            set_current_thread_background_qos(false);
+        }
 
         loop {
             debug!("Handling event: {event:?}");
@@ -4025,8 +4036,8 @@ impl ScriptThread {
         document
     }
 
-    /// Run this thread at utility QoS while every document it hosts is hidden, and at its
-    /// normal QoS otherwise. macOS gives lower-QoS threads more timer leeway (up to 75 ms
+    /// Note whether every document this thread hosts is hidden; the thread then waits for
+    /// events at utility QoS (see [`Self::handle_messages`]), and runs at its normal QoS otherwise. macOS gives lower-QoS threads more timer leeway (up to 75 ms
     /// instead of 1-5 ms), so the timers of hidden tabs coalesce with each other and with the
     /// rest of the system instead of each waking an idle CPU. Hidden work also stops competing
     /// with the visible tab for performance cores. Chromium does the same per renderer process
@@ -4037,9 +4048,7 @@ impl ScriptThread {
             documents
                 .iter()
                 .all(|(_, document)| document.window().throttled());
-        if all_hidden != self.background_qos.replace(all_hidden) {
-            set_current_thread_background_qos(all_hidden);
-        }
+        self.background_qos.set(all_hidden);
     }
 
     #[cfg(feature = "devtools")]
@@ -4990,12 +4999,14 @@ fn set_current_thread_background_qos(background: bool) {
         static ORIGINAL_QOS: Cell<Option<(u32, i32)>> = const { Cell::new(None) };
     }
     let original = ORIGINAL_QOS.with(|original| {
-        *original.get().get_or_insert_with(|| {
-            let (mut class, mut relative) = (0, 0);
-            // SAFETY: both out-pointers are valid for writes.
-            unsafe { pthread_get_qos_class_np(pthread_self(), &mut class, &mut relative) };
-            (class, relative)
-        })
+        if let Some(qos) = original.get() {
+            return qos;
+        }
+        let (mut class, mut relative) = (0, 0);
+        // SAFETY: both out-pointers are valid for writes.
+        unsafe { pthread_get_qos_class_np(pthread_self(), &mut class, &mut relative) };
+        original.set(Some((class, relative)));
+        (class, relative)
     });
     // An unspecified QoS cannot be set again, so a thread without one is never lowered.
     if original.0 == 0 {
