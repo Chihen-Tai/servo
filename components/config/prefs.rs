@@ -192,6 +192,8 @@ pub struct Preferences {
     pub dom_indexeddb_enabled: bool,
     // feature: IntersectionObserver | #35767 | Web/API/Intersection_Observer_API
     pub dom_intersection_observer_enabled: bool,
+    // feature: Media Source Extensions API | #44403 | Web/API/Media_Source_Extensions_API
+    pub dom_media_source_enabled: bool,
     pub dom_microdata_testing_enabled: bool,
     // feature: Navigator.registerProtocolHandler() | #40615 | Web/API/Navigator/registerProtocolHandler
     pub dom_navigator_protocol_handlers_enabled: bool,
@@ -382,6 +384,9 @@ pub struct Preferences {
     pub media_autoplay_webaudio_requires_user_activation: bool,
     /// Audible media playback starts only after user activation (Firefox's default policy).
     pub media_autoplay_audible_requires_user_activation: bool,
+    /// Milliseconds a paused media source player keeps its decoders and audio device
+    /// before they are freed; a hidden document frees them right away.
+    pub media_decoder_release_timeout_ms: i64,
     pub network_http_cache_disabled: bool,
     /// The path to a disk cache file. Empty string disables the disk cache.
     pub network_http_disk_cache: String,
@@ -494,7 +499,8 @@ impl Preferences {
             dom_geolocation_test_speed: 0.0,
             dom_wakelock_enabled: false,
             dom_indexeddb_enabled: false,
-            dom_intersection_observer_enabled: false,
+            dom_intersection_observer_enabled: true,
+            dom_media_source_enabled: true,
             dom_microdata_testing_enabled: false,
             dom_navigator_protocol_handlers_enabled: false,
             dom_notification_enabled: false,
@@ -626,6 +632,7 @@ impl Preferences {
             network_content_blocking_enabled: true,
             media_autoplay_webaudio_requires_user_activation: true,
             media_autoplay_audible_requires_user_activation: true,
+            media_decoder_release_timeout_ms: 60_000,
             network_http_cache_disabled: false,
             network_http_disk_cache: String::new(),
             network_http_disk_cache_size: 1024 * 1024 * 100, // Roughtly 100MB

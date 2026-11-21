@@ -112,6 +112,7 @@ impl GStreamerRegistryScanner {
                 self.supported_codecs.insert("vp9");
                 self.supported_codecs.insert("x-vp9");
                 self.supported_codecs.insert("vp9.0");
+                self.supported_codecs.insert("vp09*");
             }
 
             if is_opus_supported {
@@ -131,6 +132,13 @@ impl GStreamerRegistryScanner {
             self.supported_codecs.insert("x-h264");
             self.supported_codecs.insert("avc*");
             self.supported_codecs.insert("mp4v*");
+        }
+
+        if has_element_for_media_type(&video_decoder_factories, "video/x-h265") &&
+            has_element_for_media_type(&video_parser_factories, "video/x-h265")
+        {
+            self.supported_codecs.insert("hev1*");
+            self.supported_codecs.insert("hvc1*");
         }
 
         if has_element_for_media_type(&audio_decoder_factories, "audio/midi") {
