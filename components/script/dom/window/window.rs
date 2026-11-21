@@ -452,6 +452,9 @@ pub(crate) struct Window {
     #[conditional_malloc_size_of]
     user_scripts: Rc<Vec<UserScript>>,
 
+    /// Extension worlds (content-script sandboxes and extension-page bridges) of this window.
+    extension_state: DomRefCell<crate::extensions::ExtensionState>,
+
     /// Window's GL context from application
     #[no_trace]
     player_context: WindowGLContext,
@@ -885,6 +888,10 @@ impl Window {
 
     pub(crate) fn userscripts(&self) -> &[UserScript] {
         &self.user_scripts
+    }
+
+    pub(crate) fn extension_state(&self) -> &DomRefCell<crate::extensions::ExtensionState> {
+        &self.extension_state
     }
 
     pub(crate) fn get_player_context(&self) -> WindowGLContext {
@@ -4370,6 +4377,7 @@ impl Window {
             exists_mut_observer: Cell::new(false),
             paint_api,
             user_scripts,
+            extension_state: Default::default(),
             player_context,
             throttled: Cell::new(false),
             throttled_since: Default::default(),

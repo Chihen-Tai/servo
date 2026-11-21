@@ -1658,6 +1658,10 @@ impl Document {
             },
         };
 
+        if self.has_browsing_context() {
+            crate::extensions::document_readiness_changed(cx, self, state);
+        }
+
         // Step 4. Fire an event named readystatechange at document.
         self.upcast::<EventTarget>()
             .fire_event(cx, atom!("readystatechange"));
@@ -5170,6 +5174,10 @@ impl Document {
         self.window
             .layout_mut()
             .add_stylesheet(stylesheet, before_stylesheet);
+    }
+
+    pub(crate) fn remove_stylesheet_from_stylist(&self, stylesheet: &Arc<Stylesheet>) {
+        self.window.layout_mut().remove_stylesheet(stylesheet.clone());
     }
 
     /// Remove a stylesheet owned by `owner` from the list of document sheets.

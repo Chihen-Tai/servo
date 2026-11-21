@@ -15,6 +15,9 @@ pub(crate) struct UrlHelper;
 #[expect(non_snake_case)]
 impl UrlHelper {
     pub(crate) fn Origin(url: &ServoUrl) -> USVString {
+        if embedder_traits::extensions::is_extension_scheme(url.scheme()) {
+            return USVString(url.origin().ascii_serialization().into_owned());
+        }
         USVString(quirks::origin(url.as_url()))
     }
     pub(crate) fn Href(url: &ServoUrl) -> USVString {

@@ -937,6 +937,10 @@ where
         // (new and unloaded `WebView`s) have unique opaque origins, so they all share one.
         let site = if is_blank {
             Some(None)
+        } else if embedder_traits::extensions::is_extension_scheme(load_data.url.scheme()) {
+            // Every extension context shares one event loop (one process with `-M`), so
+            // installed extensions cost one script thread, not one each.
+            Some(Some(Host::Domain("extensions.invalid".to_owned())))
         } else {
             registered_domain_name(&load_data.url).map(Some)
         };
@@ -1424,6 +1428,9 @@ where
             ) => {
                 self.handle_evaluate_javascript(webview_id, evaluation_id, script);
             },
+            EmbedderToConstellationMessage::ExtensionCommand(webview_id, target, command) => {
+                self.handle_extension_command(webview_id, target, command);
+            },
             EmbedderToConstellationMessage::CreateMemoryReport(sender) => {
                 self.mem_profiler_chan.send(ProfilerMsg::Report(sender));
             },
@@ -1606,6 +1613,36 @@ where
         }
         for event_loop in self.event_loops() {
             event_loop.send_message_to_background_hang_monitor(&message);
+        }
+    }
+
+    fn handle_extension_command(
+        &mut self,
+        webview_id: WebViewId,
+        target: embedder_traits::extensions::ExtensionTarget,
+        command: embedder_traits::extensions::ExtensionCommand,
+    ) {
+        use embedder_traits::extensions::ExtensionTarget;
+        let top = BrowsingContextId::from(webview_id);
+        let contexts: Vec<BrowsingContextId> = match target {
+            ExtensionTarget::TopLevel => vec![top],
+            ExtensionTarget::Frame(id) => vec![id],
+            ExtensionTarget::AllFrames => self
+                .fully_active_browsing_contexts_iter(webview_id)
+                .map(|context| context.id)
+                .collect(),
+        };
+        for context in contexts {
+            if let Some(pipeline) = self
+                .browsing_contexts
+                .get(&context)
+                .and_then(|context| self.pipelines.get(&context.pipeline_id))
+            {
+                let _ = pipeline.event_loop.send(ScriptThreadMessage::ExtensionCommand(
+                    pipeline.id,
+                    command.clone(),
+                ));
+            }
         }
     }
 

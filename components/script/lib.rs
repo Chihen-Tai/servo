@@ -34,6 +34,7 @@ mod dom;
 pub(crate) use dom::canvas_context;
 mod drag;
 mod engine;
+mod extensions;
 mod event_loop;
 pub mod layout_dom;
 pub(crate) mod messaging;

@@ -9,8 +9,10 @@
 //! is probably a better fit for the `servo_constellation_traits` crate.
 
 pub mod embedder_controls;
+pub mod extensions;
 pub mod geolocation;
 pub mod input_events;
+pub mod match_pattern;
 pub mod resources;
 pub mod user_contents;
 pub mod webdriver;
@@ -23,7 +25,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use accesskit::TreeUpdate;
-use content_security_policy::Destination;
+pub use content_security_policy::Destination;
 use crossbeam_channel::Sender;
 use euclid::{Box2D, Point2D, Rect, Scale, Size2D, Vector2D};
 use http::{HeaderMap, Method, StatusCode};
@@ -588,6 +590,9 @@ pub enum EmbedderMsg {
     StopGamepadHapticEffect(WebViewId, usize, GenericCallback<bool>),
     /// Request to display a notification.
     ShowNotification(Option<WebViewId>, Notification),
+    /// A message from an extension context (extension page or content script) to the
+    /// embedder's extension host.
+    ExtensionMessage(WebViewId, extensions::ExtensionSender, String),
     /// Let the embedder process a DOM Console API message.
     /// <https://developer.mozilla.org/en-US/docs/Web/API/Console_API>
     ShowConsoleApiMessage(Option<WebViewId>, ConsoleLogLevel, String),

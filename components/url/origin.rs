@@ -61,6 +61,15 @@ impl ImmutableOrigin {
             return Self::new_opaque_for_file();
         }
 
+        // Extension pages are tuple origins, as in Chromium and Gecko, so they get storage and
+        // same-origin access to their own resources. The `url` crate gives every non-special
+        // scheme an opaque origin.
+        if matches!(url.scheme(), "chrome-extension" | "moz-extension") {
+            if let Some(host) = url.host() {
+                return ImmutableOrigin::Tuple(url.scheme().to_owned(), host.to_owned(), 0);
+            }
+        }
+
         match url.origin() {
             Origin::Opaque(_) => ImmutableOrigin::new_opaque(),
             Origin::Tuple(scheme, host, port) => ImmutableOrigin::Tuple(scheme, host, port),
@@ -206,6 +215,11 @@ impl ImmutableOrigin {
     pub fn ascii_serialization(&self) -> Cow<'_, str> {
         match self {
             ImmutableOrigin::Opaque(_) => Cow::Borrowed("null"),
+            ImmutableOrigin::Tuple(scheme, host, 0)
+                if matches!(scheme.as_str(), "chrome-extension" | "moz-extension") =>
+            {
+                Cow::Owned(format!("{scheme}://{host}"))
+            },
             ImmutableOrigin::Tuple(..) => {
                 Cow::Owned(self.clone().into_url_origin().ascii_serialization())
             },
