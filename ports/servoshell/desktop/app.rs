@@ -133,6 +133,9 @@ impl App {
                 .map(ServoshellGamepadDelegate::new)
                 .map(Rc::new),
         ));
+        if let Some(proxy) = &self.event_loop_proxy {
+            super::menubar::install(proxy.clone(), &running_state);
+        }
         let session = running_state.load_session();
         let restored_windows = session.as_ref().map_or(&[][..], |session| &session.windows);
         let initial_url = restored_windows
@@ -287,6 +290,7 @@ impl ApplicationHandler<AppEvent> for App {
                     window.set_needs_repaint();
                 }
             },
+            AppEvent::Menu(action) => super::menubar::perform(state, action),
             #[cfg(feature = "gamepad")]
             AppEvent::Gamepad(event, gamepad_name, gamepad_index) => {
                 state.handle_gamepad_events(event, gamepad_name, gamepad_index);

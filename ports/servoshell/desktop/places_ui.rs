@@ -517,7 +517,7 @@ fn menu_item(ui: &mut Ui, label: &str, shortcut: &str) -> bool {
     clicked
 }
 
-fn truncate(text: &str) -> String {
+pub(crate) fn truncate(text: &str) -> String {
     match text.char_indices().nth(60) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
@@ -589,7 +589,7 @@ pub(crate) fn app_menu_items(ui: &mut Ui, window: &ServoShellWindow) {
 
 /// The start of today in local time, in microseconds since the epoch.
 #[cfg(unix)]
-fn local_midnight() -> Option<i64> {
+pub(crate) fn local_midnight() -> Option<i64> {
     // SAFETY: `localtime_r` and `mktime` only read and write the `tm` passed to them.
     unsafe {
         let now = libc::time(std::ptr::null_mut());
@@ -603,7 +603,7 @@ fn local_midnight() -> Option<i64> {
 }
 
 #[cfg(not(unix))]
-fn local_midnight() -> Option<i64> {
+pub(crate) fn local_midnight() -> Option<i64> {
     None
 }
 
