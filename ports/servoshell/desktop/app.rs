@@ -96,6 +96,14 @@ impl App {
             "resource",
             protocols::resource::ResourceProtocolHandler::default(),
         );
+        for scheme in ["chrome-extension", "moz-extension"] {
+            let _ = protocol_registry
+                .register(scheme, crate::extensions::ExtensionProtocolHandler);
+        }
+        crate::extensions::init(
+            self.opts.config_dir.as_deref(),
+            &self.servoshell_preferences.install_extensions,
+        );
 
         let servo_builder = ServoBuilder::default()
             .opts(self.opts.clone())

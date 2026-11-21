@@ -902,6 +902,9 @@ impl RunningAppState {
 
         self.unload_idle_tabs();
 
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::extensions::host::tick(self);
+
         self.close_empty_windows();
 
         // When no more windows are open, exit the application. Do not do this when
@@ -1160,7 +1163,24 @@ impl WebViewDelegate for RunningAppState {
         }
     }
 
+    fn notify_extension_message(
+        &self,
+        webview: WebView,
+        sender: servo::extensions::ExtensionSender,
+        payload: String,
+    ) {
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::extensions::host::handle_message(webview, sender, payload);
+    }
+
+    fn load_web_resource(&self, webview: WebView, load: servo::WebResourceLoad) {
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        drop(crate::extensions::host::web_request(&webview, load));
+    }
+
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::extensions::host::tab_updated(&webview, None, true);
         self.window_for_webview(&webview).set_needs_update();
         // While a page loads, its title can arrive before its URL does, so titles are taken
         // when the load completes and, after that, as the page changes them.
@@ -1227,6 +1247,8 @@ impl WebViewDelegate for RunningAppState {
 
     fn notify_closed(&self, webview: WebView) {
         let webview_id = webview.id();
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::extensions::host::tab_removed(webview_id);
         self.pending_webdriver_events
             .borrow_mut()
             .retain(|_, (pending_webview_id, _)| *pending_webview_id != webview_id);
@@ -1254,6 +1276,8 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::extensions::host::tab_updated(&webview, Some(status), false);
         let window = self.window_for_webview(&webview);
         window.set_needs_update();
 

@@ -93,6 +93,17 @@ impl ProtocolHandler for ServoProtocolHandler {
                 "/preferences.html",
             ),
 
+            // The add-ons manager. Script gives only this page (in its main world) the
+            // add-ons bridge; see `embedder_traits::extensions::ADDONS_PAGE_URL`.
+            "addons" if request.is_navigation_request() => {
+                ResourceProtocolHandler::response_for_path(
+                    request,
+                    done_chan,
+                    context,
+                    "/addons.html",
+                )
+            },
+
             "license" => ResourceProtocolHandler::response_for_path(
                 request,
                 done_chan,

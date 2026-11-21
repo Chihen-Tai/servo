@@ -58,7 +58,6 @@ impl ServoShellWindowId {
     }
 
     /// Expose the inner ID
-    #[cfg_attr(not(target_env = "ohos"), expect(unused))]
     pub(crate) fn raw(self) -> u64 {
         self.0
     }
@@ -267,6 +266,8 @@ impl ServoShellWindow {
         self.webview_collection
             .borrow_mut()
             .activate_webview(webview_id);
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::extensions::host::tab_activated(webview_id, self.id().raw());
         self.set_needs_update();
     }
 
