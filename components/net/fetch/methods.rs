@@ -713,6 +713,20 @@ pub async fn main_fetch(
     // reborrow request to avoid double mutable borrow
     let request = &mut fetch_params.request;
 
+    // Ferrate: WebExtensions' blocking webRequest.onHeadersReceived (ADR-0015). One relaxed
+    // load unless an extension listens.
+    if crate::dnr_hook::wants_response_headers() &&
+        !response.is_network_error() &&
+        matches!(request.current_url().scheme(), "http" | "https")
+    {
+        context
+            .request_interceptor
+            .lock()
+            .await
+            .headers_received(request, &mut response)
+            .await;
+    }
+
     // Step 14. If response is not a network error and response is not a filtered response, then:
     if !response.is_network_error() && response.internal_response.is_none() {
         // Step 14.1 If request’s response tainting is "cors", then:

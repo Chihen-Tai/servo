@@ -1178,6 +1178,11 @@ impl WebViewDelegate for RunningAppState {
         drop(crate::extensions::host::web_request(&webview, load));
     }
 
+    fn notify_response_headers(&self, webview: WebView, headers: servo::ResponseHeaders) {
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::extensions::host::headers_received(&webview, headers);
+    }
+
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
         #[cfg(not(any(target_os = "android", target_env = "ohos")))]
         crate::extensions::host::tab_updated(&webview, None, true);

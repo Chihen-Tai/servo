@@ -58,6 +58,8 @@ enum ReplyTo {
     Request(Endpoint, u64),
     /// Answer a blocking webRequest event.
     WebRequest(u64),
+    /// Answer a blocking `onHeadersReceived` event.
+    ResponseHeaders(u64),
 }
 
 struct PendingReply {
@@ -162,6 +164,9 @@ struct Host {
     /// is suspended, and an event with listeners wakes it, as Chrome does for service workers.
     background_listeners: RefCell<HashMap<String, HashMap<String, usize>>>,
     blocked_loads: RefCell<HashMap<u64, BlockedLoad>>,
+    /// Responses held for blocking `onHeadersReceived` listeners: the headers so far, as
+    /// listeners change them.
+    held_responses: RefCell<HashMap<u64, (servo::ResponseHeaders, Option<Vec<Value>>)>>,
     dnr: RefCell<HashMap<String, DnrState>>,
     /// Extensions installed or updated since start, for `runtime.onInstalled`.
     installed: RefCell<HashMap<String, &'static str>>,
@@ -230,6 +235,7 @@ fn apply_changes(host: &Host) {
         host.stop_background(&id);
         host.contexts.borrow_mut().retain(|c| c.endpoint.ext != id);
         host.web_request.borrow_mut().retain(|l| l.ext != id);
+        host.sync_response_header_hook();
         host.background_listeners.borrow_mut().remove(&id);
         host.alarms.borrow_mut().retain(|a| a.ext != id);
         if enabled && host.started.get() {
@@ -915,6 +921,7 @@ impl Host {
                         *count = count.saturating_sub(1);
                     }
                     self.web_request.borrow_mut().retain(|l| !(l.ext == ext && l.event.as_str() == event.trim_start_matches("webRequest.") && l.lid == lid));
+                    self.sync_response_header_hook();
                 }
                 None
             },
@@ -1327,7 +1334,12 @@ impl Host {
             },
             "offscreen.hasDocument" => ok(json!(self.offscreen.borrow().contains_key(ext))),
             "webRequest.response" => {
-                self.web_request_response(arg(0).as_u64().unwrap_or(0), &arg(1));
+                let request = arg(0).as_u64().unwrap_or(0);
+                if self.held_responses.borrow().contains_key(&request) {
+                    self.response_headers_answer(request, &arg(1));
+                } else {
+                    self.web_request_response(request, &arg(1));
+                }
                 None
             },
             a if a.starts_with("addons.") => self.addons_call(endpoint, &a[7..], args, id),
@@ -1351,6 +1363,7 @@ impl Host {
             // A (re)started background page registers its listeners again.
             self.background_listeners.borrow_mut().remove(&endpoint.ext);
             self.web_request.borrow_mut().retain(|l| l.ext != endpoint.ext);
+            self.sync_response_header_hook();
         }
         let mut contexts = self.contexts.borrow_mut();
         contexts.retain(|c| c.endpoint != *endpoint);
@@ -1496,6 +1509,7 @@ impl Host {
                 self.respond(&to, id, Ok(result));
             },
             ReplyTo::WebRequest(request) => self.web_request_response(request, &Value::Null),
+            ReplyTo::ResponseHeaders(request) => self.response_headers_answer(request, &Value::Null),
         }
     }
 
@@ -1941,6 +1955,34 @@ impl Host {
         let blocking = extra.as_array().is_some_and(|a| a.iter().any(|v| v == "blocking"));
         let has_permission = super::with(|e| e.get(ext).is_some_and(|x| x.has_permission("webRequestBlocking"))).unwrap_or(false);
         self.web_request.borrow_mut().push(WebRequestListener { ext: ext.to_owned(), lid, event: event.to_owned(), urls, types, blocking: blocking && has_permission });
+        self.sync_response_header_hook();
+    }
+
+    /// Net asks about response headers only while someone listens for them.
+    fn sync_response_header_hook(&self) {
+        let listening = self.web_request.borrow().iter().any(|l| l.event == "onHeadersReceived");
+        net_dnr_hook::set_response_header_listeners(listening);
+    }
+
+    fn response_headers_answer(&self, request: u64, answer: &Value) {
+        let Some((response, mut headers)) = self.held_responses.borrow_mut().remove(&request) else { return };
+        let pending_left = self.pending.borrow_mut().remove(&request);
+        if answer["cancel"].as_bool() == Some(true) {
+            response.answer(true, None);
+            return;
+        }
+        if let Some(changed) = answer["responseHeaders"].as_array() {
+            headers = Some(changed.clone());
+        }
+        if let Some(mut pending) = pending_left {
+            pending.outstanding = pending.outstanding.saturating_sub(1);
+            if pending.outstanding > 0 {
+                self.held_responses.borrow_mut().insert(request, (response, headers));
+                self.pending.borrow_mut().insert(request, pending);
+                return;
+            }
+        }
+        response.answer(false, headers.as_deref().map(header_map));
     }
 
     fn web_request_response(&self, request: u64, response: &Value) {
@@ -2006,10 +2048,7 @@ impl Host {
         let mut details = blocked.details.clone();
         details["timeStamp"] = json!(now_ms());
         if event != "onBeforeRequest" {
-            let headers = blocked.headers.clone().unwrap_or_else(|| {
-                blocked.load.request().headers.iter().map(|(n, v)| json!({"name": n.as_str(), "value": v.to_str().unwrap_or_default()})).collect()
-            });
-            details["requestHeaders"] = Value::Array(headers);
+            details["requestHeaders"] = blocked.headers.clone().map(Value::Array).unwrap_or_else(|| header_list(&blocked.load.request().headers));
         }
         let name = format!("webRequest.{event}");
         let mut blocking = 0;
@@ -2046,15 +2085,7 @@ impl Host {
         let Some(headers) = blocked.headers else {
             return; // Dropping the load lets it go unchanged.
         };
-        let mut map = headers::HeaderMap::new();
-        for header in headers {
-            let name = headers::HeaderName::from_bytes(header["name"].as_str().unwrap_or_default().as_bytes());
-            let value = headers::HeaderValue::from_str(header["value"].as_str().unwrap_or_default());
-            if let (Ok(name), Ok(value)) = (name, value) {
-                map.append(name, value);
-            }
-        }
-        blocked.load.continue_with_headers(map);
+        blocked.load.continue_with_headers(header_map(&headers));
     }
 
     // ---- cookies ----
@@ -2457,6 +2488,63 @@ pub(crate) fn update_dnr(extensions: &Extensions) {
 }
 
 // ---- webRequest interception (MV2) ----
+
+/// webRequest's `[{name, value}]` header lists as a header map.
+fn header_map(headers: &[Value]) -> headers::HeaderMap {
+    let mut map = headers::HeaderMap::new();
+    for header in headers {
+        let name = headers::HeaderName::from_bytes(header["name"].as_str().unwrap_or_default().as_bytes());
+        let value = headers::HeaderValue::from_str(header["value"].as_str().unwrap_or_default());
+        if let (Ok(name), Ok(value)) = (name, value) {
+            map.append(name, value);
+        }
+    }
+    map
+}
+
+fn header_list(headers: &headers::HeaderMap) -> Value {
+    headers.iter().map(|(n, v)| json!({"name": n.as_str(), "value": v.to_str().unwrap_or_default()})).collect()
+}
+
+/// Response headers arrived for a tab's load: run `webRequest.onHeadersReceived` listeners.
+/// Dropping `response` (no blocking listener) leaves it unchanged.
+pub(crate) fn headers_received(webview: &WebView, response: servo::ResponseHeaders) {
+    let host = host();
+    let url = response.request.url.clone().into_url();
+    if servo::extensions::is_extension_scheme(url.scheme()) {
+        return;
+    }
+    let kind = resource_type(response.request.destination, response.request.is_for_main_frame);
+    let listeners = host.web_request_listeners("onHeadersReceived", &url, kind);
+    if listeners.is_empty() {
+        return;
+    }
+    // ponytail: a new requestId, not the one onBeforeRequest used for this request; net would
+    // have to carry the id between the two hooks.
+    let request = host.next();
+    let details = json!({
+        "requestId": request.to_string(), "url": url.as_str(), "method": response.request.method.as_str(),
+        "frameId": if kind == "sub_frame" { request as i64 } else { 0 }, "parentFrameId": if kind == "sub_frame" { 0 } else { -1 },
+        "tabId": host.tab_id(webview.id()), "type": kind, "timeStamp": now_ms(),
+        "statusCode": response.status, "statusLine": format!("HTTP/1.1 {}", response.status),
+        "responseHeaders": header_list(&response.headers),
+        "documentUrl": response.request.referrer_url.as_ref().map(|u| u.as_str()),
+        "originUrl": response.request.referrer_url.as_ref().map(|u| u.as_str()),
+    });
+    let mut blocking = 0;
+    for (ext, lids, is_blocking) in &listeners {
+        let payload = json!({"type": if *is_blocking { "webRequest" } else { "event" }, "requestId": request, "name": "webRequest.onHeadersReceived", "args": [details], "details": details, "listeners": lids}).to_string();
+        if host.send_to_background(ext, payload) {
+            blocking += usize::from(*is_blocking);
+        }
+    }
+    if blocking == 0 {
+        return;
+    }
+    host.pending.borrow_mut().insert(request, PendingReply { to: ReplyTo::ResponseHeaders(request), outstanding: blocking, deadline: Instant::now() + Duration::from_secs(2), results: vec![], mv2_results: false });
+    super::wake_after(Duration::from_millis(2010));
+    host.held_responses.borrow_mut().insert(request, (response, None));
+}
 
 fn load_url(load: &servo::WebResourceLoad) -> Url {
     load.request().url.clone().into_url()

@@ -376,6 +376,23 @@ impl WebResourceLoad {
     }
 }
 
+/// The response headers of a load, offered to the embedder (WebExtensions'
+/// `webRequest.onHeadersReceived`) while it asks for them with
+/// `net_dnr_hook::set_response_header_listeners`. Dropping it leaves the response unchanged.
+pub struct ResponseHeaders {
+    pub request: WebResourceRequest,
+    pub status: u16,
+    pub headers: http::HeaderMap,
+    pub(crate) sender: Sender<(bool, Option<http::HeaderMap>)>,
+}
+
+impl ResponseHeaders {
+    /// Cancel the load, or go on with `headers` (`None`: unchanged).
+    pub fn answer(self, cancel: bool, headers: Option<http::HeaderMap>) {
+        let _ = self.sender.send((cancel, headers));
+    }
+}
+
 /// An intercepted web resource load. This struct allows the client to send an alternative response
 /// after calling [`WebResourceLoad::intercept`]. In order to send chunks of body data, the client
 /// must call [`InterceptedWebResourceLoad::send_body_data`]. When the interception is complete, the client
@@ -1174,6 +1191,9 @@ pub trait WebViewDelegate {
     /// For loads not associated with a [`WebView`], such as those for service workers, Servo
     /// will call [`crate::ServoDelegate::load_web_resource`].
     fn load_web_resource(&self, _webview: WebView, _load: WebResourceLoad) {}
+
+    /// The response headers of a load in this [`WebView`] arrived; see [`ResponseHeaders`].
+    fn notify_response_headers(&self, _webview: WebView, _headers: ResponseHeaders) {}
 
     /// Request to display a notification.
     fn show_notification(&self, _webview: WebView, _notification: Notification) {}

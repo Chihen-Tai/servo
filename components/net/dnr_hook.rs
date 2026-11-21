@@ -28,6 +28,18 @@ static MATCHED: LazyLock<Mutex<VecDeque<(String, String, i64, f64)>>> =
     LazyLock::new(Default::default);
 const MATCHED_KEPT: usize = 1000;
 
+/// Whether an extension has a blocking `webRequest.onHeadersReceived` listener.
+static RESPONSE_HEADER_LISTENERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ask the embedder about response headers (`NetToEmbedderMsg::WebResourceHeadersReceived`).
+pub fn set_response_header_listeners(listening: bool) {
+    RESPONSE_HEADER_LISTENERS.store(listening, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn wants_response_headers() -> bool {
+    RESPONSE_HEADER_LISTENERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Extension origins (`chrome-extension://<id>`) and the host permissions of each.
 static HOST_ACCESS: RwLock<Option<Arc<Vec<(String, Vec<MatchPattern>)>>>> = RwLock::new(None);
 
