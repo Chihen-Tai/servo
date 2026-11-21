@@ -241,6 +241,10 @@ impl HeadedWindow {
         &self.winit_window
     }
 
+    pub(crate) fn gui(&self) -> &RefCell<Gui> {
+        &self.gui
+    }
+
     fn handle_keyboard_input(
         &self,
         state: Rc<RunningAppState>,
@@ -501,7 +505,7 @@ impl HeadedWindow {
                     .findbars
                     .find_again(&active_webview, false)
             })
-            .otherwise(|| handled = false);
+            .otherwise(|| handled = super::menubar::handle_shortcut(&key_event.event));
         handled
     }
 
@@ -640,6 +644,10 @@ impl HeadedWindow {
             )),
             _ => None,
         };
+        #[cfg(not(target_os = "macos"))]
+        if let Some(keyboard_event) = &keyboard_event {
+            super::menubar::note_key(keyboard_event);
+        }
         if let Some(keyboard_event) = keyboard_event &&
             (!self.gui.borrow().text_edit_focused() ||
                 is_browser_shortcut_while_editing(&keyboard_event)) &&
@@ -1287,7 +1295,7 @@ impl PlatformWindow for HeadedWindow {
 
 /// Match shortcuts on the Latin letter or digit of the physical key when the keyboard layout
 /// types something else, such as Zhuyin, Cyrillic or Greek, so that e.g. Cmd+T keeps working.
-fn shortcut_matcher<T>(event: &keyboard_types::KeyboardEvent) -> ShortcutMatcher<T> {
+pub(super) fn shortcut_matcher<T>(event: &keyboard_types::KeyboardEvent) -> ShortcutMatcher<T> {
     let key = match &event.key {
         Key::Character(text) if !text.is_ascii() => {
             let code = event.code.to_string();

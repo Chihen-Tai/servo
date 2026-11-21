@@ -243,6 +243,10 @@ impl ServoShellWindow {
             .collect()
     }
 
+    pub(crate) fn has_closed_tabs(&self) -> bool {
+        !self.closed_tabs.borrow().is_empty()
+    }
+
     pub(crate) fn tab_count(&self) -> usize {
         self.webview_collection.borrow().tabs().len()
     }

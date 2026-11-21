@@ -33,8 +33,10 @@ use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance};
 use super::BACKEND_BASE_TIME;
 use crate::media_stream::GStreamerMediaStream;
 use crate::media_stream_source::{ServoMediaStreamSrc, register_servo_media_stream_src};
+use crate::mse_source::{self, register_servo_mse_src};
 use crate::render::GStreamerRender;
 use crate::source::{ServoSrc, register_servo_src};
+use servo_media_player::mse::MediaSourceStore;
 
 const DEFAULT_MUTED: bool = false;
 const DEFAULT_PAUSED: bool = true;
@@ -122,6 +124,7 @@ impl AsRef<[f32]> for GStreamerAudioChunk {
 enum PlayerSource {
     Seekable(ServoSrc),
     Stream(ServoMediaStreamSrc),
+    MediaSource,
 }
 
 impl MallocSizeOf for PlayerSource {
@@ -197,7 +200,7 @@ impl PlayerInner {
     }
 
     pub fn set_playback_rate(&mut self, playback_rate: f64) -> Result<(), PlayerError> {
-        if self.stream_type != StreamType::Seekable {
+        if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
 
@@ -277,12 +280,12 @@ impl PlayerInner {
     }
 
     pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
-        if self.stream_type != StreamType::Seekable {
+        if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
-        if let Some(ref metadata) = self.last_metadata &&
-            let Some(ref duration) = metadata.duration &&
-            duration < &time::Duration::new(time as u64, 0)
+        if let Some(ref metadata) = self.last_metadata
+            && let Some(ref duration) = metadata.duration
+            && duration < &time::Duration::new(time as u64, 0)
         {
             gstreamer::warning!(self.cat, obj = &self.player, "Trying to seek out of range");
             return Err(PlayerError::SeekOutOfRange);
@@ -345,14 +348,14 @@ impl PlayerInner {
                     start.unwrap()
                 } else {
                     gstreamer::format::Percent::from_percent(0)
-                } / gstreamer::format::Percent::MAX) as f64 *
-                    duration.as_secs_f64();
+                } / gstreamer::format::Percent::MAX) as f64
+                    * duration.as_secs_f64();
                 let end = (if let gstreamer::GenericFormattedValue::Percent(end) = end {
                     end.unwrap()
                 } else {
                     gstreamer::format::Percent::from_percent(0)
-                } / gstreamer::format::Percent::MAX) as f64 *
-                    duration.as_secs_f64();
+                } / gstreamer::format::Percent::MAX) as f64
+                    * duration.as_secs_f64();
                 buffered_ranges.push(Range { start, end });
             }
         }
@@ -362,9 +365,9 @@ impl PlayerInner {
 
     pub fn seekable(&self) -> Vec<Range<f64>> {
         // if the servosrc is seekable, we should return the duration of the media
-        if let Some(metadata) = self.last_metadata.as_ref() &&
-            metadata.is_seekable &&
-            let Some(duration) = metadata.duration
+        if let Some(metadata) = self.last_metadata.as_ref()
+            && metadata.is_seekable
+            && let Some(duration) = metadata.duration
         {
             return vec![Range {
                 start: 0.0,
@@ -480,6 +483,12 @@ pub struct GStreamerPlayer {
     /// Whether to enable download buffering. This is only enabled heuristically for some media,
     /// because it causes issues in certain situations. See <https://github.com/servo/servo/issues/23241>.
     download_buffering_enabled: AtomicBool,
+    /// The track buffers a `StreamType::MediaSource` player plays.
+    #[ignore_malloc_size_of = "Shared with the script thread"]
+    media_source: RefCell<Option<Arc<Mutex<MediaSourceStore>>>>,
+    /// Set while the pipeline is torn down by `release_decoders`: the position, mute
+    /// state and volume to restore when playback resumes.
+    released: Cell<Option<(f64, bool, f64)>>,
 }
 
 /// downloadbuffer keeps the download in the user cache directory and it will
@@ -530,12 +539,19 @@ impl GStreamerPlayer {
             stream_type,
             render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
             download_buffering_enabled: AtomicBool::new(false),
+            media_source: RefCell::new(None),
+            released: Cell::new(None),
         }
     }
 
     fn setup(&self) -> Result<(), PlayerError> {
         if self.inner.borrow().is_some() {
             return Ok(());
+        }
+        if self.stream_type == StreamType::MediaSource
+            && (self.media_source.borrow().is_none() || self.released.get().is_some())
+        {
+            return Err(PlayerError::Backend("No media source to play".to_owned()));
         }
 
         // Check that we actually have the elements that we
@@ -554,9 +570,9 @@ impl GStreamerPlayer {
         let pipeline = player.pipeline();
 
         // FIXME(#43421): The progressive downloading breaks playback on Android.
-        if !cfg!(target_os = "android") &&
-            self.download_buffering_enabled.load(Ordering::Relaxed) &&
-            ensure_download_directory()
+        if !cfg!(target_os = "android")
+            && self.download_buffering_enabled.load(Ordering::Relaxed)
+            && ensure_download_directory()
         {
             // Set player to perform progressive downloading. This will make the
             // player store the downloaded media in a local temporary file for
@@ -672,6 +688,12 @@ impl GStreamerPlayer {
                 })?;
                 "servosrc://".to_value()
             },
+            StreamType::MediaSource => {
+                register_servo_mse_src().map_err(|error| {
+                    PlayerError::Backend(format!("servomsesrc registration error: {error:?}"))
+                })?;
+                "servomse://".to_value()
+            },
         };
         player.set_property("uri", &uri);
 
@@ -783,8 +805,8 @@ impl GStreamerPlayer {
             }
 
             let new_duration = metadata.duration;
-            let duration_changed = new_duration.is_some() &&
-                inner
+            let duration_changed = new_duration.is_some()
+                && inner
                     .last_metadata
                     .as_ref()
                     .is_some_and(|last_metadata| last_metadata.duration != new_duration);
@@ -832,8 +854,8 @@ impl GStreamerPlayer {
                 return;
             };
             let mut inner = inner_clone.lock().unwrap();
-            if let Some(ref mut metadata) = inner.last_metadata &&
-                metadata.duration != duration
+            if let Some(ref mut metadata) = inner.last_metadata
+                && metadata.duration != duration
             {
                 metadata.duration = duration;
                 gstreamer::info!(
@@ -908,6 +930,7 @@ impl GStreamerPlayer {
             let sender_clone = sender.clone();
             let is_ready_clone = self.is_ready.clone();
             let observer = self.observer.clone();
+            let media_source = self.media_source.borrow().clone();
             pipeline.connect("source-setup", false, move |args| {
                 let source = args[1].get::<gstreamer::Element>().unwrap();
 
@@ -993,6 +1016,13 @@ impl GStreamerPlayer {
                         });
                         PlayerSource::Stream(media_stream_src)
                     },
+                    StreamType::MediaSource => {
+                        if let Some(ref store) = media_source {
+                            mse_source::attach(&source, store);
+                        }
+                        let _ = notify!(sender, Ok(()));
+                        PlayerSource::MediaSource
+                    },
                 };
 
                 inner.set_src(source);
@@ -1064,7 +1094,6 @@ macro_rules! inner_player_proxy {
 }
 
 impl Player for GStreamerPlayer {
-    inner_player_proxy!(play, ());
     inner_player_proxy!(pause, ());
     inner_player_proxy_getter!(paused, bool, DEFAULT_PAUSED);
     inner_player_proxy_getter!(can_resume, bool, DEFAULT_CAN_RESUME);
@@ -1072,13 +1101,10 @@ impl Player for GStreamerPlayer {
     inner_player_proxy!(end_of_stream, ());
     inner_player_proxy!(set_input_size, size, u64);
     inner_player_proxy!(set_seekable, seekable, bool);
-    inner_player_proxy!(set_mute, muted, bool);
     inner_player_proxy_getter!(muted, bool, DEFAULT_MUTED);
     inner_player_proxy!(set_playback_rate, playback_rate, f64);
     inner_player_proxy_getter!(playback_rate, f64, DEFAULT_PLAYBACK_RATE);
     inner_player_proxy!(push_data, data, Vec<u8>);
-    inner_player_proxy!(seek, time, f64);
-    inner_player_proxy!(set_volume, volume, f64);
     inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);
     inner_player_proxy_getter!(buffered, Vec<Range<f64>>, DEFAULT_TIME_RANGES);
     inner_player_proxy_getter!(seekable, Vec<Range<f64>>, DEFAULT_TIME_RANGES);
@@ -1099,6 +1125,163 @@ impl Player for GStreamerPlayer {
 
     fn render_use_gl(&self) -> bool {
         self.render.lock().unwrap().is_gl()
+    }
+
+    fn play(&self) -> Result<(), PlayerError> {
+        self.rebuild_if_released(None)?;
+        self.setup()?;
+        self.inner.borrow().as_ref().unwrap().lock().unwrap().play()
+    }
+
+    fn seek(&self, time: f64) -> Result<(), PlayerError> {
+        if self.rebuild_if_released(Some(time))? {
+            return Ok(());
+        }
+        self.setup()?;
+        self.inner
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .seek(time)
+    }
+
+    fn set_mute(&self, muted: bool) -> Result<(), PlayerError> {
+        if let Some((position, _, volume)) = self.released.get() {
+            self.released.set(Some((position, muted, volume)));
+            return Ok(());
+        }
+        self.setup()?;
+        self.inner
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .set_mute(muted)
+    }
+
+    fn set_volume(&self, volume: f64) -> Result<(), PlayerError> {
+        if let Some((position, muted, _)) = self.released.get() {
+            self.released.set(Some((position, muted, volume)));
+            return Ok(());
+        }
+        self.setup()?;
+        self.inner
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .set_volume(volume)
+    }
+
+    fn set_media_source(&self, store: Arc<Mutex<MediaSourceStore>>) -> Result<(), PlayerError> {
+        if self.stream_type != StreamType::MediaSource {
+            return Err(PlayerError::Backend("Not a media source player".to_owned()));
+        }
+        self.dispose_inner();
+        *self.media_source.borrow_mut() = Some(store);
+        self.released.set(None);
+        self.setup()
+    }
+
+    fn release_decoders(&self) -> Result<(), PlayerError> {
+        // ponytail: only media source players can be rebuilt without refetching; other
+        // players keep their pipeline until a fetch-from-position path exists.
+        if self.stream_type != StreamType::MediaSource || self.released.get().is_some() {
+            return Ok(());
+        }
+        let state = {
+            let inner = self.inner.borrow();
+            let Some(inner) = inner.as_ref() else {
+                return Ok(());
+            };
+            let inner = inner.lock().unwrap();
+            if !inner.paused() {
+                return Ok(());
+            }
+            let position = inner
+                .player
+                .position()
+                .map_or(0., |position| position.seconds_f64());
+            (position, inner.muted(), inner.volume())
+        };
+        self.dispose_inner();
+        self.released.set(Some(state));
+        Ok(())
+    }
+}
+
+impl GStreamerPlayer {
+    /// Rebuilds a pipeline freed by `release_decoders`, starting at `position` or where
+    /// it was released. Returns whether it did.
+    fn rebuild_if_released(&self, position: Option<f64>) -> Result<bool, PlayerError> {
+        let Some((released_at, muted, volume)) = self.released.take() else {
+            return Ok(false);
+        };
+        let position = position.unwrap_or(released_at);
+        if let Some(ref store) = *self.media_source.borrow() {
+            let mut store = store.lock().unwrap();
+            for track in 0..store.tracks.len() {
+                store.seek_track(track, (position * 1e9) as i64);
+            }
+        }
+        self.setup()?;
+        let inner = self.inner.borrow();
+        let mut inner = inner.as_ref().unwrap().lock().unwrap();
+        inner.set_mute(muted)?;
+        inner.set_volume(volume)?;
+        if position > 0. {
+            inner.seek(position)?;
+        }
+        Ok(true)
+    }
+
+    /// Stops and frees the pipeline, if any.
+    fn dispose_inner(&self) {
+        if let Some(ref store) = *self.media_source.borrow() {
+            store.lock().unwrap().set_listener(None);
+        }
+        let Some(inner) = self.inner.borrow_mut().take() else {
+            return;
+        };
+        let _ = inner.lock().unwrap().stop();
+        // We dispose the GstPlay from this thread while we still have a
+        // reference, so that the GstPlay thread join happens here. Otherwise,
+        // if the last reference was held by a GstPlay message being posted, the
+        // GstPlay dispose would be done from its own thread and it would be
+        // freed while still in use. Besides, the seek_data can be blocked
+        // waiting for the script thread, which is this one, busy disposing the
+        // player. We release it first so that the join does not wait forever.
+        let seek_lock = inner.lock().unwrap().seek_lock.take();
+        let player = inner.lock().unwrap().player.clone();
+        let (ack_sender, _ack_receiver) =
+            generic_channel::channel::<()>().expect("Couldn't create IPC channel");
+        if let Some(seek_lock) = seek_lock {
+            let _ = seek_lock.lock_channel.send((false, ack_sender));
+        }
+        // This code below can be reverted once we ensure we are using the
+        // code at
+        // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/13022
+        // SAFETY: nobody uses the player after this moment. Handlers keep weak refs.
+        unsafe {
+            player.run_dispose();
+        }
+        // Let's ensure the safety we claim above.
+        let unique = Arc::try_unwrap(inner).is_ok();
+        let play_refs = player.ref_count();
+        if !unique || play_refs > 1 {
+            gstreamer::error!(
+                gstreamer::DebugCategory::get("servoplayer").unwrap(),
+                "GStreamerPlayer drop: inner is not unique or player has other references, there be dragons!"
+            );
+            debug_assert!(
+                false,
+                "GStreamerPlayer drop: inner is not unique or player has other references"
+            );
+        }
     }
 }
 
@@ -1138,41 +1321,6 @@ impl Drop for GStreamerPlayer {
                 tx_ack,
             });
         let _ = rx_ack.recv();
-        // We dispose the GstPlay from this thread while we still have a
-        // reference, so that the GstPlay thread join happens here. Otherwise,
-        // if the last reference was held by a GstPlay message being posted, the
-        // GstPlay dispose would be done from its own thread and it would be
-        // freed while still in use. Besides, the seek_data can be blocked
-        // waiting for the script thread, which is this one, busy disposing the
-        // player. We release it first so that the join does not wait forever.
-        if let Some(inner) = self.inner.borrow_mut().take() {
-            let seek_lock = inner.lock().unwrap().seek_lock.take();
-            let player = inner.lock().unwrap().player.clone();
-            let (ack_sender, _ack_receiver) =
-                generic_channel::channel::<()>().expect("Couldn't create IPC channel");
-            if let Some(seek_lock) = seek_lock {
-                let _ = seek_lock.lock_channel.send((false, ack_sender));
-            }
-            // This code below can be reverted once we ensure we are using the
-            // code at
-            // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/13022
-            // SAFETY: nobody uses the player after this moment. Handlers keep weak refs.
-            unsafe {
-                player.run_dispose();
-            }
-            // Let's ensure the safety we claim above.
-            let unique = Arc::try_unwrap(inner).is_ok();
-            let play_refs = player.ref_count();
-            if !unique || play_refs > 1 {
-                gstreamer::error!(
-                    gstreamer::DebugCategory::get("servoplayer").unwrap(),
-                    "GStreamerPlayer drop: inner is not unique or player has other references, there be dragons!"
-                );
-                debug_assert!(
-                    false,
-                    "GStreamerPlayer drop: inner is not unique or player has other references"
-                );
-            }
-        }
+        self.dispose_inner();
     }
 }
