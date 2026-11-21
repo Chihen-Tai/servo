@@ -18,6 +18,7 @@ use servo::{LoadStatus, WebViewId};
 use url::Url;
 
 use crate::desktop::icons::Icons;
+use crate::desktop::places_ui;
 use crate::running_app_state::{RunningAppState, Tab, UserInterfaceCommand};
 use crate::window::{ServoShellWindow, TopLevelWebViewCreationRequest};
 
@@ -573,6 +574,7 @@ impl NavBar<'_> {
             ui.add_space(spring);
             Self::url_bar(
                 ui,
+                self.state,
                 palette,
                 icons,
                 window,
@@ -596,6 +598,7 @@ impl NavBar<'_> {
 
     fn url_bar(
         ui: &mut Ui,
+        state: &RunningAppState,
         palette: &Palette,
         icons: &Icons,
         window: &ServoShellWindow,
@@ -654,7 +657,11 @@ impl NavBar<'_> {
             _ => identity_icon(&icons.page, "This is a browser page"),
         }
 
-        let text_rect = Rect::from_min_max(pos2(x + 2.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
+        let star_width = places_ui::star(ui, rect, palette, icons, window, *location_dirty);
+        let text_rect = Rect::from_min_max(
+            pos2(x + 2.0, rect.top()),
+            pos2(rect.right() - 8.0 - star_width, rect.bottom()),
+        );
         let mut display = if blank {
             String::new()
         } else if editing {
@@ -676,6 +683,7 @@ impl NavBar<'_> {
             job.append(&text[host_end..], 0.0, format(dim_color));
             ui.fonts_mut(|fonts| fonts.layout_job(job))
         };
+        places_ui::before_field(ui, id, buffer);
         let field = ui.put(
             text_rect,
             egui::TextEdit::singleline(buffer)
@@ -690,6 +698,11 @@ impl NavBar<'_> {
 
         if field.changed() {
             *location_dirty = true;
+        }
+        if editing {
+            places_ui::after_field(
+                ui, &field, id, rect, location, palette, icons, window, state,
+            );
         }
         if focus {
             field.request_focus();
@@ -787,6 +800,9 @@ fn app_menu(ui: &mut Ui, state: &RunningAppState, window: &ServoShellWindow) {
         window.queue_user_interface_command(UserInterfaceCommand::ReopenClosedTab);
     }
     ui.separator();
+    if crate::places::get().is_some() {
+        places_ui::app_menu_items(ui, window);
+    }
     if item(ui, "Downloads", shortcut("⇧⌘J", "Ctrl+Shift+Y")) {
         state.downloads.open_panel.set(true);
     }

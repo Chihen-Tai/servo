@@ -163,6 +163,11 @@ impl ServoShellWindow {
         if zoom != 1.0 {
             webview.set_page_zoom(zoom);
         }
+        if self.private &&
+            let Some(places) = crate::places::get()
+        {
+            places.mark_private(webview.id());
+        }
         self.add_webview(webview.clone());
 
         // If `self` is not in `state.windows`, our notify_accessibility_tree_update() will panic.

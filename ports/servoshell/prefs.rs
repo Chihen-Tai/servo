@@ -92,6 +92,8 @@ pub(crate) struct ServoShellPreferences {
     /// Where to save the open windows and tabs, to restore them on the next start. `None`
     /// disables both saving and restoring.
     pub session_file: Option<PathBuf>,
+    /// The history and bookmarks database. `None` keeps no history.
+    pub places_file: Option<PathBuf>,
     /// Whether the first window uses private browsing.
     pub private_window: bool,
     /// Where downloads are saved.
@@ -137,6 +139,7 @@ impl Default for ServoShellPreferences {
             output_image_path: None,
             exit_after_stable_image: false,
             session_file: None,
+            places_file: None,
             private_window: false,
             download_dir: default_download_dir(),
             downloads_file: None,
@@ -895,6 +898,10 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
                 .unwrap_or_else(|| preferences.shell_homepage.clone()),
         ),
         session_file,
+        places_file: config_dir
+            .as_ref()
+            .filter(|_| !temporary_storage)
+            .map(|config_dir| config_dir.join("places.sqlite")),
         private_window: cmd_args.private_window,
         download_dir: cmd_args.download_dir.unwrap_or_else(default_download_dir),
         downloads_file: config_dir

@@ -471,6 +471,9 @@ impl HeadedWindow {
                 );
             })
             .shortcut(CMD_OR_CONTROL, 'Q', || state.schedule_exit())
+            .shortcut(CMD_OR_CONTROL, 'D', || {
+                super::places_ui::toggle_bookmark(window)
+            })
             .otherwise(|| handled = false);
         handled
     }

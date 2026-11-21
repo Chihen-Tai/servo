@@ -882,7 +882,11 @@ impl RunningAppState {
         self.servo.spin_event_loop();
         self.downloads.after_spin(&self.windows.borrow());
 
+        let places_changed = crate::places::get().is_some_and(|places| places.take_changed());
         for window in self.windows.borrow().iter() {
+            if places_changed {
+                window.set_needs_repaint();
+            }
             window.update_and_request_repaint_if_necessary(self);
         }
 
@@ -930,6 +934,11 @@ impl RunningAppState {
     pub(crate) fn window_for_webview(&self, webview: &WebView) -> Rc<ServoShellWindow> {
         self.maybe_window_for_webview(webview)
             .unwrap_or_else(|| panic!("Looking for unexpected WebView: {:?}", webview.id()))
+    }
+
+    /// The history store, unless `webview` is in a private window, which records nothing.
+    fn places_for(&self, webview: &WebView) -> Option<&'static crate::places::Places> {
+        crate::places::get().filter(|_| !self.window_for_webview(webview).is_private())
     }
 
     pub(crate) fn platform_window_for_webview(&self, webview: &WebView) -> Rc<dyn PlatformWindow> {
@@ -1136,12 +1145,25 @@ impl WebViewDelegate for RunningAppState {
         self.window_for_webview(&webview).set_needs_update();
     }
 
-    fn notify_history_changed(&self, webview: WebView, _entries: Vec<Url>, _current: usize) {
+    fn notify_history_changed(&self, webview: WebView, entries: Vec<Url>, current: usize) {
         self.window_for_webview(&webview).set_needs_update();
+        if let Some(places) = self.places_for(&webview) &&
+            let Some(url) = entries.get(current)
+        {
+            places.record_visit(webview.id(), url);
+        }
     }
 
-    fn notify_page_title_changed(&self, webview: WebView, _: Option<String>) {
+    fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
         self.window_for_webview(&webview).set_needs_update();
+        // While a page loads, its title can arrive before its URL does, so titles are taken
+        // when the load completes and, after that, as the page changes them.
+        if webview.load_status() == LoadStatus::Complete &&
+            let Some(places) = self.places_for(&webview) &&
+            let (Some(url), Some(title)) = (webview.url(), title)
+        {
+            places.set_title(&url, title);
+        }
     }
 
     fn request_move_to(&self, webview: WebView, new_position: DeviceIntPoint) {
@@ -1188,6 +1210,11 @@ impl WebViewDelegate for RunningAppState {
             .delegate(parent_webview.delegate())
             .build();
 
+        if window.is_private() &&
+            let Some(places) = crate::places::get()
+        {
+            places.mark_private(webview.id());
+        }
         window.add_webview(webview.clone());
         window.activate_webview(webview.id());
     }
@@ -1197,6 +1224,9 @@ impl WebViewDelegate for RunningAppState {
         self.pending_webdriver_events
             .borrow_mut()
             .retain(|_, (pending_webview_id, _)| *pending_webview_id != webview_id);
+        if let Some(places) = crate::places::get() {
+            places.forget_webview(webview_id);
+        }
         self.window_for_webview(&webview).close_webview(webview_id)
     }
 
@@ -1236,6 +1266,13 @@ impl WebViewDelegate for RunningAppState {
             // Give the discarded pipeline time to shut down before releasing its memory.
             self.release_memory_at
                 .set(Some(Instant::now() + Duration::from_secs(10)));
+        }
+
+        if status == LoadStatus::Complete &&
+            let Some(places) = self.places_for(&webview) &&
+            let (Some(url), Some(title)) = (webview.url(), webview.page_title())
+        {
+            places.set_title(&url, title);
         }
 
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
@@ -1306,6 +1343,11 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn notify_favicon_changed(&self, webview: WebView) {
+        if let Some(places) = self.places_for(&webview) &&
+            let (Some(url), Some(favicon)) = (webview.url(), webview.favicon())
+        {
+            places.set_favicon(&url, &favicon);
+        }
         self.window_for_webview(&webview)
             .notify_favicon_changed(webview);
     }
