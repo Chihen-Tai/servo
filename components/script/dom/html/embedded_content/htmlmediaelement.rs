@@ -2445,6 +2445,14 @@ impl HTMLMediaElement {
         self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
     }
 
+    /// Video frames presented and dropped by the media backend.
+    pub(crate) fn video_frame_counts(&self) -> (u64, u64) {
+        self.player
+            .borrow()
+            .as_ref()
+            .map_or((0, 0), |player| player.lock().unwrap().video_frame_counts())
+    }
+
     fn player_id(&self) -> Option<usize> {
         self.player
             .borrow()

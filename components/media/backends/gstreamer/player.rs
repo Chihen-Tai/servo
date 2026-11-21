@@ -1215,6 +1215,23 @@ impl Player for GStreamerPlayer {
         self.released.set(Some(state));
         Ok(())
     }
+
+    fn video_frame_counts(&self) -> (u64, u64) {
+        let inner = self.inner.borrow();
+        let Some(inner) = inner.as_ref() else {
+            return (0, 0);
+        };
+        // ponytail: counts restart when a released player rebuilds its pipeline.
+        let stats = inner
+            .lock()
+            .unwrap()
+            .video_sink
+            .property::<gstreamer::Structure>("stats");
+        (
+            stats.get::<u64>("rendered").unwrap_or(0),
+            stats.get::<u64>("dropped").unwrap_or(0),
+        )
+    }
 }
 
 impl GStreamerPlayer {

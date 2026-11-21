@@ -152,4 +152,9 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
     fn release_decoders(&self) -> Result<(), PlayerError> {
         Ok(())
     }
+    /// Video frames presented and dropped (late) by the video sink, for
+    /// `getVideoPlaybackQuality()`.
+    fn video_frame_counts(&self) -> (u64, u64) {
+        (0, 0)
+    }
 }

@@ -14,6 +14,11 @@ interface HTMLVideoElement : HTMLMediaElement {
   [CEReactions] attribute USVString poster;
 };
 
+// https://w3c.github.io/media-playback-quality/#htmlvideoelement-extensions
+partial interface HTMLVideoElement {
+  VideoPlaybackQuality getVideoPlaybackQuality();
+};
+
 partial interface HTMLVideoElement {
   [Pref="media_testing_enabled"]
   attribute EventHandler onpostershown;
