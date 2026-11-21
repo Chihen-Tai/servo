@@ -28,7 +28,7 @@ pub struct ServoProtocolHandler {}
 
 impl ProtocolHandler for ServoProtocolHandler {
     fn privileged_paths(&self) -> &'static [&'static str] {
-        &["config", "preferences"]
+        &["config", "newtab", "preferences"]
     }
 
     fn is_fetchable(&self) -> bool {

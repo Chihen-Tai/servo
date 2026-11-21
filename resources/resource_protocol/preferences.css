@@ -1,0 +1,321 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* Settings page. Layout, metrics and colors adapted from the in-content settings styles of
+ * Firefox (toolkit/themes/shared/in-content/common-shared.css,
+ * browser/themes/shared/preferences/preferences.css) and its design tokens
+ * (toolkit/themes/shared/design-system/dist/tokens-shared.css, tokens-brand.css). */
+
+:root {
+  --background-color-canvas: #f9f9fb;
+  --background-color-box: #ffffff;
+  --text-color: #15141a;
+  --text-color-deemphasized: #5b5b66;
+  --border-color: #bfbfc9;
+  --border-color-interactive: #8f8f9d;
+  --color-accent-primary: #0061e0;
+  --color-accent-primary-hover: #0250bb;
+  --color-accent-primary-active: #053e94;
+  --button-text-color-primary: #ffffff;
+  --button-background-color: #f0f0f4;
+  --button-background-color-hover: #e0e0e6;
+  --button-background-color-active: #cfcfd8;
+  --focus-outline: 2px solid var(--color-accent-primary);
+  --font-size-root: 15px;
+  --font-size-small: 0.867rem;
+  --font-size-large: 1.133rem;
+  --font-size-xlarge: 1.467rem;
+  --space-xsmall: 0.25rem;
+  --space-small: 0.5rem;
+  --space-medium: 0.75rem;
+  --space-large: 1rem;
+  --space-xlarge: 1.5rem;
+  --space-xxlarge: 2rem;
+  --border-radius-small: 4px;
+  --size-sidebar: 280px;
+  --page-space-block-start: 64px;
+
+  color-scheme: light dark;
+  accent-color: var(--color-accent-primary);
+  background-color: var(--background-color-canvas);
+  color: var(--text-color);
+  font: message-box;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: var(--font-size-root);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background-color-canvas: #1c1b22;
+    --background-color-box: #2b2a33;
+    --text-color: #fbfbfe;
+    --text-color-deemphasized: #bfbfc9;
+    --border-color: #5b5b66;
+    --border-color-interactive: #8f8f9d;
+    --color-accent-primary: #00ddff;
+    --color-accent-primary-hover: #80ebff;
+    --color-accent-primary-active: #aaf2ff;
+    --button-text-color-primary: #15141a;
+    --button-background-color: #2b2a33;
+    --button-background-color-hover: #52525e;
+    --button-background-color-active: #5b5b66;
+  }
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  display: flex;
+  min-height: 100vh;
+}
+
+/* Category list */
+
+#categories {
+  flex: none;
+  width: calc(var(--size-sidebar) - 42px);
+  margin: 70px 0 0;
+  padding: 1px;
+  box-sizing: border-box;
+}
+
+.category {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  margin-inline-start: var(--space-xxlarge);
+  padding-inline: var(--space-small);
+  border-radius: var(--border-radius-small);
+  color: inherit;
+  text-decoration: none;
+}
+
+.category:hover {
+  background-color: var(--button-background-color-hover);
+}
+
+.category:hover:active {
+  background-color: var(--button-background-color-active);
+}
+
+.category.selected {
+  color: var(--color-accent-primary);
+}
+
+.category.selected:hover:active {
+  color: var(--color-accent-primary-active);
+}
+
+.category:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: -2px;
+}
+
+.category-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+
+.category-name {
+  font-size: var(--font-size-large);
+  line-height: 1.4em;
+  padding-inline-start: var(--space-small);
+}
+
+/* Main content */
+
+.main-content {
+  flex: 1;
+  padding: 0 var(--space-xxlarge) var(--space-xxlarge);
+  min-width: 0;
+}
+
+.pane-container {
+  width: min(100%, 664px);
+}
+
+#search-container {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+  padding-block: var(--page-space-block-start) var(--space-small);
+  margin-block-end: var(--space-small);
+  background-color: var(--background-color-canvas);
+}
+
+#searchInput {
+  width: 15.4em;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding-block: 0;
+  padding-inline: 32px 8px;
+  border: 1px solid var(--border-color-interactive);
+  border-radius: var(--border-radius-small);
+  background: var(--background-color-box)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%238f8f9d'%3E%3Cpath d='M15.707 14.293l-4.822-4.822a6.019 6.019 0 1 0-1.414 1.414l4.822 4.822a1 1 0 0 0 1.414-1.414zM6 10a4 4 0 1 1 4-4 4 4 0 0 1-4 4z'/%3E%3C/svg%3E")
+    no-repeat 10px center / 16px;
+  color: inherit;
+  font: inherit;
+}
+
+#searchInput:focus {
+  outline: var(--focus-outline);
+  outline-offset: -1px;
+  border-color: transparent;
+}
+
+h1 {
+  font-size: var(--font-size-xlarge);
+  font-weight: 600;
+  margin: 0 0 var(--space-large);
+}
+
+h2 {
+  font-size: var(--font-size-large);
+  font-weight: 600;
+  margin: var(--space-small) 0 2px;
+}
+
+.group {
+  margin: 0 0 var(--space-xlarge);
+  padding-block-end: var(--space-xlarge);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.group:last-of-type {
+  border-bottom: none;
+}
+
+.description {
+  color: var(--text-color-deemphasized);
+  margin: 2px 0 var(--space-small);
+  line-height: 1.4;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-small);
+  margin-block: var(--space-xsmall);
+  min-height: 32px;
+}
+
+.row > label:first-child:not(.check) {
+  flex: 1;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  margin-block: var(--space-small);
+}
+
+.check > input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px var(--space-small) 2px 0;
+}
+
+.radio-description {
+  color: var(--text-color-deemphasized);
+  font-size: var(--font-size-small);
+  margin: 0 0 var(--space-small) 24px;
+}
+
+.indent {
+  margin-inline-start: 24px;
+}
+
+/* Buttons and menus */
+
+button,
+select {
+  min-height: 32px;
+  margin: var(--space-xsmall) 0;
+  padding: 0 var(--space-large);
+  border: 1px solid transparent;
+  border-radius: var(--border-radius-small);
+  background-color: var(--button-background-color);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+}
+
+/* Servo draws the drop-down marker itself, and centers its label only with padding. */
+select {
+  min-height: 0;
+  padding-block: 6px;
+  max-width: 20rem;
+}
+
+button:hover,
+select:hover {
+  background-color: var(--button-background-color-hover);
+}
+
+button:hover:active,
+select:hover:active {
+  background-color: var(--button-background-color-active);
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: 2px;
+}
+
+input[type="url"] {
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 var(--space-small);
+  border: 1px solid var(--border-color-interactive);
+  border-radius: var(--border-radius-small);
+  background-color: var(--background-color-box);
+  color: inherit;
+  font: inherit;
+  width: 20rem;
+}
+
+.status {
+  color: var(--text-color-deemphasized);
+  font-size: var(--font-size-small);
+}
+
+/* Search results */
+
+#search-header,
+#no-results {
+  margin-block-end: var(--space-large);
+}
+
+#no-results {
+  text-align: center;
+  color: var(--text-color-deemphasized);
+  padding-block: var(--space-xxlarge);
+}
+
+@media (max-width: 830px) {
+  #categories {
+    width: 118px;
+  }
+
+  .category-name {
+    display: none;
+  }
+
+  .category {
+    justify-content: center;
+    margin-inline-end: var(--space-xxlarge);
+  }
+}

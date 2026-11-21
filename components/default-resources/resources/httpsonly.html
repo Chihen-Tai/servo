@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Secure Site Not Available</title>
+<style>
+  :root { color-scheme: light dark; font: message-box; font-size: 15px; }
+  body { margin: 0; display: flex; justify-content: center; padding: 15vh 48px 0;
+         background: #f9f9fb; color: #15141a; font-family: system-ui, sans-serif; }
+  main { max-width: 640px; }
+  h1 { font-size: 1.6rem; font-weight: 600; margin: 0 0 16px; }
+  p { line-height: 1.5; }
+  .buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 32px; }
+  .button { padding: 8px 16px; border-radius: 4px; border: none; font: inherit; font-weight: 600;
+            text-decoration: none; background: #f0f0f4; color: inherit; cursor: pointer; }
+  .primary { background: #0061e0; color: #fff; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1c1b22; color: #fbfbfe; }
+    .button { background: #2b2a33; }
+    .primary { background: #00ddff; color: #15141a; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Secure Site Not Available</h1>
+  <p>You have enabled HTTPS-Only Mode for enhanced security, and a secure (HTTPS) version of this site is not available.</p>
+  <p>Most likely, the website simply does not support HTTPS. It is also possible that an attacker is involved. If you continue, do not enter passwords, emails, or credit card information on this site.</p>
+  <div class="buttons">
+    <a class="button" id="continue" href="${url}">Continue to HTTP Site</a>
+    <button class="button primary" id="back" onclick="history.back()">Go Back (Recommended)</button>
+  </div>
+</main>
+</body>
+</html>

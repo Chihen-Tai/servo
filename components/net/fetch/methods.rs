@@ -543,6 +543,7 @@ pub async fn main_fetch(
         .hsts_list
         .read()
         .apply_hsts_rules(request.current_url_mut());
+    let https_only_fallback = crate::https_only::upgrade(request);
 
     // Step 11. If recursive is false, then run the remaining steps in parallel.
     // Not applicable: see fetch_async.
@@ -657,6 +658,15 @@ pub async fn main_fetch(
             }
         },
     };
+
+    // HTTPS-Only Mode: the upgraded navigation failed.
+    if let Some(continue_url) = https_only_fallback &&
+        response
+            .get_network_error()
+            .is_some_and(|error| *error != NetworkError::LoadCancelled)
+    {
+        response = Response::network_error(NetworkError::HttpsOnly(continue_url));
+    }
 
     // Step 13. If recursive is true, then return response.
     if recursive_flag {

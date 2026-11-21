@@ -120,6 +120,12 @@ fn test_cmdline_and_location_bar_url() {
         "servo:config",
     );
     test_url(
+        "about:preferences#privacy",
+        "servo:preferences#privacy",
+        "servo:preferences#privacy",
+        "servo:preferences#privacy",
+    );
+    test_url(
         "README.md",
         "https://readme.md/",
         "file:///fake/cwd/README.md",
@@ -183,6 +189,12 @@ fn test_cmdline_and_location_bar_url() {
         "servo:config",
         "servo:config",
         "servo:config",
+    );
+    test_url(
+        "about:preferences#privacy",
+        "servo:preferences#privacy",
+        "servo:preferences#privacy",
+        "servo:preferences#privacy",
     );
     test_url(
         "README.md",

@@ -452,17 +452,14 @@ impl HeadedWindow {
                 window.queue_user_interface_command(UserInterfaceCommand::NewPrivateWindow);
             })
             .shortcut(CMD_OR_CONTROL, 'N', || {
-                let url = Url::parse("servo:newtab").expect("'servo:newtab' should be valid");
                 window.queue_user_interface_command(UserInterfaceCommand::NewWindow(
-                    TopLevelWebViewCreationRequest::WithUrl(url),
+                    TopLevelWebViewCreationRequest::WithUrl(crate::prefs::homepage_url()),
                 ));
             })
             .shortcut(CMD_OR_CONTROL, 'T', || {
-                let url = Url::parse("servo:newtab")
-                    .expect("Should be able to unconditionally parse 'servo:newtab' as URL");
                 window.create_and_activate_toplevel_webview(
                     state.clone(),
-                    TopLevelWebViewCreationRequest::WithUrl(url),
+                    TopLevelWebViewCreationRequest::WithUrl(crate::prefs::newtab_url()),
                 );
             })
             .shortcut(CMD_OR_CONTROL, 'Q', || state.schedule_exit())
@@ -1145,7 +1142,7 @@ impl PlatformWindow for HeadedWindow {
                 webview.set_page_zoom(webview.page_zoom() - 0.1);
             })
             .shortcut(CMD_OR_CONTROL, '0', || {
-                webview.set_page_zoom(1.0);
+                webview.set_page_zoom(crate::prefs::default_zoom());
             })
             .shortcut(CMD_OR_CONTROL, 'R', || webview.reload())
             .shortcut(Modifiers::empty(), Key::Named(NamedKey::F5), || {

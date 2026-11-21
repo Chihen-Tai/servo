@@ -23,6 +23,8 @@ interface ServoInternals {
     undefined setStringPreference(USVString name, USVString value);
     undefined setIntPreference(USVString name, long long value);
     undefined setBoolPreference(USVString name, boolean value);
+    undefined clearCache();
+    undefined clearSiteData();
 };
 
 partial interface Navigator {

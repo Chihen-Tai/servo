@@ -101,6 +101,9 @@ impl App {
             .event_loop_waker(self.waker.clone());
 
         let servo = servo_builder.build();
+        if let Some(config_dir) = &self.opts.config_dir {
+            crate::prefs::persist_preference_changes(config_dir);
+        }
 
         servo.setup_logging();
 

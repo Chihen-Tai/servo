@@ -71,6 +71,14 @@ pub fn get_default_url(
 /// interpret the string as a search term.
 pub(crate) fn location_bar_input_to_url(request: &str, searchpage: &str) -> Option<ServoUrl> {
     let request = request.trim();
+    // Firefox's names for the settings pages.
+    let mapped = match request.split_once('#') {
+        Some(("about:preferences", fragment)) => format!("servo:preferences#{fragment}"),
+        _ if request == "about:preferences" => "servo:preferences".into(),
+        _ if request == "about:config" => "servo:config".into(),
+        _ => request.into(),
+    };
+    let request = mapped.as_str();
     let input_url = ServoUrl::parse(request).ok();
     if let Some(url) = input_url {
         match (url.scheme(), url.host(), url.to_file_path()) {

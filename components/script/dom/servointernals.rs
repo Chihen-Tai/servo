@@ -16,7 +16,10 @@ use script_bindings::interfaces::ServoInternalsHelpers;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 use script_bindings::str::USVString;
 use servo_config::prefs::{self, PrefValue, Preferences};
+use net_traits::pub_domains::registered_domain_name;
 use servo_constellation_traits::ScriptToConstellationMessage;
+use servo_url::ServoUrl;
+use storage_traits::webstorage_thread::WebStorageType;
 
 use crate::dom::bindings::codegen::Bindings::ServoInternalsBinding::ServoInternalsMethods;
 use crate::dom::bindings::reflector::DomGlobal;
@@ -189,6 +192,28 @@ impl ServoInternalsMethods<crate::DomTypeHolder> for ServoInternals {
         let mut current_prefs = prefs::get().clone();
         current_prefs.set_value(&name, value.0.into());
         prefs::set(current_prefs);
+    }
+
+    /// <https://servo.org/internal-no-spec>
+    fn ClearCache(&self) {
+        self.global().resource_threads().clear_cache();
+    }
+
+    /// Delete cookies, localStorage and sessionStorage of all sites (normal browsing).
+    fn ClearSiteData(&self) {
+        let global = self.global();
+        global.resource_threads().clear_cookies();
+        let storage = global.storage_threads();
+        for storage_type in [WebStorageType::Local, WebStorageType::Session] {
+            let sites: Vec<String> = storage
+                .webstorage_origins(storage_type)
+                .iter()
+                .filter_map(|origin| ServoUrl::parse(&origin.name).ok())
+                .filter_map(|url| registered_domain_name(&url).map(|domain| domain.to_string()))
+                .collect();
+            let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
+            storage.clear_webstorage_for_sites(storage_type, &sites);
+        }
     }
 }
 

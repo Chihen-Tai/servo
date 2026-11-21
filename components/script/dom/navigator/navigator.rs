@@ -423,6 +423,11 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
         true
     }
 
+    /// <https://privacycg.github.io/gpc-spec/#dom-globalprivacycontrol-globalprivacycontrol>
+    fn GlobalPrivacyControl(&self) -> bool {
+        pref!(network_global_privacy_control)
+    }
+
     /// <https://www.w3.org/TR/gamepad/#dom-navigator-getgamepads>
     #[cfg(feature = "gamepad")]
     fn GetGamepads(&self, cx: &mut JSContext) -> Fallible<Vec<Option<DomRoot<Gamepad>>>> {

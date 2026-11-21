@@ -89,11 +89,6 @@ pub(crate) struct ServoShellPreferences {
     pub output_image_path: Option<String>,
     /// Whether or not to exit after Servo detects a stable output image in all WebViews.
     pub exit_after_stable_image: bool,
-    /// Discard the document of background tabs hidden longer than this. `None` disables it.
-    pub unload_tabs_after: Option<std::time::Duration>,
-    /// Unload the least recently shown background tab while the process footprint exceeds
-    /// this many bytes. `None` disables it.
-    pub tab_memory_budget: Option<u64>,
     /// Where to save the open windows and tabs, to restore them on the next start. `None`
     /// disables both saving and restoring.
     pub session_file: Option<PathBuf>,
@@ -137,8 +132,6 @@ impl Default for ServoShellPreferences {
             url: None,
             output_image_path: None,
             exit_after_stable_image: false,
-            unload_tabs_after: Some(std::time::Duration::from_secs(30 * 60)),
-            tab_memory_budget: default_tab_memory_budget(),
             session_file: None,
             private_window: false,
             userscripts_directory: None,
@@ -192,12 +185,95 @@ pub fn default_config_dir() -> Option<PathBuf> {
     Some(config_dir)
 }
 
+/// Discard the document of background tabs hidden longer than this. `None` disables it.
+pub(crate) fn unload_tabs_after() -> Option<std::time::Duration> {
+    let seconds = servo::pref!(shell_unload_tabs_after_seconds);
+    (seconds > 0).then(|| std::time::Duration::from_secs(seconds as u64))
+}
+
+/// Unload the least recently shown background tab while the process footprint exceeds
+/// this many bytes. `None` disables it.
+pub(crate) fn tab_memory_budget() -> Option<u64> {
+    match servo::pref!(shell_tab_memory_budget_mb) {
+        0 => None,
+        megabytes if megabytes > 0 => Some(megabytes as u64 * 1024 * 1024),
+        _ => servo_allocator::physical_memory().map(|bytes| bytes / 8),
+    }
+}
+
+/// The page zoom of new tabs, and what resetting the zoom returns to.
+pub(crate) fn default_zoom() -> f32 {
+    servo::pref!(shell_default_zoom_percent) as f32 / 100.0
+}
+
+fn url_pref(value: String) -> Url {
+    Url::parse(&value).unwrap_or_else(|_| Url::parse("servo:newtab").expect("valid URL"))
+}
+
+/// The page new tabs open with.
+pub(crate) fn newtab_url() -> Url {
+    url_pref(servo::pref!(shell_newtab_page))
+}
+
+/// The page new windows open with.
+pub(crate) fn homepage_url() -> Url {
+    url_pref(servo::pref!(shell_homepage))
+}
+
+fn pref_to_json(value: PrefValue) -> Value {
+    match value {
+        PrefValue::Float(v) => v.into(),
+        PrefValue::Int(v) => v.into(),
+        PrefValue::UInt(v) => v.into(),
+        PrefValue::Str(v) => v.into(),
+        PrefValue::Bool(v) => v.into(),
+        PrefValue::Array(v) => Value::Array(v.into_iter().map(pref_to_json).collect()),
+    }
+}
+
+/// Writes preferences changed at runtime (settings page, servo:config) to `prefs.json`, which
+/// [`get_preferences`] reads on the next start. Values equal to the default are dropped.
+struct PrefsFile {
+    path: PathBuf,
+    values: std::sync::Mutex<serde_json::Map<String, Value>>,
+}
+
+impl servo::prefs::PreferencesObserver for PrefsFile {
+    fn prefs_changed(&self, changes: &[(&'static str, PrefValue)]) {
+        let defaults = Preferences::default();
+        let mut values = self.values.lock().unwrap();
+        for (name, value) in changes {
+            if defaults.get_value(name) == *value {
+                values.remove(*name);
+            } else {
+                values.insert(name.to_string(), pref_to_json(value.clone()));
+            }
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        let json = serde_json::to_string_pretty(&*values).unwrap_or_default();
+        if let Err(error) = fs::write(&tmp, json).and_then(|_| fs::rename(&tmp, &self.path)) {
+            warn!("Could not save preferences to {:?}: {error}", self.path);
+        }
+    }
+}
+
+/// Start saving runtime preference changes. Call after Servo has applied the initial
+/// preferences, so that only later changes are written.
+pub(crate) fn persist_preference_changes(config_dir: &Path) {
+    let path = config_dir.join("prefs.json");
+    let values = read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    servo::prefs::add_observer(Box::new(PrefsFile {
+        path,
+        values: std::sync::Mutex::new(values),
+    }));
+}
+
 /// Get a Servo [`Preferences`] to use when initializing Servo by first reading the user
 /// preferences file and then overriding these preferences with the ones from the `--prefs-file`
 /// command-line argument, if given.
-fn default_tab_memory_budget() -> Option<u64> {
-    servo_allocator::physical_memory().map(|bytes| bytes / 8)
-}
 
 fn get_preferences(prefs_files: &[PathBuf], config_dir: &Option<PathBuf>) -> Preferences {
     // Do not read any preferences files from the disk when testing as we do not want it
@@ -215,6 +291,10 @@ fn get_preferences(prefs_files: &[PathBuf], config_dir: &Option<PathBuf>) -> Pre
     let apply_preferences =
         |preferences: &mut Preferences, preferences_hash: HashMap<String, PrefValue>| {
             for (key, value) in preferences_hash.iter() {
+                if !Preferences::exists(key) {
+                    warn!("Ignoring unknown preference {key}");
+                    continue;
+                }
                 preferences.set_value(key, value.clone());
             }
         };
@@ -745,6 +825,12 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
     let mut preferences = get_preferences(&cmd_args.prefs_file, &config_dir);
 
     update_preferences_from_command_line_arguments(&mut preferences, &cmd_args);
+    if let Some(seconds) = cmd_args.unload_tabs_after {
+        preferences.shell_unload_tabs_after_seconds = seconds as i64;
+    }
+    if let Some(megabytes) = cmd_args.tab_memory_budget_mb {
+        preferences.shell_tab_memory_budget_mb = megabytes as i64;
+    }
 
     // FIXME: enable JIT compilation on 32-bit Android after the startup crash issue (#31134) is fixed.
     if cfg!(target_os = "android") && cfg!(target_pointer_width = "32") {
@@ -768,6 +854,7 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
 
     let restore_session = cmd_args.restore_session ||
         !(cmd_args.no_restore_session ||
+            !preferences.shell_restore_session ||
             cmd_args.private_window ||
             cmd_args.url.is_some() ||
             cmd_args.webdriver_port.is_some() ||
@@ -778,7 +865,11 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         .map(|config_dir| config_dir.join("session.json"));
 
     let servoshell_preferences = ServoShellPreferences {
-        url: Some(cmd_args.url.unwrap_or_else(|| "servo:newtab".into())),
+        url: Some(
+            cmd_args
+                .url
+                .unwrap_or_else(|| preferences.shell_homepage.clone()),
+        ),
         session_file,
         private_window: cmd_args.private_window,
         no_native_titlebar: cmd_args.no_native_titlebar,
@@ -792,16 +883,6 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         webdriver_port: Cell::new(cmd_args.webdriver_port),
         output_image_path: cmd_args.output.map(|p| p.to_string_lossy().into_owned()),
         exit_after_stable_image: cmd_args.exit,
-        unload_tabs_after: match cmd_args.unload_tabs_after {
-            Some(0) => None,
-            Some(seconds) => Some(std::time::Duration::from_secs(seconds)),
-            None => Some(std::time::Duration::from_secs(30 * 60)),
-        },
-        tab_memory_budget: match cmd_args.tab_memory_budget_mb {
-            Some(0) => None,
-            Some(megabytes) => Some(megabytes * 1024 * 1024),
-            None => default_tab_memory_budget(),
-        },
         userscripts_directory: cmd_args.userscripts,
         user_stylesheets: cmd_args.user_stylesheet,
         experimental_preferences_enabled: cmd_args.enable_experimental_web_platform_features,
