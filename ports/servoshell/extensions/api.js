@@ -387,6 +387,22 @@
       updateContentScripts: fn("scripting.updateContentScripts"),
       ExecutionWorld: { ISOLATED: "ISOLATED", MAIN: "MAIN" },
     };
+    if (base.startsWith("moz-extension:")) {
+      // Firefox's contentScripts.register: a session-only scripting registration.
+      let nextScript = 1;
+      chrome.contentScripts = {
+        register: async (o) => {
+          const id = "__ferrule_cs_" + Date.now().toString(36) + "_" + nextScript++;
+          await request("scripting.registerContentScripts", [[{
+            id, matches: o.matches, excludeMatches: o.excludeMatches, js: o.js, css: o.css,
+            allFrames: o.allFrames, runAt: o.runAt, world: o.world,
+            matchOriginAsFallback: !!(o.matchOriginAsFallback || o.matchAboutBlank),
+            persistAcrossSessions: false,
+          }]]);
+          return { unregister: () => request("scripting.unregisterContentScripts", [{ ids: [id] }]) };
+        },
+      };
+    }
 
     const webRequestEvent = (name) => {
       const e = event("webRequest." + name, true);

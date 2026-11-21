@@ -407,10 +407,14 @@ impl Extensions {
         let _ = fs::create_dir_all(&dir);
         let records: Vec<&Record> = self.list.iter().map(|e| &e.record).collect();
         let _ = fs::write(dir.join("index.json"), serde_json::to_vec_pretty(&records).unwrap());
-        let _ = fs::write(
-            dir.join("registered-scripts.json"),
-            serde_json::to_vec(&self.registered_scripts).unwrap(),
-        );
+        // `persistAcrossSessions: false` registrations (and Firefox's `contentScripts`) last
+        // for this session only.
+        let persistent: BTreeMap<&String, Vec<&Value>> = self
+            .registered_scripts
+            .iter()
+            .map(|(id, scripts)| (id, scripts.iter().filter(|s| s["persistAcrossSessions"] != false).collect()))
+            .collect();
+        let _ = fs::write(dir.join("registered-scripts.json"), serde_json::to_vec(&persistent).unwrap());
     }
 
     pub(crate) fn data_dir(&self, id: &str) -> PathBuf {
@@ -589,17 +593,36 @@ fn registered_script(extension: &Extension, script: &Value) -> ContentScript {
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default()
     };
+    // Entries are file names (`scripting`) or `{file}` / `{code}` objects (Firefox's
+    // `contentScripts.register`).
+    let sources = |key: &str| -> Vec<(String, Arc<str>)> {
+        let entries = script[key].as_array().cloned().unwrap_or_default();
+        entries
+            .iter()
+            .enumerate()
+            .flat_map(|(i, entry)| match entry.get("code").and_then(Value::as_str) {
+                Some(code) => {
+                    let name = format!("{}{}/{key}{i}", extension.base_url(), script["id"].as_str().unwrap_or_default());
+                    vec![(name, Arc::from(code))]
+                },
+                None => {
+                    let file = entry.as_str().or_else(|| entry["file"].as_str()).unwrap_or_default();
+                    read_sources(extension, &[file.to_owned()])
+                },
+            })
+            .collect()
+    };
     ContentScript {
         filter: UrlFilter::new(&strings("matches"), &strings("excludeMatches"), &[], &[]),
-        js: read_sources(extension, &strings("js")),
-        css: read_sources(extension, &strings("css")).into_iter().map(|(_, s)| s).collect(),
+        js: sources("js"),
+        css: sources("css").into_iter().map(|(_, s)| s).collect(),
         run_at: match script["runAt"].as_str() {
             Some("document_start") => RunAt::DocumentStart,
             Some("document_end") => RunAt::DocumentEnd,
             _ => RunAt::DocumentIdle,
         },
         all_frames: script["allFrames"].as_bool().unwrap_or(false),
-        match_about_blank: script["matchOriginAsFallback"].as_bool().unwrap_or(false),
+        match_about_blank: script["matchOriginAsFallback"].as_bool().or(script["matchAboutBlank"].as_bool()).unwrap_or(false),
         main_world: script["world"].as_str() == Some("MAIN"),
     }
 }
