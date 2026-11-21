@@ -466,6 +466,33 @@ impl HeadedWindow {
                 );
             })
             .shortcut(CMD_OR_CONTROL, 'Q', || state.schedule_exit())
+            .shortcut(CMD_OR_CONTROL, 'F', || {
+                self.gui.borrow_mut().findbars.open(active_webview.id())
+            })
+            .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'G', || {
+                self.gui
+                    .borrow_mut()
+                    .findbars
+                    .find_again(&active_webview, true)
+            })
+            .shortcut(CMD_OR_CONTROL, 'G', || {
+                self.gui
+                    .borrow_mut()
+                    .findbars
+                    .find_again(&active_webview, false)
+            })
+            .shortcut(Modifiers::SHIFT, Key::Named(NamedKey::F3), || {
+                self.gui
+                    .borrow_mut()
+                    .findbars
+                    .find_again(&active_webview, true)
+            })
+            .shortcut(Modifiers::empty(), Key::Named(NamedKey::F3), || {
+                self.gui
+                    .borrow_mut()
+                    .findbars
+                    .find_again(&active_webview, false)
+            })
             .otherwise(|| handled = false);
         handled
     }
@@ -1237,6 +1264,13 @@ impl PlatformWindow for HeadedWindow {
         self.gui
             .borrow_mut()
             .notify_accessibility_tree_update(tree_update);
+    }
+
+    fn notify_find_result(&self, webview: WebView, result: Option<servo::FindResult>) {
+        self.gui
+            .borrow_mut()
+            .findbars
+            .set_result(webview.id(), result);
     }
 }
 

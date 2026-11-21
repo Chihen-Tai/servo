@@ -628,6 +628,8 @@ pub(crate) struct Document {
     has_pending_animated_image_update: Cell<bool>,
     /// <https://w3c.github.io/slection-api/#dfn-selection>
     selection: MutNullableDom<Selection>,
+    /// Text nodes painting find-in-page "highlight all" matches.
+    find_highlights: DomRefCell<Vec<Dom<Text>>>,
     /// A timeline for animations which is used for synchronizing animations.
     /// <https://drafts.csswg.org/web-animations/#timeline>
     timeline: Dom<DocumentTimeline>,
@@ -4142,6 +4144,10 @@ impl Document {
         self.refresh_focus_rendering();
     }
 
+    pub(crate) fn find_highlights(&self) -> &DomRefCell<Vec<Dom<Text>>> {
+        &self.find_highlights
+    }
+
     pub(crate) fn refresh_focus_rendering(&self) {
         self.window().layout().set_needs_new_display_list();
     }
@@ -4418,6 +4424,7 @@ impl Document {
             dirty_canvases: DomRefCell::new(Default::default()),
             has_pending_animated_image_update: Cell::new(false),
             selection: MutNullableDom::new(None),
+            find_highlights: Default::default(),
             timeline: Dom::from_ref(timeline),
             animation_manager: AnimationManager::new(),
             dirty_root: Default::default(),

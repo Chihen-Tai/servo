@@ -637,4 +637,6 @@ pub(crate) trait PlatformWindow {
     }
 
     fn notify_accessibility_tree_update(&self, _: WebView, _: accesskit::TreeUpdate) {}
+
+    fn notify_find_result(&self, _: WebView, _: Option<servo::FindResult>) {}
 }

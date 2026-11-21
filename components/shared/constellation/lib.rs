@@ -19,7 +19,7 @@ use embedder_traits::user_contents::{
     UserContentManagerId, UserScript, UserScriptId, UserStyleSheet, UserStyleSheetId,
 };
 use embedder_traits::{
-    EmbedderControlId, EmbedderControlResponse, InputEventAndId, JavaScriptEvaluationId,
+    EmbedderControlId, EmbedderControlResponse, FindQuery, InputEventAndId, JavaScriptEvaluationId,
     MediaSessionActionType, NewWebViewDetails, PaintHitTestResult, Theme, TraversalId, UrlRequest,
     ViewportDetails, WebDriverCommandMsg,
 };
@@ -127,6 +127,8 @@ pub enum EmbedderToConstellationMessage {
     /// Close every document of the `WebView` with the given `WebViewId` that is kept alive in
     /// the back-forward cache. Their session history entries stay and reload when traversed to.
     DiscardInactiveDocuments(WebViewId),
+    /// Find text in the top-level document of the `WebView`, or clear find state when `None`.
+    Find(WebViewId, Option<FindQuery>),
     /// The system is low on memory: every event loop runs a shrinking garbage collection and
     /// returns free memory to the operating system.
     MemoryPressure,

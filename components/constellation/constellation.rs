@@ -1493,6 +1493,17 @@ where
             EmbedderToConstellationMessage::DiscardInactiveDocuments(webview_id) => {
                 self.trim_history_to(webview_id, 0);
             },
+            EmbedderToConstellationMessage::Find(webview_id, query) => {
+                if let Some(pipeline) = self
+                    .browsing_contexts
+                    .get(&BrowsingContextId::from(webview_id))
+                    .and_then(|browsing_context| self.pipelines.get(&browsing_context.pipeline_id))
+                {
+                    let _ = pipeline
+                        .event_loop
+                        .send(ScriptThreadMessage::Find(pipeline.id, query));
+                }
+            },
             EmbedderToConstellationMessage::MemoryPressure => {
                 for event_loop in self.event_loops() {
                     let _ = event_loop.send(ScriptThreadMessage::TriggerGarbageCollection);

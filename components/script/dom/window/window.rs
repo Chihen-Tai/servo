@@ -26,8 +26,8 @@ use cssparser::SourceLocation;
 use dom_struct::dom_struct;
 use embedder_traits::user_contents::UserScript;
 use embedder_traits::{
-    AlertResponse, ConfirmResponse, EmbedderMsg, LoadStatus, PromptResponse, ScriptToEmbedderChan,
-    SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
+    AlertResponse, ConfirmResponse, EmbedderMsg, FindOptions, LoadStatus, PromptResponse,
+    ScriptToEmbedderChan, SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
 };
 use euclid::{Point2D, Rect, Scale, Size2D, Vector2D};
 use fonts::{CspViolationHandler, FontContext, NetworkTimingHandler, WebFontSetDifference};
@@ -156,7 +156,7 @@ use crate::dom::css::cssstyledeclaration::{
 use crate::dom::customelementregistry::CustomElementRegistry;
 use crate::dom::document::focus::FocusableArea;
 use crate::dom::document::{
-    AbortReason, AnimationFrameCallback, Document, LocalDescendantNavigablesIterator,
+    AbortReason, AnimationFrameCallback, Document, LocalDescendantNavigablesIterator, find_in_page,
 };
 use crate::dom::element::Element;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
@@ -2399,6 +2399,29 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     /// <https://w3c.github.io/selection-api/#dom-window-getselection>
     fn GetSelection(&self, cx: &mut JSContext) -> Option<DomRoot<Selection>> {
         self.document.get().and_then(|d| d.GetSelection(cx))
+    }
+
+    /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/find>
+    #[expect(clippy::too_many_arguments)]
+    fn Find(
+        &self,
+        cx: &mut JSContext,
+        string: DOMString,
+        case_sensitive: bool,
+        backwards: bool,
+        wrap_around: bool,
+        whole_word: bool,
+        _search_in_frames: bool,
+        _show_dialog: bool,
+    ) -> bool {
+        let options = FindOptions {
+            case_sensitive,
+            whole_word,
+            backwards,
+            highlight_all: false,
+        };
+        let document = self.Document();
+        find_in_page::find(cx, &document, &string.str(), options, true, wrap_around).is_some()
     }
 
     /// <https://dom.spec.whatwg.org/#dom-window-event>

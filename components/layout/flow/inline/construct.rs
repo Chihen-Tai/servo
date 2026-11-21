@@ -495,6 +495,7 @@ impl InlineFormattingContextBuilder {
                 selection: AtomicRefCell::new(selection),
                 needs_caret_placeholder,
                 paints_caret: info.node.text_node_paints_caret().into(),
+                highlights: Default::default(),
                 offset_map: self.offset_map.clone(),
             }
             .into(),

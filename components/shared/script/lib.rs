@@ -19,9 +19,9 @@ use crossbeam_channel::RecvTimeoutError;
 use devtools_traits::ScriptToDevtoolsControlMsg;
 use embedder_traits::user_contents::{UserContentManagerId, UserContents};
 use embedder_traits::{
-    EmbedderControlId, EmbedderControlResponse, FocusSequenceNumber, InputEvent, InputEventAndId,
-    JavaScriptEvaluationId, MediaSessionActionType, MouseButton, PaintHitTestResult,
-    ScriptToEmbedderChan, Theme, ViewportDetails, WebDriverScriptCommand,
+    EmbedderControlId, EmbedderControlResponse, FindQuery, FocusSequenceNumber, InputEvent,
+    InputEventAndId, JavaScriptEvaluationId, MediaSessionActionType, MouseButton,
+    PaintHitTestResult, ScriptToEmbedderChan, Theme, ViewportDetails, WebDriverScriptCommand,
 };
 use euclid::{Scale, Size2D};
 use fonts_traits::{SystemFontServiceProxySender, WebFontLoadEvent};
@@ -364,6 +364,8 @@ pub enum ScriptThreadMessage {
     /// Inform the `ScriptThread` that the embedder has indicated that the network has gone
     /// online or offline.
     SetNetworkOnlineState(bool),
+    /// Find text in the document of the given pipeline, or clear find state when `None`.
+    Find(PipelineId, Option<FindQuery>),
 }
 
 impl fmt::Debug for ScriptThreadMessage {

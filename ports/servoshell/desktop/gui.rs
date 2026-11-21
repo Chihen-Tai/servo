@@ -52,7 +52,7 @@ use winit::window::Window;
 
 use crate::desktop::event_loop::AppEvent;
 use crate::desktop::icons as chrome_icons;
-use crate::desktop::chrome;
+use crate::desktop::{chrome, findbar};
 use crate::desktop::headed_window;
 use crate::desktop::webview_widget::WebViewWidget;
 use crate::running_app_state::RunningAppState;
@@ -118,6 +118,8 @@ pub struct Gui {
     /// The active tab and whether it showed the new tab page on the previous update, so the
     /// address bar is focused once when a new tab page appears.
     last_focus_key: Option<(Option<WebViewId>, bool)>,
+
+    pub(crate) findbars: findbar::FindBars,
 }
 
 #[cfg(any(
@@ -307,6 +309,7 @@ impl Gui {
             last_titlebar_press: None,
             last_active_tab: None,
             last_focus_key: None,
+            findbars: Default::default(),
         }
     }
 
@@ -387,6 +390,7 @@ impl Gui {
             drag_rects,
             last_active_tab,
             last_focus_key,
+            findbars,
             can_go_back,
             can_go_forward,
             load_status,
@@ -472,8 +476,16 @@ impl Gui {
                 drag_rects.clear();
                 *toolbar_height = Length::default();
             }
-            // If the top parts of the GUI changed size, then update the size of the WebView and also
-            // the size of its RenderingContext.
+            if let Some(webview) = window.active_webview() &&
+                !headed_window.is_fullscreen_from_document()
+            {
+                let live = |id| window.webview_collection().get(id).is_some();
+                if findbars.show(ctx, &webview, live, &palette, icons) {
+                    self.webview_widget_focused = true;
+                }
+            }
+            // If the top or bottom parts of the GUI changed size, then update the size of the
+            // WebView and also the size of its RenderingContext.
             let webview_rect = ctx.available_rect_before_wrap();
             headed_window.for_each_active_dialog(window, |dialog| dialog.update(ctx, webview_rect));
 
