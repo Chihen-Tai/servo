@@ -574,6 +574,7 @@ pub async fn main_fetch(
         .read()
         .apply_hsts_rules(request.current_url_mut());
     let https_only_fallback = crate::https_only::upgrade(request);
+    let blocked_by_extension = crate::dnr_hook::apply(request);
 
     // Step 11. If recursive is false, then run the remaining steps in parallel.
     // Not applicable: see fetch_async.
@@ -581,7 +582,11 @@ pub async fn main_fetch(
     let current_url = request.current_url();
     let current_scheme = current_url.scheme();
 
-    if crate::content_blocker::should_block(request) {
+    if blocked_by_extension {
+        response = Some(Response::network_error(NetworkError::ResourceLoadError(
+            "Blocked by an extension".into(),
+        )));
+    } else if crate::content_blocker::should_block(request) {
         response = Some(Response::network_error(NetworkError::ResourceLoadError(
             "Blocked by content blocking".into(),
         )));
