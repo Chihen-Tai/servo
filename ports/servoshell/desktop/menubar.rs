@@ -228,15 +228,15 @@ fn build() -> Vec<Menu> {
     let mut menus = Vec::new();
     if mac {
         menus.push(Menu {
-            title: "Ferrous",
+            title: "Ferrate",
             entries: vec![
-                item("About Ferrous", About, None),
+                item("About Ferrate", About, None),
                 Separator,
                 item("Settings…", Settings, cmd(',')),
                 Separator,
                 Entry::Services,
                 Separator,
-                item("Hide Ferrous", Hide, cmd('H')),
+                item("Hide Ferrate", Hide, cmd('H')),
                 item(
                     "Hide Others",
                     HideOthers,
@@ -244,7 +244,7 @@ fn build() -> Vec<Menu> {
                 ),
                 item("Show All", ShowAll, None),
                 Separator,
-                item("Quit Ferrous", Quit, cmd('Q')),
+                item("Quit Ferrate", Quit, cmd('Q')),
             ],
         });
     }

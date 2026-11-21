@@ -248,7 +248,7 @@ INSERT OR IGNORE INTO moz_bookmarks (id, type, parent, position, title, guid) VA
     (4, 2, 1, 2, 'tags', 'tags________'),
     (5, 2, 1, 3, 'unfiled', 'unfiled_____'),
     (6, 2, 1, 4, 'mobile', 'mobile______');
-CREATE TABLE IF NOT EXISTS ferrous_icons (rev_host TEXT PRIMARY KEY, data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS ferrate_icons (rev_host TEXT PRIMARY KEY, data BLOB NOT NULL);
 ";
 
 fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -307,7 +307,7 @@ fn entries(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<Entry>> {
 }
 
 fn icon_png(conn: &Connection, url: &str) -> rusqlite::Result<Option<Vec<u8>>> {
-    conn.prepare_cached("SELECT data FROM ferrous_icons WHERE rev_host = ?1")?
+    conn.prepare_cached("SELECT data FROM ferrate_icons WHERE rev_host = ?1")?
         .query_row([rev_host(url)], |row| row.get(0))
         .optional()
 }
@@ -454,7 +454,7 @@ fn clear_history(conn: &Connection, since: i64, now: i64) -> rusqlite::Result<()
          WHERE last_visit_date >= 0;
          DELETE FROM moz_places WHERE visit_count = 0 AND
              id NOT IN (SELECT fk FROM moz_bookmarks WHERE fk IS NOT NULL);
-         DELETE FROM ferrous_icons WHERE rev_host NOT IN (SELECT rev_host FROM moz_places);",
+         DELETE FROM ferrate_icons WHERE rev_host NOT IN (SELECT rev_host FROM moz_places);",
     )?;
     let ids = conn
         .prepare("SELECT id FROM moz_places")?
@@ -653,7 +653,7 @@ impl Places {
         self.run(move |_, conn| {
             if let Some(png) = encode_icon(width, height, rgba) {
                 conn.execute(
-                    "INSERT OR REPLACE INTO ferrous_icons (rev_host, data) VALUES (?1, ?2)",
+                    "INSERT OR REPLACE INTO ferrate_icons (rev_host, data) VALUES (?1, ?2)",
                     params![rev_host(&url), png],
                 )?;
             }

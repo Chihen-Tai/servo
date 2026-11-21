@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(windows)]
         {
             let mut res = winresource::WindowsResource::new();
-            res.set_icon("../../resources/ferrous.ico");
+            res.set_icon("../../resources/ferrate.ico");
             res.set_manifest_file("platform/windows/servoshell.exe.manifest");
             res.compile().unwrap();
         }
