@@ -565,6 +565,10 @@ impl Host {
             info!("extensions: suspending idle background of {id}");
             self.stop_background(id);
         }
+        if !idle.is_empty() {
+            // Hand the suspended page's memory back once its pipeline has shut down.
+            super::release_memory_after(Duration::from_secs(5));
+        }
         // Come back when the next one may be idle long enough.
         let next = self
             .backgrounds
@@ -1969,57 +1973,88 @@ use servo::net_dnr_hook;
 /// Compile every enabled extension's DNR rules and hand them to the network layer. Static
 /// rulesets are parsed once and cached by (extension, ruleset).
 pub(crate) fn update_dnr(extensions: &Extensions) {
-    thread_local!(static CACHE: RefCell<HashMap<(String, String), Arc<net_dnr::Ruleset>>> = RefCell::default());
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CACHE: Mutex<Option<HashMap<(String, String), Arc<net_dnr::Ruleset>>>> = Mutex::new(None);
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+    // Gather what to compile here; parse off the main thread, since 20k rules take ~50 ms.
+    // Requests made meanwhile see the previous rules (none at startup), as with ADR-0002.
     let host = host();
-    let mut engine_extensions = vec![];
+    let mut plan = vec![];
     for extension in extensions.enabled() {
         let id = &extension.record.id;
         let mut all = host.dnr.borrow_mut();
         let state = all.entry(id.clone()).or_insert_with(|| load_dnr_state(extensions.data_dir(id)));
         let enabled: Vec<String> = state.enabled_rulesets.clone().unwrap_or_else(|| extension.manifest.dnr_rulesets.iter().filter(|r| r.enabled).map(|r| r.id.clone()).collect());
-        let mut rulesets = vec![];
-        for decl in extension.manifest.dnr_rulesets.iter().filter(|r| enabled.contains(&r.id)) {
-            let key = (id.clone(), decl.id.clone());
-            let ruleset = CACHE.with_borrow_mut(|cache| {
-                if let Some(r) = cache.get(&key) {
-                    return Some(r.clone());
-                }
-                let json = String::from_utf8(extension.read(&decl.path)?).ok()?;
-                match net_dnr::Ruleset::parse(&json) {
-                    Ok((ruleset, warnings)) => {
-                        if !warnings.is_empty() {
-                            info!("extensions: {id}/{}: {} rules skipped", decl.id, warnings.len());
-                        }
-                        let ruleset = Arc::new(ruleset);
-                        cache.insert(key, ruleset.clone());
-                        Some(ruleset)
-                    },
-                    Err(error) => {
-                        warn!("extensions: {id}/{}: {error}", decl.id);
-                        None
-                    },
-                }
-            });
-            if let Some(ruleset) = ruleset {
-                rulesets.push((decl.id.clone(), ruleset));
-            }
-        }
+        let mut sources: Vec<(String, Option<std::path::PathBuf>, Option<String>)> = extension
+            .manifest
+            .dnr_rulesets
+            .iter()
+            .filter(|r| enabled.contains(&r.id))
+            .map(|decl| (decl.id.clone(), Some(extension.record.dir.join(decl.path.trim_start_matches('/'))), None))
+            .collect();
         for (name, rules) in [("_dynamic", &state.dynamic_rules), ("_session", &state.session_rules)] {
-            if rules.is_empty() {
-                continue;
-            }
-            if let Ok((ruleset, _)) = net_dnr::Ruleset::parse(&Value::Array(rules.clone()).to_string()) {
-                rulesets.push((name.to_owned(), Arc::new(ruleset)));
+            if !rules.is_empty() {
+                sources.push((name.to_owned(), None, Some(Value::Array(rules.clone()).to_string())));
             }
         }
-        if rulesets.is_empty() {
-            continue;
-        }
-        if let Ok(base_url) = Url::parse(&extension.base_url()) {
-            engine_extensions.push(net_dnr::ExtensionRules { ext_id: id.clone(), base_url, rulesets });
+        if let (false, Ok(base_url)) = (sources.is_empty(), Url::parse(&extension.base_url())) {
+            plan.push((id.clone(), base_url, sources));
         }
     }
-    net_dnr_hook::set_engine((!engine_extensions.is_empty()).then(|| net_dnr::Engine { extensions: engine_extensions }));
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    if plan.is_empty() {
+        net_dnr_hook::set_engine(None);
+        return;
+    }
+    let _ = std::thread::Builder::new().name("ExtensionDNR".into()).spawn(move || {
+        let mut engine_extensions = vec![];
+        for (ext_id, base_url, sources) in plan {
+            let mut rulesets = vec![];
+            for (ruleset_id, path, inline) in sources {
+                let key = (ext_id.clone(), ruleset_id.clone());
+                let cached = path.is_some().then(|| CACHE.lock().unwrap().get_or_insert_default().get(&key).cloned()).flatten();
+                let ruleset = match cached {
+                    Some(ruleset) => Some(ruleset),
+                    None => {
+                        let json = match (&path, inline) {
+                            (Some(path), _) => std::fs::read_to_string(path).ok(),
+                            (None, inline) => inline,
+                        };
+                        match json.map(|json| net_dnr::Ruleset::parse(&json)) {
+                            Some(Ok((ruleset, warnings))) => {
+                                if !warnings.is_empty() {
+                                    info!("extensions: {ext_id}/{ruleset_id}: {} rules skipped", warnings.len());
+                                }
+                                let ruleset = Arc::new(ruleset);
+                                if path.is_some() {
+                                    CACHE.lock().unwrap().get_or_insert_default().insert(key, ruleset.clone());
+                                }
+                                Some(ruleset)
+                            },
+                            Some(Err(error)) => {
+                                warn!("extensions: {ext_id}/{ruleset_id}: {error}");
+                                None
+                            },
+                            None => None,
+                        }
+                    },
+                };
+                if let Some(ruleset) = ruleset {
+                    rulesets.push((ruleset_id, ruleset));
+                }
+            }
+            if !rulesets.is_empty() {
+                engine_extensions.push(net_dnr::ExtensionRules { ext_id, base_url, rulesets });
+            }
+        }
+        if GENERATION.load(Ordering::SeqCst) == generation {
+            net_dnr_hook::set_engine((!engine_extensions.is_empty()).then(|| net_dnr::Engine { extensions: engine_extensions }));
+        }
+        // Parsing leaves tens of MB of freed JSON in this thread's arena.
+        servo_allocator::release_free_memory();
+    });
 }
 
 // ---- webRequest interception (MV2) ----

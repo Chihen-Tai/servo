@@ -190,6 +190,14 @@ pub(crate) fn wake_after(delay: std::time::Duration) {
     }
 }
 
+/// Return freed memory to the OS after `delay`.
+pub(crate) fn release_memory_after(delay: std::time::Duration) {
+    let _ = std::thread::Builder::new().name("ExtensionTimer".into()).spawn(move || {
+        std::thread::sleep(delay);
+        servo_allocator::release_free_memory();
+    });
+}
+
 /// Read the installed extensions. Costs one failed `stat` when none are installed.
 pub(crate) fn init(
     config_dir: Option<&Path>,
