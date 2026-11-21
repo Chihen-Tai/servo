@@ -1331,11 +1331,12 @@ impl ScriptThread {
         no_gc: &NoGC,
         built_any_display_lists: bool,
     ) {
-        let needs_rendering_update = self
-            .documents
-            .borrow()
-            .iter()
-            .any(|(_, document)| document.needs_rendering_update(no_gc));
+        // A hidden (throttled) document is skipped by "update the rendering", so its pending
+        // changes would re-arm the 20 ms timer below forever: hidden tabs woke 17 times a
+        // second for nothing. They are rendered when the document is shown again.
+        let needs_rendering_update = self.documents.borrow().iter().any(|(_, document)| {
+            !document.window().throttled() && document.needs_rendering_update(no_gc)
+        });
         let running_animations = self.documents.borrow().iter().any(|(_, document)| {
             document.is_fully_active() &&
                 !document.window().throttled() &&
