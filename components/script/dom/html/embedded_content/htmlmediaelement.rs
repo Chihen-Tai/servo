@@ -2559,17 +2559,7 @@ impl HTMLMediaElement {
 
         *self.player.borrow_mut() = Some(player);
 
-        let task_source = self
-            .owner_global()
-            .task_manager()
-            .media_element_task_source()
-            .to_sendable();
-        let weak_video_renderer = Arc::downgrade(&self.video_renderer);
-
-        self.video_renderer
-            .lock()
-            .unwrap()
-            .setup(player_id, task_source, weak_video_renderer);
+        self.video_renderer.lock().unwrap().setup(player_id);
 
         Ok(())
     }
@@ -3342,11 +3332,7 @@ impl HTMLMediaElement {
 
     /// Gets the video frame at the current playback position.
     pub(crate) fn get_current_frame(&self) -> Option<VideoFrame> {
-        self.video_renderer
-            .lock()
-            .unwrap()
-            .current_frame_holder()
-            .map(|holder| holder.get_frame())
+        self.video_renderer.lock().unwrap().current_video_frame()
     }
 
     /// Gets the current frame of the video element to present, if any.

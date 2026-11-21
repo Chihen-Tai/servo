@@ -21,8 +21,9 @@ use raw_window_handle::{DisplayHandle, WindowHandle};
 pub use surfman::Error;
 use surfman::chains::{PreserveBuffer, SwapChain};
 use surfman::{
-    Adapter, Connection, Context, ContextAttributeFlags, ContextAttributes, Device, GLApi,
-    GLVersion, NativeWidget, Surface, SurfaceAccess, SurfaceInfo, SurfaceTexture, SurfaceType,
+    Adapter, Connection, Context, ContextAttributeFlags, ContextAttributes, ContextDescriptor,
+    Device, GLApi, GLVersion, NativeWidget, Surface, SurfaceAccess, SurfaceInfo, SurfaceTexture,
+    SurfaceType,
 };
 use webrender_api::units::{DeviceIntRect, DevicePixel};
 
@@ -114,6 +115,28 @@ impl Drop for SurfmanRenderingContext {
     }
 }
 
+/// On macOS every rendering context joins one share group, so the video textures GStreamer
+/// makes (shared with the first window's context, see `setup_gl_accelerated_media`) can be
+/// drawn in any window. The root context is never destroyed.
+#[cfg(target_os = "macos")]
+fn share_root(device: &Device, descriptor: &ContextDescriptor) -> Option<&'static Context> {
+    thread_local! {
+        static ROOT: std::cell::OnceCell<Option<&'static Context>> =
+            const { std::cell::OnceCell::new() };
+    }
+    ROOT.with(|root| {
+        *root.get_or_init(|| {
+            let context = device.create_context(descriptor, None).ok()?;
+            Some(&*Box::leak(Box::new(context)))
+        })
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn share_root(_: &Device, _: &ContextDescriptor) -> Option<&'static Context> {
+    None
+}
+
 impl SurfmanRenderingContext {
     fn new(
         connection: &Connection,
@@ -134,7 +157,10 @@ impl SurfmanRenderingContext {
             device.create_context_descriptor(&ContextAttributes { flags, version })?;
 
         let mut context = device
-            .create_context(&context_descriptor, None)
+            .create_context(
+                &context_descriptor,
+                share_root(&device, &context_descriptor),
+            )
             .inspect_err(|_| {
                 print_diagnostics_information_on_context_creation_failure(&device, gl_api, version)
             })?;

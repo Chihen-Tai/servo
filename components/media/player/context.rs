@@ -21,6 +21,8 @@ pub enum GlContext {
     Egl(usize),
     /// The GLX platform used primarily with the X11 window system.
     Glx(usize),
+    /// A macOS `CGLContextObj`.
+    Cgl(usize),
     Unknown,
 }
 
@@ -32,6 +34,8 @@ pub enum NativeDisplay {
     X11(usize),
     /// wl_display memory address
     Wayland(usize),
+    /// macOS needs no display handle.
+    Cocoa,
     Headless,
     Unknown,
 }

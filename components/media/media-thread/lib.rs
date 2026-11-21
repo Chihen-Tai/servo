@@ -149,21 +149,20 @@ impl WindowGLContext {
         }
 
         let mut window_gl_context = WINDOW_GL_CONTEXT.lock().unwrap();
-        if window_gl_context.glplayer_thread_sender.is_some() {
-            warn!("Not going to initialize GL accelerated media playback more than once.");
-            return;
-        }
-
         if matches!(window_gl_context.display, NativeDisplay::Unknown) ||
             matches!(window_gl_context.context, GlContext::Unknown)
         {
             return;
         }
 
-        let thread_sender = GLPlayerThread::start(external_image_handlers.id_manager());
-        let image_handler = Box::new(GLPlayerExternalImages::new(thread_sender.clone()));
+        // Every painter (one per window) needs the handler: video textures are shared with
+        // every window's GL context, and a painter without it panics on a video frame.
+        let thread_sender = window_gl_context
+            .glplayer_thread_sender
+            .get_or_insert_with(|| GLPlayerThread::start(external_image_handlers.id_manager()))
+            .clone();
+        let image_handler = Box::new(GLPlayerExternalImages::new(thread_sender));
         external_image_handlers.set_handler(image_handler, WebRenderImageHandlerType::Media);
-        window_gl_context.glplayer_thread_sender = Some(thread_sender);
     }
 }
 

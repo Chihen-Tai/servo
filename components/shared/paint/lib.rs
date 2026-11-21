@@ -669,8 +669,14 @@ impl ExternalImageHandler for WebRenderExternalImageHandlers {
                     ExternalImageSource::NativeTexture(b) => b,
                     _ => panic!("Wrong type"),
                 };
+                // GStreamer's GL frames on macOS are stored top row first.
+                let (top, bottom) = if cfg!(target_os = "macos") {
+                    (0.0, size.height as f32)
+                } else {
+                    (size.height as f32, 0.0)
+                };
                 ExternalImage {
-                    uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
+                    uv: TexelRect::new(0.0, top, size.width as f32, bottom),
                     source: ExternalImageSource::NativeTexture(texture_id),
                 }
             },
