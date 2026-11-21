@@ -142,7 +142,7 @@ use crate::dom::customelementregistry::{
 };
 use crate::dom::document::focus::FocusableArea;
 use crate::dom::document::{
-    AbortReason, Document, HasBrowsingContext, IsHTMLDocument, RenderingUpdateReason,
+    AbortReason, Document, HasBrowsingContext, IsHTMLDocument, RenderingUpdateReason, find_in_page,
 };
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
@@ -2046,6 +2046,13 @@ impl ScriptThread {
             },
             ScriptThreadMessage::SetNetworkOnlineState(online) => {
                 self.handle_set_network_online_state(online);
+            },
+            ScriptThreadMessage::Find(pipeline_id, query) => {
+                let document = self.documents.borrow().find_document(pipeline_id);
+                if let Some(document) = document {
+                    let mut realm = enter_auto_realm(cx, document.window().as_global_scope());
+                    find_in_page::handle_find_request(&mut realm.current_realm(), &document, query);
+                }
             },
         }
     }

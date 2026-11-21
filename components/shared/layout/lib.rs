@@ -19,6 +19,7 @@ mod pseudo_element_chain;
 mod writing_mode_ext;
 
 use std::any::Any;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicIsize;
@@ -99,6 +100,10 @@ pub trait GenericLayoutDataTrait: Any + MallocSizeOfTrait + Send + Sync + 'stati
         new_range: Option<RangeAny<Utf32CodeUnits>>,
         new_paints_caret: bool,
     ) -> bool;
+
+    /// Set the find-in-page "highlight all" ranges of a text node, in characters of its DOM text.
+    /// Returns whether the node has a text run to paint them on.
+    fn set_text_run_highlights(&self, ranges: Vec<Range<Utf32CodeUnits>>) -> bool;
 
     /// Set whether or not this node is selected when it is an element. Returns `true`
     /// if anything changed that requires a new display list.

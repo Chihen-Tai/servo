@@ -27,7 +27,7 @@ pub(crate) const NAV_BAR_HEIGHT: f32 = 40.0;
 const TAB_MIN_WIDTH: f32 = 76.0;
 const TAB_MAX_WIDTH: f32 = 225.0;
 pub(crate) const BUTTON_SLOT: f32 = 36.0; // 16px icon + 2 * 8px inner + 2 * 2px outer padding
-const FONT_SIZE: f32 = 13.0;
+pub(crate) const FONT_SIZE: f32 = 13.0;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
@@ -84,7 +84,7 @@ impl Palette {
     }
 
     /// `color-mix(in srgb, currentColor <amount>, transparent)`, used for hover and press states.
-    fn current_color(&self, amount: f32) -> Color32 {
+    pub(crate) fn current_color(&self, amount: f32) -> Color32 {
         self.text.gamma_multiply(amount)
     }
 }
@@ -131,7 +131,7 @@ fn info(response: &egui::Response, label: &str) {
     });
 }
 
-fn paint_icon(ui: &Ui, texture: &TextureHandle, rect: Rect, tint: Color32) {
+pub(crate) fn paint_icon(ui: &Ui, texture: &TextureHandle, rect: Rect, tint: Color32) {
     egui::Image::from_texture(texture).tint(tint).paint_at(ui, rect);
 }
 
@@ -501,7 +501,7 @@ fn reorder_target(centers: &[f32], from: usize, x: f32) -> usize {
 }
 
 /// Composite a translucent premultiplied colour over an opaque one.
-fn blend(under: Color32, over: Color32) -> Color32 {
+pub(crate) fn blend(under: Color32, over: Color32) -> Color32 {
     let alpha = over.a() as f32 / 255.0;
     let mix = |u: u8, o: u8| (u as f32 * (1.0 - alpha) + o as f32).round().min(255.0) as u8;
     Color32::from_rgb(
@@ -805,6 +805,10 @@ fn app_menu(ui: &mut Ui, state: &RunningAppState, window: &ServoShellWindow) {
     }
     if item(ui, "Downloads", shortcut("⇧⌘J", "Ctrl+Shift+Y")) {
         state.downloads.open_panel.set(true);
+    }
+    ui.separator();
+    if item(ui, "Find in page…", shortcut("⌘F", "Ctrl+F")) {
+        crate::desktop::findbar::request_open(ui.ctx());
     }
     ui.separator();
 

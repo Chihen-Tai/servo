@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{OnceCell, RefCell};
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
@@ -17,6 +18,7 @@ use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo};
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, ScrollTreeNodeId};
+use servo_base::text::{RangeAny, Utf32CodeUnits};
 use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_config::{pref, prefs};
 use servo_url::ServoUrl;
@@ -94,6 +96,11 @@ const INSERTION_POINT_LOGICAL_WIDTH: Au = Au(AU_PER_PX);
 /// TODO: This should eventually come from the system theme.
 static UNFOCUSED_SELECTION_COLOR: LazyLock<AbsoluteColor> =
     LazyLock::new(|| AbsoluteColor::srgb_legacy(200, 200, 200, 1.0));
+
+/// Find-in-page "highlight all" matches: Firefox's `ui.textHighlightBackground` (#ef0fff), made
+/// translucent because the text keeps its color here.
+static FIND_HIGHLIGHT_COLOR: LazyLock<AbsoluteColor> =
+    LazyLock::new(|| AbsoluteColor::srgb_legacy(239, 15, 255, 0.4));
 
 pub(crate) struct DisplayListBuilder<'a> {
     /// The [`FragmentTree`] that we are building a display list for.
@@ -1491,6 +1498,89 @@ impl Fragment {
         );
     }
 
+    /// The inline start and end advances, from the start of `fragment`, of a range of its
+    /// transformed characters.
+    fn advances_for_range(fragment: &TextFragment, range: &Range<Utf32CodeUnits>) -> (Au, Au) {
+        let mut current_character_index = fragment.character_range_in_dom_node.start;
+        let mut current_advance = Au::zero();
+        let mut start_advance = None;
+        let mut end_advance = None;
+        for glyph_store in fragment.glyphs.iter() {
+            let glyph_store_character_count = glyph_store.character_count();
+            if current_character_index + glyph_store_character_count < range.start {
+                current_advance += glyph_store.total_advance() +
+                    (fragment.justification_adjustment *
+                        glyph_store.total_word_separators() as i32);
+                current_character_index += glyph_store_character_count;
+                continue;
+            }
+
+            if current_character_index >= range.end {
+                break;
+            }
+
+            for glyph in glyph_store.glyphs() {
+                if current_character_index >= range.start {
+                    start_advance = start_advance.or(Some(current_advance));
+                }
+
+                current_character_index += glyph.character_count();
+                current_advance += glyph.advance();
+                if glyph.char_is_word_separator() {
+                    current_advance += fragment.justification_adjustment;
+                }
+
+                if current_character_index <= range.end {
+                    end_advance = Some(current_advance);
+                }
+            }
+        }
+
+        (
+            start_advance.unwrap_or(current_advance),
+            end_advance.unwrap_or(current_advance),
+        )
+    }
+
+    /// Paint find-in-page "highlight all" matches behind the text of `fragment`.
+    fn build_display_list_for_find_highlights(
+        fragment: &TextFragment,
+        builder: &mut DisplayListBuilder<'_>,
+        state: &TraversalState,
+        line_box_rect: &PhysicalRect<Au>,
+    ) {
+        let highlights = fragment.run_data.highlights.borrow();
+        if highlights.is_empty() {
+            return;
+        }
+        let fragment_origin = state.origin + fragment.base.rect().origin.to_vector();
+        let parent_style = fragment.style();
+        for highlight in highlights.iter() {
+            let range = fragment
+                .run_data
+                .map_dom_range_to_transformed_range(RangeAny::new(
+                    Some(highlight.start),
+                    Some(highlight.end),
+                ));
+            if range.is_empty() ||
+                fragment.character_range_in_dom_node.start >= range.end ||
+                fragment.character_range_in_dom_node.end <= range.start
+            {
+                continue;
+            }
+            let (start_x, end_x) = Self::advances_for_range(fragment, &range);
+            let rect = Rect::new(
+                Point2D::new(fragment_origin.x + start_x, line_box_rect.min_y()),
+                Size2D::new(end_x - start_x, line_box_rect.height()),
+            )
+            .to_webrender();
+            let common = builder.common_properties(state, rect, &parent_style);
+            builder
+                .wr()
+                .push_rect(&common, rect, rgba(*FIND_HIGHLIGHT_COLOR));
+        }
+    }
+
     // TODO: This caret/text selection implementation currently does not account for vertical text
     // and RTL text properly.
     fn build_display_list_for_text_selection(
@@ -1500,6 +1590,7 @@ impl Fragment {
         line_box_rect: &PhysicalRect<Au>,
     ) {
         let run_data = &fragment.run_data;
+        Self::build_display_list_for_find_highlights(fragment, builder, state, line_box_rect);
         let Some(selection) = *run_data.selection.borrow() else {
             return;
         };
@@ -1527,45 +1618,7 @@ impl Fragment {
             return;
         }
 
-        let mut current_character_index = fragment.character_range_in_dom_node.start;
-        let mut current_advance = Au::zero();
-        let mut start_advance = None;
-        let mut end_advance = None;
-        for glyph_store in fragment.glyphs.iter() {
-            let glyph_store_character_count = glyph_store.character_count();
-            if current_character_index + glyph_store_character_count <
-                selection_character_range.start
-            {
-                current_advance += glyph_store.total_advance() +
-                    (fragment.justification_adjustment *
-                        glyph_store.total_word_separators() as i32);
-                current_character_index += glyph_store_character_count;
-                continue;
-            }
-
-            if current_character_index >= selection_character_range.end {
-                break;
-            }
-
-            for glyph in glyph_store.glyphs() {
-                if current_character_index >= selection_character_range.start {
-                    start_advance = start_advance.or(Some(current_advance));
-                }
-
-                current_character_index += glyph.character_count();
-                current_advance += glyph.advance();
-                if glyph.char_is_word_separator() {
-                    current_advance += fragment.justification_adjustment;
-                }
-
-                if current_character_index <= selection_character_range.end {
-                    end_advance = Some(current_advance);
-                }
-            }
-        }
-
-        let start_x = start_advance.unwrap_or(current_advance);
-        let end_x = end_advance.unwrap_or(current_advance);
+        let (start_x, end_x) = Self::advances_for_range(fragment, &selection_character_range);
 
         let fragment_rect = fragment.base.rect();
         let fragment_origin =

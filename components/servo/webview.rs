@@ -12,10 +12,11 @@ use accesskit::{
 };
 use dpi::PhysicalSize;
 use embedder_traits::{
-    ContextMenuAction, ContextMenuItem, Cursor, EmbedderControlId, EmbedderControlRequest, Image,
-    InputEvent, InputEventAndId, InputEventId, JSValue, JavaScriptEvaluationError, LoadStatus,
-    MediaSessionActionType, NewWebViewDetails, ScreenGeometry, ScreenshotCaptureError, Scroll,
-    Theme, TraversalId, UrlRequest, ViewportDetails, WebViewPoint, WebViewRect,
+    ContextMenuAction, ContextMenuItem, Cursor, EmbedderControlId, EmbedderControlRequest,
+    FindOptions, FindQuery, Image, InputEvent, InputEventAndId, InputEventId, JSValue,
+    JavaScriptEvaluationError, LoadStatus, MediaSessionActionType, NewWebViewDetails,
+    ScreenGeometry, ScreenshotCaptureError, Scroll, Theme, TraversalId, UrlRequest,
+    ViewportDetails, WebViewPoint, WebViewRect,
 };
 use euclid::{Scale, Size2D};
 use image::RgbaImage;
@@ -141,6 +142,10 @@ pub(crate) struct WebViewInner {
 
     /// The current index in the back / forward list.
     back_forward_list_index: usize,
+
+    /// The query and options of the last [`WebView::find`], so that repeating it moves to the
+    /// next match.
+    last_find: Option<(String, FindOptions)>,
 }
 
 impl Drop for WebViewInner {
@@ -189,6 +194,7 @@ impl WebView {
             cursor: Cursor::Pointer,
             back_forward_list: Default::default(),
             back_forward_list_index: 0,
+            last_find: None,
             user_content_manager: builder.user_content_manager.clone(),
         })));
 
@@ -1086,6 +1092,45 @@ impl WebView {
         self.servo().constellation_proxy().send(
             EmbedderToConstellationMessage::DiscardInactiveDocuments(self.id()),
         );
+    }
+
+    /// Find `query` in the top-level document of this [`WebView`], select the match and scroll
+    /// it into view. A new query starts at the current match; repeating the previous query with
+    /// the same options moves to the next match (or the previous one if `options.backwards`),
+    /// wrapping around the document. The outcome is reported asynchronously through
+    /// [`WebViewDelegate::notify_find_result`]. An empty query clears the find state.
+    pub fn find(&self, query: &str, options: FindOptions) {
+        if query.is_empty() {
+            return self.find_clear();
+        }
+        let key = FindOptions {
+            backwards: false,
+            ..options
+        };
+        let again = self
+            .inner_mut()
+            .last_find
+            .replace((query.to_owned(), key))
+            .is_some_and(|last| last.0 == query && last.1 == key);
+        self.servo()
+            .constellation_proxy()
+            .send(EmbedderToConstellationMessage::Find(
+                self.id(),
+                Some(FindQuery {
+                    query: query.to_owned(),
+                    options,
+                    again,
+                }),
+            ));
+    }
+
+    /// Remove find-in-page highlights and forget the last query. The selected match stays
+    /// selected.
+    pub fn find_clear(&self) {
+        self.inner_mut().last_find = None;
+        self.servo()
+            .constellation_proxy()
+            .send(EmbedderToConstellationMessage::Find(self.id(), None));
     }
 }
 

@@ -600,6 +600,36 @@ pub enum EmbedderMsg {
     InputEventsHandled(WebViewId, Vec<InputEventOutcome>),
     /// Send the embedder an accessibility tree update.
     AccessibilityTreeUpdate(WebViewId, TreeUpdate, Epoch),
+    /// The result of a find-in-page request, or `None` if nothing matched.
+    FindResult(WebViewId, Option<FindResult>),
+}
+
+/// Options for [find in page](FindQuery).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct FindOptions {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub backwards: bool,
+    pub highlight_all: bool,
+}
+
+/// A find-in-page request sent to the top-level document of a `WebView`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct FindQuery {
+    pub query: String,
+    pub options: FindOptions,
+    /// Move past the current match instead of keeping it when it still matches.
+    pub again: bool,
+}
+
+/// The outcome of a find-in-page request that found at least one match.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct FindResult {
+    /// The 1-based index of the selected match, in document order.
+    pub current: usize,
+    pub total: usize,
+    /// Whether the search wrapped around the start or end of the document.
+    pub wrapped: bool,
 }
 
 impl Debug for EmbedderMsg {

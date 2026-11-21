@@ -4,6 +4,7 @@
 
 use std::cell::OnceCell;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
@@ -431,6 +432,16 @@ impl GenericLayoutDataTrait for DOMLayoutData {
                 .run_data
                 .paints_caret
                 .store(new_paints_caret, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_text_run_highlights(&self, ranges: Vec<Range<Utf32CodeUnits>>) -> bool {
+        let inner = self.0.borrow();
+        if let Some(LayoutBox::Text(text_run)) = &*inner.self_box.borrow() {
+            *text_run.borrow().run_data.highlights.borrow_mut() = ranges;
             true
         } else {
             false

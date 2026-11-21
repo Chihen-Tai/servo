@@ -7,6 +7,8 @@ mod console;
 #[cfg(test)]
 mod encoding_detection;
 #[cfg(test)]
+mod find_in_page;
+#[cfg(test)]
 mod htmlareaelement;
 #[cfg(test)]
 mod origin;

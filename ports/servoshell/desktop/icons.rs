@@ -44,6 +44,8 @@ icons! {
     delete => "delete",
     bookmark => "bookmark",
     bookmark_hollow => "bookmark-hollow",
+    find_previous => "arrow-up",
+    find_next => "arrow-down",
 }
 
 /// Pixels per CSS pixel the icons are rendered at; sharp on 2x displays, filtered down on 1x.

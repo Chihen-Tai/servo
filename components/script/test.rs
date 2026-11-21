@@ -8,6 +8,10 @@
 pub use crate::dom::bindings::str::{ByteString, DOMString};
 // pub use crate::dom::node::Node;
 
+pub mod find_in_page {
+    pub use crate::dom::document::find_in_page::{Origin, TextBuffer};
+}
+
 pub mod area {
     pub use crate::dom::html::htmlareaelement::{Area, Shape};
 }

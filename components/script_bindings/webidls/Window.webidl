@@ -165,6 +165,14 @@ partial interface Window {
    Selection? getSelection();
 };
 
+// Non-standard; see https://developer.mozilla.org/en-US/docs/Web/API/Window/find
+partial interface Window {
+  boolean find(optional DOMString string = "", optional boolean caseSensitive = false,
+               optional boolean backwards = false, optional boolean wrapAround = false,
+               optional boolean wholeWord = false, optional boolean searchInFrames = false,
+               optional boolean showDialog = false);
+};
+
 // https://dom.spec.whatwg.org/#interface-window-extensions
 partial interface Window {
   [Replaceable] readonly attribute any event; // historical

@@ -358,6 +358,8 @@ pub(crate) struct SharedTextRunData {
     pub selection: AtomicRefCell<Option<RangeAny<Utf32CodeUnits>>>,
     /// Whether a caret should be painted when the selection is an empty range (start == end)
     pub paints_caret: AtomicBool,
+    /// Find-in-page "highlight all" ranges in DOM text characters; empty unless find is used.
+    pub highlights: AtomicRefCell<Vec<Range<Utf32CodeUnits>>>,
     /// Whether a caret placeholder should be added for empty text runs or for empty
     /// lines after a forced line break.
     pub needs_caret_placeholder: bool,
