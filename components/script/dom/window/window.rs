@@ -2917,6 +2917,7 @@ impl Window {
                 dirty_root,
                 stylesheets_changed,
                 pending_restyles,
+                element_count: document.connected_element_count(),
             })
         } else {
             None

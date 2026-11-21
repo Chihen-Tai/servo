@@ -1294,6 +1294,10 @@ impl LayoutThread {
         image_resolver: &Arc<ImageResolver>,
         mut accessibility_damage: Option<&mut AccessibilityDamageMap<'dom>>,
     ) -> (ReflowPhasesRun, IFrameSizes, WebFontSetDifference) {
+        let element_count = reflow_request
+            .restyle
+            .as_ref()
+            .map_or(0, |restyle| restyle.element_count);
         let mut snapshot_map = SnapshotMap::new();
         let _snapshot_setter = match reflow_request.restyle.as_mut() {
             Some(restyle) => SnapshotSetter::new(restyle, &mut snapshot_map),
@@ -1309,7 +1313,11 @@ impl LayoutThread {
 
         let rayon_pool = STYLE_THREAD_POOL.lock();
         let rayon_pool = rayon_pool.pool();
-        let rayon_pool = rayon_pool.as_ref();
+        let rayon_pool = rayon_pool
+            .as_ref()
+            .filter(|_| element_count as u64 >= pref!(layout_parallel_layout_min_elements));
+        let style_rayon_pool = rayon_pool
+            .filter(|_| element_count as u64 >= pref!(layout_parallel_style_min_elements));
 
         let device_has_changed = std::mem::replace(&mut self.device_has_changed, false);
         let dangerous_root_element = unsafe { root_element.dangerous_style_element() };
@@ -1392,7 +1400,8 @@ impl LayoutThread {
                 return Default::default();
             }
 
-            dirty_root = driver::traverse_dom(&recalc_style_traversal, token, rayon_pool).as_node();
+            dirty_root =
+                driver::traverse_dom(&recalc_style_traversal, token, style_rayon_pool).as_node();
         }
 
         let root_node = root_element.as_node();

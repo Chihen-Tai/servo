@@ -741,6 +741,9 @@ pub struct ReflowRequestRestyle {
     pub stylesheets_changed: bool,
     /// Restyle snapshot map.
     pub pending_restyles: Vec<(TrustedNodeAddress, PendingRestyle)>,
+    /// The number of elements connected to the document, which decides whether to use the
+    /// style thread pool.
+    pub element_count: usize,
 }
 
 /// Information needed for a script-initiated reflow that requires the accessibility tree to be

@@ -354,6 +354,13 @@ pub struct Preferences {
     /// The goal of these two values is to allow tuning Servo's parallelism for both wide
     /// and deep trees.
     pub layout_parallelism_job_count_minimum: u64,
+    /// Documents with fewer connected elements than this are styled on the script thread
+    /// instead of the style thread pool: for them a round trip to the pool costs more than
+    /// the parallelism saves.
+    pub layout_parallel_style_min_elements: u64,
+    /// Like [`Self::layout_parallel_style_min_elements`], for box tree and fragment tree
+    /// layout, which (unlike restyling) lays out the whole document each time.
+    pub layout_parallel_layout_min_elements: u64,
     /// The minimum size of a layout job to be considered for parallelization.
     ///
     /// When deciding whether or not to parallelize layout, jobs greater than this size
@@ -644,6 +651,8 @@ impl Preferences {
             // TODO(mrobinson): This should likely be based on the number of processors.
             layout_threads: 3,
             layout_parallelism_job_count_minimum: 4,
+            layout_parallel_style_min_elements: 2000,
+            layout_parallel_layout_min_elements: 200,
             layout_parallelism_job_size_minimum: 16,
             mathml_core_enabled: false,
             media_glvideo_enabled: cfg!(target_os = "macos"),
