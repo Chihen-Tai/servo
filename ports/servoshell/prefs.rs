@@ -99,6 +99,10 @@ pub(crate) struct ServoShellPreferences {
     pub session_file: Option<PathBuf>,
     /// Whether the first window uses private browsing.
     pub private_window: bool,
+    /// Where downloads are saved.
+    pub download_dir: PathBuf,
+    /// Where the list of downloads is kept. `None` keeps it in memory only.
+    pub downloads_file: Option<PathBuf>,
     /// Where to load userscripts from, if any.
     /// and if the option isn't passed userscripts won't be loaded.
     pub userscripts_directory: Option<PathBuf>,
@@ -141,6 +145,8 @@ impl Default for ServoShellPreferences {
             tab_memory_budget: default_tab_memory_budget(),
             session_file: None,
             private_window: false,
+            download_dir: default_download_dir(),
+            downloads_file: None,
             userscripts_directory: None,
             user_stylesheets: Default::default(),
             webdriver_port: Cell::new(None),
@@ -174,6 +180,20 @@ pub(crate) static DEFAULT_CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
 #[cfg(any(target_os = "android", target_env = "ohos"))]
 pub fn default_config_dir() -> Option<PathBuf> {
     DEFAULT_CONFIG_DIR.get().cloned()
+}
+
+/// The user's Downloads folder, where Firefox saves downloads by default.
+#[cfg(any(target_os = "android", target_env = "ohos"))]
+fn default_download_dir() -> PathBuf {
+    std::env::temp_dir()
+}
+
+/// The user's Downloads folder, where Firefox saves downloads by default.
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
+fn default_download_dir() -> PathBuf {
+    ::dirs::download_dir()
+        .or_else(|| ::dirs::home_dir().map(|home| home.join("Downloads")))
+        .unwrap_or_else(std::env::temp_dir)
 }
 
 #[cfg(target_os = "macos")]
@@ -480,6 +500,10 @@ struct CmdArgs {
     #[bpaf(long)]
     private_window: bool,
 
+    /// Save downloads to this directory (default: the user's Downloads folder).
+    #[bpaf(long, argument("PATH"))]
+    download_dir: Option<PathBuf>,
+
     // Use ipc_channel in singleprocess mode.
     #[bpaf(short('I'), long("force-ipc"))]
     force_ipc: bool,
@@ -781,6 +805,10 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         url: Some(cmd_args.url.unwrap_or_else(|| "servo:newtab".into())),
         session_file,
         private_window: cmd_args.private_window,
+        download_dir: cmd_args.download_dir.unwrap_or_else(default_download_dir),
+        downloads_file: config_dir
+            .as_ref()
+            .map(|config_dir| config_dir.join("downloads.json")),
         no_native_titlebar: cmd_args.no_native_titlebar,
         device_pixel_ratio_override: cmd_args.device_pixel_ratio,
         clean_shutdown: cmd_args.clean_shutdown,

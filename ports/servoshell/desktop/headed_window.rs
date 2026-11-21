@@ -451,6 +451,14 @@ impl HeadedWindow {
             .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'P', || {
                 window.queue_user_interface_command(UserInterfaceCommand::NewPrivateWindow);
             })
+            .shortcut(
+                CMD_OR_CONTROL | Modifiers::SHIFT,
+                if cfg!(target_os = "macos") { 'J' } else { 'Y' },
+                || {
+                    state.downloads.open_panel.set(true);
+                    window.set_needs_update();
+                },
+            )
             .shortcut(CMD_OR_CONTROL, 'N', || {
                 let url = Url::parse("servo:newtab").expect("'servo:newtab' should be valid");
                 window.queue_user_interface_command(UserInterfaceCommand::NewWindow(
@@ -599,7 +607,10 @@ impl HeadedWindow {
             WindowEvent::KeyboardInput {
                 event: ref key_event,
                 ..
-            } => Some(keyboard_event_from_winit(key_event, self.modifiers_state.get())),
+            } => Some(keyboard_event_from_winit(
+                key_event,
+                self.modifiers_state.get(),
+            )),
             _ => None,
         };
         if let Some(keyboard_event) = keyboard_event &&
