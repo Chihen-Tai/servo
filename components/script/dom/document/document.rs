@@ -5254,13 +5254,16 @@ impl Document {
 
     /// Build the UA shadow trees of the inputs queued since the last reflow.
     pub(crate) fn build_pending_ua_shadow_trees(&self, cx: &mut JSContext) {
-        let inputs: Vec<_> = self
+        // Rooted in reverse so that each root dropped is the newest one: the root list
+        // searches from its end, and dropping the oldest of n roots first is O(n²).
+        let mut inputs: Vec<_> = self
             .pending_ua_shadow_trees
             .borrow_mut()
             .drain(..)
+            .rev()
             .map(|input| input.as_rooted())
             .collect();
-        for input in inputs {
+        while let Some(input) = inputs.pop() {
             input.build_pending_shadow_tree(cx);
         }
     }
