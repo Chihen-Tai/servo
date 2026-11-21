@@ -179,16 +179,26 @@ struct Feed {
 
 impl Feed {
     /// Pushes coded frames until the appsrc has enough or the track buffer runs dry.
-    fn pump(&self, store: &Mutex<MediaSourceStore>) {
+    ///
+    /// appsrc calls `seek-data` before it flushes its queue, with flushing already
+    /// stopped, so frames pushed from another thread in between are dropped. Only the
+    /// streaming thread (`need-data`, which runs after the flush) applies a pending seek;
+    /// pushes from appends wait for it.
+    fn pump(&self, store: &Mutex<MediaSourceStore>, streaming_thread: bool) {
         let Some(appsrc) = self.appsrc.upgrade() else {
             return;
         };
         let mut store = store.lock().unwrap();
-        if let Some(time) = self.pending_seek.lock().unwrap().take() {
-            store.seek_track(self.track, time);
-            self.eos_sent.store(false, Ordering::Relaxed);
+        if streaming_thread {
+            if let Some(time) = self.pending_seek.lock().unwrap().take() {
+                store.seek_track(self.track, time);
+                self.eos_sent.store(false, Ordering::Relaxed);
+            }
         }
         while self.wants_data.load(Ordering::Relaxed) {
+            if !streaming_thread && self.pending_seek.lock().unwrap().is_some() {
+                return;
+            }
             let Some(frame) = store.next_frame(self.track) else {
                 if store.track_drained(self.track) && !self.eos_sent.swap(true, Ordering::Relaxed) {
                     let _ = appsrc.end_of_stream();
@@ -256,7 +266,7 @@ pub fn attach(src: &gstreamer::Element, store: &Arc<Mutex<MediaSourceStore>>) {
                 .need_data(move |_, _| {
                     need.wants_data.store(true, Ordering::Relaxed);
                     if let Some(store) = need_store.upgrade() {
-                        need.pump(&store);
+                        need.pump(&store, true);
                     }
                 })
                 .enough_data(move |_| enough.wants_data.store(false, Ordering::Relaxed))
@@ -304,7 +314,7 @@ pub fn attach(src: &gstreamer::Element, store: &Arc<Mutex<MediaSourceStore>>) {
     store.lock().unwrap().set_listener(Some(Arc::new(move || {
         if let Some(store) = weak_store.upgrade() {
             for feed in &feeds {
-                feed.pump(&store);
+                feed.pump(&store, false);
             }
         }
     })));
