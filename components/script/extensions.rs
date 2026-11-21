@@ -270,7 +270,7 @@ fn install_world(
 ) {
     let page = kind != "content";
     rooted!(&in(cx) let mut shim = UndefinedValue());
-    if evaluate(cx, window, global, &runtime.shim, "ferrule-extension-api.js", shim.handle_mut())
+    if evaluate(cx, window, global, &runtime.shim, "ferrous-extension-api.js", shim.handle_mut())
         .is_err()
     {
         return;

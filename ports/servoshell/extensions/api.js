@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// Ferrule's WebExtension API shim. Script evaluates this expression in every extension
+// Ferrous's WebExtension API shim. Script evaluates this expression in every extension
 // context (extension pages, content-script sandboxes, the add-ons page) and calls it with
 // `send` (a native that forwards a string to the embedder's extension host together with an
 // engine-filled sender identity), the extension's init JSON and the context kind. It installs
@@ -277,7 +277,7 @@
       requestUpdateCheck: resolved({ status: "no_update" }),
       getBackgroundPage: resolved(null),
       getContexts: fn("runtime.getContexts"),
-      getBrowserInfo: resolved({ name: "Ferrule", vendor: "Ferrule", version: init.version || "1.0", buildID: "0" }),
+      getBrowserInfo: resolved({ name: "Ferrous", vendor: "Ferrous", version: init.version || "1.0", buildID: "0" }),
       OnInstalledReason: { INSTALL: "install", UPDATE: "update", CHROME_UPDATE: "chrome_update", SHARED_MODULE_UPDATE: "shared_module_update" },
       PlatformOs: { MAC: "mac", WIN: "win", ANDROID: "android", CROS: "cros", LINUX: "linux", OPENBSD: "openbsd" },
     });
@@ -516,7 +516,7 @@
   }
 
   if (kind === "addons") {
-    g.ferruleAddons = { request: (api, args) => request("addons." + api, args || []), onChanged: event("addons.onChanged") };
+    g.ferrousAddons = { request: (api, args) => request("addons." + api, args || []), onChanged: event("addons.onChanged") };
   } else {
     // Firefox's `browser` is promise-only; ours returns promises when no callback is given.
     g.chrome = chrome;

@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn extract_rejects_zip_slip_and_writes_files() {
-        let dir = std::env::temp_dir().join(format!("ferrule-pkg-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ferrous-pkg-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let evil = Package {
             files: vec![("../escape.txt".into(), b"x".to_vec())],
@@ -619,8 +619,8 @@ mod tests {
         assert_eq!(id_from_bytes(b"").len(), 32);
         // sha256("") = e3b0c442...: e->o, 3->d, b->l, 0->a
         assert!(id_from_bytes(b"").starts_with("odlameec"));
-        let p = PathBuf::from("/nonexistent/ferrule/ext");
-        assert_eq!(id_from_path(&p), id_from_bytes(b"/nonexistent/ferrule/ext"));
+        let p = PathBuf::from("/nonexistent/ferrous/ext");
+        assert_eq!(id_from_path(&p), id_from_bytes(b"/nonexistent/ferrous/ext"));
     }
 
     #[test]

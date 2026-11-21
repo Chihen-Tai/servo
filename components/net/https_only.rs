@@ -15,7 +15,7 @@ use parking_lot::RwLock;
 use servo_config::pref;
 use servo_url::{Host, ServoUrl};
 
-const EXEMPT_PARAM: &str = "ferrule-https-only-exempt=";
+const EXEMPT_PARAM: &str = "ferrous-https-only-exempt=";
 
 static EXEMPT_HOSTS: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(Default::default);
 
