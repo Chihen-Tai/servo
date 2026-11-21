@@ -1872,7 +1872,7 @@ class PropertyDefiner(Generic[PropertyDefinerElementType]):
         return f"""
 impl<D: DomTypes> BindingTables<D> {{
     const {name}_specs: &'static [&'static [{specType}]] = &[{joinedSpecs}];
-    const {name}: &'static [Guard<&'static [{specType}]>] = &[{joinedPrefableSpecs}];
+    pub(crate) const {name}: &'static [Guard<&'static [{specType}]>] = &[{joinedPrefableSpecs}];
 }}
 """
 

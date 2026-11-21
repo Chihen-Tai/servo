@@ -11,28 +11,40 @@
 //! page's objects. Servo sees the sandbox as that Window: its DOM-object slot points at the
 //! same Rust `Window`, so promise jobs, callbacks and DOM methods called with the sandbox as
 //! `this` all work. The DOM itself is shared (no Xray-style wrappers).
+//!
+//! Hardening (ADR-0015 section 6): the sandbox gets its own copies of the Window's IDL members
+//! and of EventTarget's methods, so a page that replaces `window.fetch` or
+//! `EventTarget.prototype.addEventListener` does not reach content scripts; and the page's
+//! WindowProxy, whenever DOM code hands it to a sandbox (`window`, `self`, `top`,
+//! `event.source`, ...), is replaced by the sandbox itself, so `window.foo = 1` stays private
+//! while `window.top === window` and `event.source === window` keep their meaning.
 
 use std::ptr;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use js::glue::JS_GetReservedSlot;
+use js::glue::{GetProxyPrivate, JS_GetReservedSlot};
 use js::jsapi::{
-    GCContext, Handle as RawHandle, JS_GlobalObjectTraceHook, JS_MayResolveStandardClass,
+    GCContext, Handle as RawHandle, IsWindowProxy, JS_GlobalObjectTraceHook, JS_MayResolveStandardClass,
     JS_ResolveStandardClass, JS_SetReservedSlot, JSCLASS_RESERVED_SLOTS_SHIFT, JSClass,
     JSClassOps, JSContext as RawJSContext, JSObject, JSTracer, OnNewGlobalHookOption,
     PropertyKey,
 };
 use js::jsval::{ObjectValue, PrivateValue, UndefinedValue};
 use js::realm::AutoRealm;
-use js::rust::wrappers2::{JS_FireOnNewGlobalObject, JS_NewGlobalObject, JS_SetPrototype};
+use js::rust::wrappers2::{
+    GetScriptedCallerGlobal, JS_FireOnNewGlobalObject, JS_NewGlobalObject, JS_SetPrototype,
+};
 use js::rust::{HandleObject, MutableHandleObject, RealmOptions, get_object_class};
 use js::{JSCLASS_GLOBAL_SLOT_COUNT, JSCLASS_IS_GLOBAL, JSCLASS_RESERVED_SLOTS_MASK};
 use servo_url::MutableOrigin;
 
 use crate::DomTypes;
+use crate::codegen::GenericBindings::EventTargetBinding::EventTarget_Binding::BindingTables as EventTargetTables;
+use crate::codegen::GenericBindings::WindowBinding::Window_Binding::BindingTables as WindowTables;
 use crate::codegen::PrototypeList;
 use crate::conversions::DOM_OBJECT_SLOT;
-use crate::interface::select_compartment;
+use crate::interface::{define_guarded_methods, define_guarded_properties, select_compartment};
 use crate::principals::ServoJSPrincipals;
 use crate::utils::{
     DOM_PROTOTYPE_SLOT, DOMJSClass, JSCLASS_DOM_GLOBAL, ProtoOrIfaceArray, enumerate_global,
@@ -62,6 +74,8 @@ static CLASS_OPS: JSClassOps = JSClassOps {
     trace: Some(JS_GlobalObjectTraceHook),
 };
 static CLASS: OnceLock<SandboxClass> = OnceLock::new();
+/// Set once the first sandbox exists, so [`own_window_proxy`] costs one load until then.
+static ANY_SANDBOX: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" fn resolve(
     cx: *mut RawJSContext,
@@ -92,6 +106,28 @@ pub fn is_sandbox_global(global: *mut JSObject) -> bool {
     CLASS
         .get()
         .is_some_and(|class| unsafe { get_object_class(global) } == &class.0.base as *const JSClass)
+}
+
+/// If `obj` is the WindowProxy of the window whose sandbox is running script (the global of
+/// the innermost scripted caller: DOM getters such as `event.source` run in the page's realm),
+/// return that sandbox: content scripts see their sandbox wherever DOM code returns their
+/// window's WindowProxy.
+pub fn own_window_proxy(cx: &js::context::JSContext, obj: *mut JSObject) -> Option<*mut JSObject> {
+    if !ANY_SANDBOX.load(Ordering::Relaxed) || !unsafe { IsWindowProxy(obj) } {
+        return None;
+    }
+    let global = unsafe { GetScriptedCallerGlobal(cx) };
+    if global.is_null() || !is_sandbox_global(global) {
+        return None;
+    }
+    unsafe {
+        let mut window = UndefinedValue();
+        JS_GetReservedSlot(global, WINDOW_SLOT, &mut window);
+        let mut target = UndefinedValue();
+        GetProxyPrivate(obj, &mut target);
+        (target.is_object() && window.is_object() && target.to_object() == window.to_object())
+            .then_some(global)
+    }
 }
 
 /// Create a sandbox whose prototype is `window`, a Window global object.
@@ -152,6 +188,17 @@ pub unsafe fn create_sandbox_global<D: DomTypes>(
     let cx = &mut realm;
     unsafe {
         assert!(JS_SetPrototype(cx, rval.handle(), window));
+    }
+    // Pristine copies of what a page most easily replaces for everyone: the Window's own IDL
+    // members (fetch, setTimeout, getComputedStyle, ...) and EventTarget's methods. They are
+    // created in the sandbox realm and act on the same Rust Window.
+    let sandbox = rval.handle();
+    define_guarded_properties::<D>(cx, sandbox, WindowTables::<D>::sAttributes, sandbox);
+    define_guarded_methods::<D>(cx, sandbox, WindowTables::<D>::sMethods, sandbox);
+    define_guarded_properties::<D>(cx, sandbox, WindowTables::<D>::sLegacyUnforgeableAttributes, sandbox);
+    define_guarded_methods::<D>(cx, sandbox, EventTargetTables::<D>::sMethods, sandbox);
+    ANY_SANDBOX.store(true, Ordering::Relaxed);
+    unsafe {
         JS_FireOnNewGlobalObject(cx, rval.handle());
     }
 }
