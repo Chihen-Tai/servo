@@ -186,6 +186,7 @@ use crate::dom::html::htmlheadelement::HTMLHeadElement;
 use crate::dom::html::htmlhtmlelement::HTMLHtmlElement;
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
+use crate::dom::html::htmlinputelement::HTMLInputElement;
 use crate::dom::html::htmlmediaelement::HTMLMediaElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
@@ -541,6 +542,8 @@ pub(crate) struct Document {
     /// Information on elements needing restyle to ship over to layout when the
     /// time comes.
     pending_restyles: DomRefCell<FxHashMap<Dom<Element>, NoTrace<PendingRestyle>>>,
+    /// Inputs whose UA shadow tree is built at the next reflow.
+    pending_ua_shadow_trees: DomRefCell<Vec<Dom<HTMLInputElement>>>,
     /// A collection of reasons that the [`Document`] needs to be restyled at the next
     /// opportunity for a reflow. If this is empty, then the [`Document`] does not need to
     /// be restyled.
@@ -4399,6 +4402,7 @@ impl Document {
             internal_ancestor_origin_objects_list: Default::default(),
             appropriate_template_contents_owner_document: Default::default(),
             pending_restyles: DomRefCell::new(FxHashMap::default()),
+            pending_ua_shadow_trees: Default::default(),
             needs_restyle: Cell::new(RestyleReason::DOMChanged),
             origin: DomRefCell::new(origin),
             referrer,
@@ -5224,6 +5228,25 @@ impl Document {
         name: &Atom,
     ) -> Ref<'_, [Dom<Element>]> {
         self.name_map.get_all(cx.no_gc(), self.upcast(), name)
+    }
+
+    pub(crate) fn add_pending_ua_shadow_tree(&self, input: &HTMLInputElement) {
+        self.pending_ua_shadow_trees
+            .borrow_mut()
+            .push(Dom::from_ref(input));
+    }
+
+    /// Build the UA shadow trees of the inputs queued since the last reflow.
+    pub(crate) fn build_pending_ua_shadow_trees(&self, cx: &mut JSContext) {
+        let inputs: Vec<_> = self
+            .pending_ua_shadow_trees
+            .borrow_mut()
+            .drain(..)
+            .map(|input| input.as_rooted())
+            .collect();
+        for input in inputs {
+            input.build_pending_shadow_tree(cx);
+        }
     }
 
     pub(crate) fn drain_pending_restyles(

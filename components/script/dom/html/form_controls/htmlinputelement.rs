@@ -111,6 +111,10 @@ pub(crate) struct HTMLInputElement {
     /// textual input. This is cached so that it can be read during layout.
     is_textual_or_password: Cell<bool>,
 
+    /// Whether this input waits in its document's list of inputs whose UA shadow tree is built
+    /// at the next reflow (see [`Self::update_shadow_tree`]).
+    ua_shadow_tree_pending: Cell<bool>,
+
     placeholder: DomRefCell<TracedDOMString>,
     size: Cell<u32>,
     maxlength: Cell<i32>,
@@ -179,6 +183,7 @@ impl HTMLInputElement {
             ),
             input_type: DomRefCell::new(InputType::new_text()),
             is_textual_or_password: Cell::new(true),
+            ua_shadow_tree_pending: Cell::new(false),
             placeholder: DomRefCell::new(DOMString::new().traced()),
             checkedness: Cell::new(false),
             checked_changed: Cell::new(false),
@@ -2322,9 +2327,47 @@ impl HTMLInputElement {
             .set(changed_by_user && self.upcast::<Element>().focus_state());
         self.maybe_update_shared_selection();
         self.update_related_validity_states(cx);
-        if self.upcast::<Node>().is_connected() {
-            self.input_type().as_specific().update_shadow_tree(cx, self);
+        self.update_shadow_tree(cx);
+    }
+
+    /// Update the UA shadow tree, or, if it was never built, leave building it to the next
+    /// reflow: an input inserted and removed again before layout (innerHTML re-renders) never
+    /// needs one. Gecko likewise creates the anonymous content at frame construction.
+    fn update_shadow_tree(&self, cx: &mut JSContext) {
+        if !self.upcast::<Node>().is_connected() {
+            return;
         }
+        if self.upcast::<Element>().shadow_root().is_some() {
+            self.input_type().as_specific().update_shadow_tree(cx, self);
+            return;
+        }
+        let document = self.owner_document();
+        if document.has_browsing_context() && !self.ua_shadow_tree_pending.replace(true) {
+            document.add_pending_ua_shadow_tree(self);
+        }
+    }
+
+    fn update_placeholder_contents(&self, cx: &mut JSContext) {
+        if self.upcast::<Element>().shadow_root().is_some() {
+            self.input_type()
+                .as_specific()
+                .update_placeholder_contents(cx, self);
+        } else {
+            self.update_shadow_tree(cx);
+        }
+    }
+
+    /// Build the UA shadow tree deferred by [`Self::update_shadow_tree`].
+    pub(crate) fn build_pending_shadow_tree(&self, cx: &mut JSContext) {
+        if !self.ua_shadow_tree_pending.replace(false) ||
+            !self.upcast::<Node>().is_connected() ||
+            self.upcast::<Element>().shadow_root().is_some()
+        {
+            return;
+        }
+        let input_type = self.input_type();
+        input_type.as_specific().update_shadow_tree(cx, self);
+        input_type.as_specific().update_placeholder_contents(cx, self);
     }
 
     /// Fire the events a value change asks for, in spec order.
@@ -2451,6 +2494,12 @@ impl HTMLInputElement {
 }
 
 impl VirtualMethods for HTMLInputElement {
+    fn adopting_steps(&self, cx: &mut JSContext, old_doc: &Document) {
+        self.super_type().unwrap().adopting_steps(cx, old_doc);
+        // The new document queues the input again when it is inserted.
+        self.ua_shadow_tree_pending.set(false);
+    }
+
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<HTMLElement>() as &dyn VirtualMethods)
     }
@@ -2599,9 +2648,7 @@ impl VirtualMethods for HTMLInputElement {
                 }
 
                 self.update_placeholder_shown_state(cx.no_gc());
-                self.input_type()
-                    .as_specific()
-                    .update_placeholder_contents(cx, self);
+                self.update_placeholder_contents(cx);
 
                 self.validity_state(cx)
                     .perform_validation_and_update(cx, ValidationFlags::all());
@@ -2660,9 +2707,7 @@ impl VirtualMethods for HTMLInputElement {
                     }
                 }
                 self.update_placeholder_shown_state(cx.no_gc());
-                self.input_type()
-                    .as_specific()
-                    .update_placeholder_contents(cx, self);
+                self.update_placeholder_contents(cx);
             },
             local_name!("readonly") => {
                 if self.input_type().is_textual() {
