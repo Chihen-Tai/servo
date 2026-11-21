@@ -669,7 +669,7 @@ impl RunningAppState {
             }
         }
 
-        if let Some(after) = self.servoshell_preferences.unload_tabs_after {
+        if let Some(after) = crate::prefs::unload_tabs_after() {
             for window in &windows {
                 let (due, window_next) = window.webview_collection().unload_candidates(after);
                 earliest(window_next);
@@ -679,7 +679,7 @@ impl RunningAppState {
             }
         }
 
-        if let Some(budget) = self.servoshell_preferences.tab_memory_budget {
+        if let Some(budget) = crate::prefs::tab_memory_budget() {
             let oldest = windows
                 .iter()
                 .filter_map(|window| {

@@ -4777,7 +4777,9 @@ impl ScriptThread {
         document.event_handler().handle_refresh_cursor(cx);
     }
 
-    pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {
+    pub(crate) fn is_servo_privileged(mut url: ServoUrl) -> bool {
+        // `servo:preferences#privacy` is as privileged as `servo:preferences`.
+        url.as_mut_url().set_fragment(None);
         with_script_thread(|script_thread| script_thread.privileged_urls.contains(&url))
     }
 

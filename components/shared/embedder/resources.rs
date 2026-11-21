@@ -144,6 +144,9 @@ pub enum Resource {
     DebuggerJS,
     /// A HTML page to display a pretty printed view of a json document.
     JsonViewerHTML,
+    /// A HTML page to display when HTTPS-Only Mode cannot upgrade a navigation. It contains
+    /// the placeholder `${url}` for the URL that continues over http.
+    HttpsOnlyHTML,
 }
 
 impl Resource {
@@ -160,6 +163,7 @@ impl Resource {
             Resource::AboutMemoryHTML => "about-memory.html",
             Resource::DebuggerJS => "debugger.js",
             Resource::JsonViewerHTML => "json-viewer.html",
+            Resource::HttpsOnlyHTML => "httpsonly.html",
         }
     }
 }

@@ -25,6 +25,7 @@ use crate::connector::ServoClient;
 
 /// Bump when list selection or conversion changes, to invalidate cached engines.
 const ENGINE_FILE: &str = "engine-v2.dat";
+const STANDARD_ENGINE_FILE: &str = "engine-standard-v1.dat";
 const MAX_LIST_AGE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 
 /// (file name, url). Disconnect is converted to ABP syntax by [`disconnect_to_abp`].
@@ -51,27 +52,56 @@ const DISCONNECT_CATEGORIES: &[&str] = &[
     "FingerprintingInvasive",
 ];
 
-static ENGINE: OnceLock<RwLock<Option<Arc<Engine>>>> = OnceLock::new();
+/// ETP "Standard": what Firefox blocks in normal windows at its default level. Ads and
+/// analytics load.
+const STANDARD_DISCONNECT_CATEGORIES: &[&str] = &["Social", "Cryptomining", "FingerprintingInvasive"];
 
-fn slot() -> &'static RwLock<Option<Arc<Engine>>> {
-    ENGINE.get_or_init(|| RwLock::new(None))
+#[derive(Default)]
+struct Slot {
+    engine: Option<Arc<Engine>>,
+    /// The level (`strict`) of the engine loaded or being loaded.
+    level: Option<bool>,
+}
+
+static ENGINE: OnceLock<RwLock<Slot>> = OnceLock::new();
+static CONFIG: OnceLock<(PathBuf, ServoClient)> = OnceLock::new();
+
+fn slot() -> &'static RwLock<Slot> {
+    ENGINE.get_or_init(Default::default)
 }
 
 /// Load the cached engine off-thread and refresh stale lists in the background.
 /// Requests made before the engine is ready are not blocked.
 pub(crate) fn start(config_dir: Option<&Path>, client: ServoClient) {
-    if !pref!(network_content_blocking_enabled) {
-        return;
-    }
     let Some(dir) = config_dir.map(|d| d.join("content-blocking")) else {
         return;
     };
+    let _ = CONFIG.set((dir, client));
+    if pref!(network_content_blocking_enabled) {
+        load(pref!(network_content_blocking_strict));
+    }
+}
+
+/// Switch to the engine for `strict`, keeping the current one until it is ready.
+fn load(strict: bool) {
+    if slot().write().level.replace(strict) == Some(strict) {
+        return;
+    }
+    let Some((dir, client)) = CONFIG.get() else {
+        return;
+    };
+    let (dir, client) = (dir.clone(), client.clone());
     let _ = std::thread::Builder::new()
         .name("ContentBlocker".into())
         .spawn(move || {
             let _ = fs::create_dir_all(&dir);
-            if let Some(engine) = load_cached(&dir).or_else(|| build_and_cache(&dir)) {
-                *slot().write() = Some(Arc::new(engine));
+            if let Some(engine) =
+                load_cached(&dir, strict).or_else(|| build_and_cache(&dir, strict))
+            {
+                let mut slot = slot().write();
+                if slot.level == Some(strict) {
+                    slot.engine = Some(Arc::new(engine));
+                }
             }
             if lists_stale(&dir) {
                 spawn_task(refresh_lists(dir, client));
@@ -79,22 +109,34 @@ pub(crate) fn start(config_dir: Option<&Path>, client: ServoClient) {
         });
 }
 
-fn load_cached(dir: &Path) -> Option<Engine> {
-    let bytes = fs::read(dir.join(ENGINE_FILE)).ok()?;
+fn engine_file(strict: bool) -> &'static str {
+    if strict { ENGINE_FILE } else { STANDARD_ENGINE_FILE }
+}
+
+fn load_cached(dir: &Path, strict: bool) -> Option<Engine> {
+    let bytes = fs::read(dir.join(engine_file(strict))).ok()?;
     let mut engine = Engine::default();
     engine.deserialize(&bytes).ok()?;
     Some(engine)
 }
 
-fn build_and_cache(dir: &Path) -> Option<Engine> {
+fn build_and_cache(dir: &Path, strict: bool) -> Option<Engine> {
     let mut set = FilterSet::new(false);
     let mut any = false;
+    let categories = if strict {
+        DISCONNECT_CATEGORIES
+    } else {
+        STANDARD_DISCONNECT_CATEGORIES
+    };
     for (name, _) in LISTS {
+        if !strict && !name.ends_with(".json") {
+            continue;
+        }
         let Ok(text) = fs::read_to_string(dir.join(name)) else {
             continue;
         };
         let text = if name.ends_with(".json") {
-            match disconnect_to_abp(&text) {
+            match disconnect_to_abp(&text, categories) {
                 Some(rules) => rules,
                 None => continue,
             }
@@ -108,7 +150,7 @@ fn build_and_cache(dir: &Path) -> Option<Engine> {
         return None;
     }
     let engine = Engine::new_with_filter_set(set);
-    let _ = fs::write(dir.join(ENGINE_FILE), engine.serialize());
+    let _ = fs::write(dir.join(engine_file(strict)), engine.serialize());
     Some(engine)
 }
 
@@ -136,11 +178,19 @@ async fn refresh_lists(dir: PathBuf, client: ServoClient) {
         }
     }
     if changed {
+        let _ = fs::remove_file(dir.join(engine_file(false)));
+        let _ = fs::remove_file(dir.join(engine_file(true)));
         let _ = std::thread::Builder::new()
             .name("ContentBlocker".into())
             .spawn(move || {
-                if let Some(engine) = build_and_cache(&dir) {
-                    *slot().write() = Some(Arc::new(engine));
+                let Some(strict) = slot().read().level else {
+                    return;
+                };
+                if let Some(engine) = build_and_cache(&dir, strict) {
+                    let mut slot = slot().write();
+                    if slot.level == Some(strict) {
+                        slot.engine = Some(Arc::new(engine));
+                    }
                 }
             });
     }
@@ -171,12 +221,12 @@ async fn fetch(client: &ServoClient, url: &str) -> Option<Vec<u8>> {
 
 /// Convert Disconnect's services.json into `||domain^$third-party` rules, exempting loads
 /// from other domains of the same entity (what Firefox's entity list does).
-fn disconnect_to_abp(json: &str) -> Option<String> {
+fn disconnect_to_abp(json: &str, categories_to_block: &[&str]) -> Option<String> {
     let root: serde_json::Value = serde_json::from_str(json).ok()?;
     let categories = root.get("categories")?.as_object()?;
     let mut out = String::new();
     let mut seen = HashSet::new();
-    for category in DISCONNECT_CATEGORIES {
+    for category in categories_to_block {
         let Some(entries) = categories.get(*category).and_then(|c| c.as_array()) else {
             continue;
         };
@@ -228,7 +278,18 @@ fn request_type(destination: Destination) -> Option<&'static str> {
 
 /// Whether this request must be blocked. Cheap when the engine is not loaded.
 pub(crate) fn should_block(request: &Request) -> bool {
-    let Some(engine) = slot().read().clone() else {
+    if !pref!(network_content_blocking_enabled) {
+        return false;
+    }
+    let strict = pref!(network_content_blocking_strict);
+    let (engine, level) = {
+        let slot = slot().read();
+        (slot.engine.clone(), slot.level)
+    };
+    if level != Some(strict) {
+        load(strict);
+    }
+    let Some(engine) = engine else {
         return false;
     };
     let Some(kind) = request_type(request.destination) else {
@@ -264,7 +325,7 @@ mod tests {
     #[test]
     fn disconnect_conversion_exempts_same_entity() {
         let json = r#"{"categories":{"Advertising":[{"Google":{"http://www.google.com/":["doubleclick.net","google.com"]}}],"Email":[{"X":{"http://x/":["x.com"]}}]}}"#;
-        let rules = disconnect_to_abp(json).unwrap();
+        let rules = disconnect_to_abp(json, DISCONNECT_CATEGORIES).unwrap();
         assert!(
             rules.contains("||doubleclick.net^$third-party,domain=~doubleclick.net|~google.com")
         );

@@ -737,7 +737,7 @@ fn app_menu(ui: &mut Ui, state: &RunningAppState, window: &ServoShellWindow) {
         }
         clicked
     };
-    let new_tab = || Url::parse("servo:newtab").expect("valid URL");
+    let new_tab = crate::prefs::homepage_url;
 
     if item(ui, "New tab", shortcut("⌘T", "Ctrl+T")) {
         window.queue_user_interface_command(UserInterfaceCommand::NewWebView);
@@ -772,7 +772,7 @@ fn app_menu(ui: &mut Ui, state: &RunningAppState, window: &ServoShellWindow) {
                     .on_hover_text("Reset zoom")
                     .clicked()
                 {
-                    webview.set_page_zoom(1.0);
+                    webview.set_page_zoom(crate::prefs::default_zoom());
                 }
                 if ui.button("−").on_hover_text("Zoom out").clicked() {
                     webview.set_page_zoom(zoom - 0.1);

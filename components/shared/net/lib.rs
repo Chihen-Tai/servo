@@ -1322,6 +1322,9 @@ pub enum NetworkError {
     BlobURLStoreError(String),
     HttpError(String),
     DecompressionError,
+    /// HTTPS-Only Mode could not load the https version of an http URL; to be converted to
+    /// Resource::HttpsOnlyHTML in the HTML parser. Holds the URL that continues over http.
+    HttpsOnly(String),
 }
 
 impl fmt::Debug for NetworkError {
@@ -1370,6 +1373,7 @@ impl fmt::Debug for NetworkError {
             },
             NetworkError::HttpError(s) => write!(f, "HTTP failure: {}", s),
             NetworkError::DecompressionError => write!(f, "Decompression error"),
+            NetworkError::HttpsOnly(_) => write!(f, "No secure version of the site"),
         }
     }
 }

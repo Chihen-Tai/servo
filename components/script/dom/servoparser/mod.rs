@@ -1574,6 +1574,9 @@ impl ParserContext {
                         .expect("NetErrorHTML Resource not valid utf8");
                     page.replace("${reason}", &reason)
                 },
+                NetworkError::HttpsOnly(url) => {
+                    resources::read_string(Resource::HttpsOnlyHTML).replace("${url}", &url)
+                },
                 NetworkError::Crash(details) => {
                     let resource_bytes = resources::read_bytes(Resource::CrashHTML);
                     let page = str::from_utf8(resource_bytes.as_ref())

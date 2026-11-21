@@ -1,123 +1,344 @@
 <!doctype html>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<!-- Settings page, laid out like Firefox's about:preferences. The category icons are Firefox's
+   - (browser/themes/shared/preferences/category-*.svg, browser/themes/shared/icons/home.svg),
+   - MPL-2.0. Every control is bound to a real preference through navigator.servo. -->
 <html>
-  <head>
-    <title>servo:preferences</title>
-    <style>
-      ul {
-          list-style: none;
-      }
-      li {
-          padding-bottom: 1em;
-      }
-      select {
-          font-size: 10pt;
-      }
-      .hidden {
-          display: none;
-      }
-    </style>
-  </head>
-  <body>
-    <h2>Preferences</h2>
-    <div id="content" class="hidden">
-      <ul>
-        <li>
-          <input type="checkbox" class="bool-preference" id="experimental">
-          <label for="experimental">Experimental web platform features</label>
-        </li>
-        <li>
-          <input type="checkbox" class="bool-preference" id="more-experimental">
-          <label for="more-experimental">Even more experimental web platform features</label>
-        </li>
-        <li>
-          <input type="checkbox" class="bool-preference" id="http-cache">
-          <label for="http-cache">Disable HTTP cache</label>
-        </li>
-        <li>
-          <div>
-            <label style="vertical-align: baseline" for="user-agent">User agent:</label>
-          </div>
-          <div>
-            <input class="string-preference" id="user-agent" size=110>
-            <select onchange="updateUserAgent(event)">
-              <option value="servo" selected>Servo</option>
-              <option value="firefox">Firefox</option>
-              <option value="chrome">Chrome</option>
-            </select>
-          </div>
-      </ul>
+<head>
+<meta charset="utf-8">
+<title>Settings</title>
+<link rel="stylesheet" href="resource:///preferences.css">
+</head>
+<body>
+<nav id="categories" aria-label="Categories">
+  <a class="category" href="#general" data-category="general">
+    <svg class="category-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m10.791 20-1.574 0a2.009 2.009 0 0 1-1.922-1.448l-.51-1.777a7.641 7.641 0 0 1-1.037-.604l-1.801.448a2.01 2.01 0 0 1-2.215-.94l-.787-1.364a2.012 2.012 0 0 1 .281-2.377l1.299-1.37A6.652 6.652 0 0 1 2.528 9.4L1.241 8.067a2.008 2.008 0 0 1-.293-2.389l.787-1.363a2.009 2.009 0 0 1 2.199-.945l1.84.442c.326-.225.664-.42 1.01-.586l.51-1.777A2.011 2.011 0 0 1 9.217 0l1.574 0c.879 0 1.668.589 1.918 1.432l.535 1.805c.334.162.663.354.981.574l1.84-.442a2.02 2.02 0 0 1 2.199.945l.787 1.363c.444.768.323 1.75-.293 2.389L17.472 9.4a6.606 6.606 0 0 1 .003 1.168l1.299 1.37a2.01 2.01 0 0 1 .281 2.376l-.787 1.363a2.005 2.005 0 0 1-2.215.94l-1.801-.448a7.558 7.558 0 0 1-1.009.593l-.535 1.805A2.01 2.01 0 0 1 10.791 20zm-5.066-5.37.637.132c.423.323.872.585 1.336.778l.432.485.606 2.112a.503.503 0 0 0 .481.362l1.574 0c.22 0 .417-.147.479-.358l.632-2.134.428-.478c.45-.19.89-.448 1.307-.768l.637-.132 2.141.533a.504.504 0 0 0 .554-.236l.787-1.363a.503.503 0 0 0-.07-.594l-1.537-1.621-.201-.608c.031-.241.052-.488.052-.74a5.94 5.94 0 0 0-.056-.771l.204-.617 1.531-1.587a.5.5 0 0 0 .073-.596l-.787-1.364a.503.503 0 0 0-.55-.236l-2.175.522-.627-.131a6.042 6.042 0 0 0-1.283-.75l-.427-.478-.632-2.133a.503.503 0 0 0-.48-.359l-1.574 0a.503.503 0 0 0-.481.362L8.13 3.974l-.433.485a5.972 5.972 0 0 0-1.31.759l-.628.133-2.175-.522a.504.504 0 0 0-.55.236l-.787 1.363a.503.503 0 0 0 .073.597l1.531 1.587.204.617A6.123 6.123 0 0 0 4 10c0 .252.021.499.051.742l-.2.608-1.537 1.621a.503.503 0 0 0-.07.594l.787 1.363a.503.503 0 0 0 .554.235l2.14-.533z"/><path d="M10 13.5c-1.93 0-3.5-1.57-3.5-3.5S8.07 6.5 10 6.5s3.5 1.57 3.5 3.5-1.57 3.5-3.5 3.5zM10 8c-1.103 0-2 .897-2 2s.897 2 2 2 2-.897 2-2-.897-2-2-2z"/></svg>
+    <span class="category-name">General</span>
+  </a>
+  <a class="category" href="#home" data-category="home">
+    <svg class="category-icon" viewBox="-2 -2 20 20" aria-hidden="true"><path d="M14.817 7.507 8.852 1.542a1.918 1.918 0 0 0-2.703 0L.183 7.507A.618.618 0 0 0 1 8.436L1 14a2 2 0 0 0 2 2l9 0a2 2 0 0 0 2-2l0-5.564a.62.62 0 0 0 .375.139.626.626 0 0 0 .442-1.068zM8.75 14.75l-2.5 0 0-4 .5-.5 1.5 0 .5.5 0 4zm4-.581-.6.581-2.15 0L10 11a2 2 0 0 0-2-2L7 9a2 2 0 0 0-2 2l0 3.75-2.15 0-.6-.581-.001-6.96 4.783-4.783a.663.663 0 0 1 .936 0L12.75 7.21l0 6.959z"/></svg>
+    <span class="category-name">Home</span>
+  </a>
+  <a class="category" href="#search" data-category="search">
+    <svg class="category-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M13.685 12.074A6.957 6.957 0 0 0 15 8c0-3.859-3.14-7-7-7S1 4.141 1 8s3.14 7 7 7a6.953 6.953 0 0 0 4.087-1.324l.524-.006 5.11 5.11a.748.748 0 0 0 1.06 0 .75.75 0 0 0 0-1.061l-5.106-5.107.01-.538zM8 13.5c-3.033 0-5.5-2.468-5.5-5.5S4.967 2.5 8 2.5s5.5 2.468 5.5 5.5-2.467 5.5-5.5 5.5z"/></svg>
+    <span class="category-name">Search</span>
+  </a>
+  <a class="category" href="#privacy" data-category="privacy">
+    <svg class="category-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 9 15 9l0-4A5 5 0 0 0 5 5l0 4-.5 0A2.5 2.5 0 0 0 2 11.5l0 6A2.5 2.5 0 0 0 4.5 20l11 0a2.5 2.5 0 0 0 2.5-2.5l0-6A2.5 2.5 0 0 0 15.5 9zm-9-4c0-1.93 1.57-3.5 3.5-3.5 1.93 0 3.5 1.57 3.5 3.5l0 4-7 0 0-4zm10 12.7-.8.8-11.4 0-.8-.8 0-6.4.8-.8 11.4 0 .8.8 0 6.4z"/></svg>
+    <span class="category-name">Privacy &amp; Security</span>
+  </a>
+</nav>
+
+<div class="main-content">
+<div class="pane-container">
+  <div id="search-container">
+    <input type="search" id="searchInput" placeholder="Find in Settings" aria-label="Find in Settings">
+  </div>
+  <h1 id="search-header" hidden>Search Results</h1>
+  <div id="no-results" hidden>Sorry! There are no results in Settings for “<span id="query"></span>”.</div>
+
+  <!-- General -->
+  <div class="group" data-category="general">
+    <h2>Startup</h2>
+    <label class="check"><input type="checkbox" id="restoreSession" data-pref="shell_restore_session">Open previous windows and tabs</label>
+  </div>
+
+  <div class="group" data-category="general">
+    <h2>Fonts</h2>
+    <div class="row">
+      <label for="defaultFontSize">Size</label>
+      <select id="defaultFontSize" data-pref="fonts_default_size">
+        <option>9</option><option>10</option><option>11</option><option>12</option><option>13</option>
+        <option>14</option><option>15</option><option>16</option><option>17</option><option>18</option>
+        <option>20</option><option>22</option><option>24</option><option>26</option><option>28</option>
+        <option>30</option><option>32</option><option>34</option><option>36</option><option>40</option>
+        <option>44</option><option>48</option><option>56</option><option>64</option><option>72</option>
+      </select>
     </div>
-    <div id="loading">Loading...</div>
-    <script>
-      const prefs = {
-          "experimental": [],
-          "http-cache": ["network_http_cache_disabled"],
-          "more-experimental": [],
-          "user-agent": ["user_agent"],
-      };
+    <p class="description">Applies to pages loaded after the change.</p>
+  </div>
 
-      const userAgents = {
-          "firefox": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:137.0) Gecko/20100101 Firefox/137.0",
-          "chrome": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
-          "servo": "",
-      };
+  <div class="group" data-category="general">
+    <h2>Zoom</h2>
+    <div class="row">
+      <label for="defaultZoom">Default zoom</label>
+      <select id="defaultZoom" data-pref="shell_default_zoom_percent">
+        <option value="30">30%</option><option value="50">50%</option><option value="67">67%</option>
+        <option value="80">80%</option><option value="90">90%</option><option value="100">100%</option>
+        <option value="110">110%</option><option value="120">120%</option><option value="133">133%</option>
+        <option value="150">150%</option><option value="170">170%</option><option value="200">200%</option>
+        <option value="240">240%</option><option value="300">300%</option>
+      </select>
+    </div>
+  </div>
 
-      function initialize() {
-          document.getElementById("loading").classList.toggle("hidden");
-          document.getElementById("content").classList.toggle("hidden");
+  <div class="group" data-category="general">
+    <h2>Performance</h2>
+    <p class="description">Unloading tabs you are not using frees their memory. An unloaded tab reloads when you switch to it. Tabs with edited forms or playing media are never unloaded.</p>
+    <div class="row">
+      <label for="unloadTabsAfter">Unload inactive tabs after</label>
+      <select id="unloadTabsAfter" data-pref="shell_unload_tabs_after_seconds">
+        <option value="300">5 minutes</option><option value="600">10 minutes</option>
+        <option value="900">15 minutes</option><option value="1800">30 minutes</option>
+        <option value="3600">1 hour</option><option value="7200">2 hours</option>
+        <option value="14400">4 hours</option><option value="0">Never</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="tabMemoryBudget">Unload tabs when memory use exceeds</label>
+      <select id="tabMemoryBudget" data-pref="shell_tab_memory_budget_mb">
+        <option value="-1">Automatic (1/8 of memory)</option><option value="1024">1 GB</option>
+        <option value="2048">2 GB</option><option value="4096">4 GB</option>
+        <option value="8192">8 GB</option><option value="16384">16 GB</option>
+        <option value="0">No limit</option>
+      </select>
+    </div>
+  </div>
 
-          const boolPrefInputs = document.getElementsByClassName("bool-preference");
-          for (const pref of boolPrefInputs) {
-              const relatedPrefs = prefs[pref.id];
-              let prefValue = true;
-              for (const boolPref of relatedPrefs) {
-                  prefValue &= navigator.servo.getBoolPreference(boolPref);
-              }
-              pref.checked = prefValue;
-              pref.onchange = (ev) => {
-                  const relatedPrefs = prefs[ev.target.id];
-                  for (const boolPref of relatedPrefs) {
-                      navigator.servo.setBoolPreference(boolPref, ev.target.checked);
-                  }
-              };
-          }
+  <!-- Home -->
+  <div class="group" data-category="home">
+    <div class="row">
+      <h2 style="flex: 1">New Windows and Tabs</h2>
+      <button id="restoreDefaultHome">Restore Defaults</button>
+    </div>
+    <p class="description">Choose what you see when you open new windows and new tabs.</p>
+    <div class="row">
+      <label for="homeMode">Homepage and new windows</label>
+      <select id="homeMode">
+        <option value="servo:newtab">Ferrule Home (Default)</option>
+        <option value="about:blank">Blank Page</option>
+        <option value="custom">Custom URL…</option>
+      </select>
+    </div>
+    <div class="row indent" id="customHomeRow" hidden>
+      <input type="url" id="customHome" placeholder="Paste a URL…" aria-label="Custom homepage URL">
+    </div>
+    <div class="row">
+      <label for="newTabMode">New tabs</label>
+      <select id="newTabMode" data-pref="shell_newtab_page">
+        <option value="servo:newtab">Ferrule Home (Default)</option>
+        <option value="about:blank">Blank Page</option>
+      </select>
+    </div>
+  </div>
 
-          const stringPrefInputs = document.getElementsByClassName("string-preference");
-          for (const pref of stringPrefInputs) {
-              const prefValue = navigator.servo.getStringPreference(prefs[pref.id][0]);
-              pref.value = prefValue;
-              pref.oninput = (ev) => updateStringPreference(ev.target);
-          }
-      }
+  <!-- Search -->
+  <div class="group" data-category="search">
+    <h2>Default Search Engine</h2>
+    <p class="description">This is your default search engine in the address bar and on the new tab page.</p>
+    <select id="defaultEngine" data-pref="shell_searchpage" aria-label="Default search engine">
+      <option value="https://duckduckgo.com/html/?q=%s">DuckDuckGo</option>
+      <option value="https://www.google.com/search?q=%s">Google</option>
+      <option value="https://www.bing.com/search?q=%s">Bing</option>
+      <option value="https://search.brave.com/search?q=%s">Brave Search</option>
+      <option value="https://www.startpage.com/sp/search?query=%s">Startpage</option>
+      <option value="https://www.ecosia.org/search?q=%s">Ecosia</option>
+    </select>
+  </div>
 
-      function updateStringPreference(input) {
-          const relatedPref = prefs[input.id][0];
-          navigator.servo.setStringPreference(relatedPref, input.value);
-      }
+  <div class="group" data-category="search">
+    <h2>Address Bar</h2>
+    <label class="check"><input type="checkbox" id="urlbarSearch" data-pref="shell_urlbar_search_enabled">Search with the default search engine when the text is not a web address</label>
+  </div>
 
-      function updateUserAgent(event) {
-          const input = document.getElementById("user-agent");
-          const selection = event.target.value
-          input.value = userAgents[selection];
-          updateStringPreference(input);
-      }
+  <!-- Privacy & Security -->
+  <div class="group" data-category="privacy">
+    <h2>Enhanced Tracking Protection</h2>
+    <p class="description">Trackers follow you around online to collect information about your browsing habits and interests. Ferrule blocks many of these trackers and other malicious scripts.</p>
+    <label class="check"><input type="radio" name="etp" value="standard">Standard</label>
+    <p class="radio-description">Blocks social media trackers, cryptominers and known fingerprinters. Ads and other trackers load.</p>
+    <label class="check"><input type="radio" name="etp" value="strict">Strict (default)</label>
+    <p class="radio-description">Also blocks ads and all known trackers in all windows. Some sites may break.</p>
+    <label class="check"><input type="radio" name="etp" value="off">Off</label>
+    <p class="radio-description">Trackers and ads are not blocked.</p>
+  </div>
 
-      function initExperimentalPrefs() {
-          return fetch("servo:experimental-preferences")
-              .then(response => response.json())
-              .then(prefList => prefs["experimental"] = prefList)
-      }
+  <div class="group" data-category="privacy">
+    <h2>Website Privacy Preferences</h2>
+    <label class="check"><input type="checkbox" id="gpc" data-pref="network_global_privacy_control">Tell websites not to sell or share my data</label>
+    <p class="radio-description">Sends the Global Privacy Control signal (the <code>Sec-GPC</code> header and <code>navigator.globalPrivacyControl</code>).</p>
+  </div>
 
-      function initDefaultUserAgent() {
-          return fetch("servo:default-user-agent")
-              .then(response => response.json())
-              .then(userAgent => userAgents["servo"] = userAgent);
-      }
+  <div class="group" data-category="privacy">
+    <h2>Cookies and Site Data</h2>
+    <p class="description">Deleting cookies and site data may sign you out of websites. Cached web content is downloaded again when needed.</p>
+    <div class="row">
+      <button id="clearSiteData">Delete cookies and site data…</button>
+      <button id="clearCache">Clear cached web content</button>
+      <span class="status" id="clearStatus" role="status"></span>
+    </div>
+  </div>
 
-      Promise.all([
-          initExperimentalPrefs(),
-          initDefaultUserAgent(),
-      ]).then(initialize);
-    </script>
-  </body>
+  <div class="group" data-category="privacy">
+    <h2>Permissions</h2>
+    <div class="row">
+      <label for="autoplay">Autoplay</label>
+      <select id="autoplay">
+        <option value="block">Block Audio (default)</option>
+        <option value="allow">Allow Audio and Video</option>
+      </select>
+    </div>
+    <p class="description">With Block Audio, media with sound starts only after you interact with the page. Muted video can still play.</p>
+  </div>
+
+  <div class="group" data-category="privacy">
+    <h2>HTTPS-Only Mode</h2>
+    <p class="description">HTTPS provides a secure, encrypted connection between Ferrule and the websites you visit. With HTTPS-Only Mode, Ferrule upgrades all connections to HTTPS and asks before connecting insecurely.</p>
+    <label class="check"><input type="radio" name="httpsOnly" data-pref="network_https_only_enabled" value="true">Enable HTTPS-Only Mode in all windows</label>
+    <label class="check"><input type="radio" name="httpsOnly" data-pref="network_https_only_enabled" value="false">Don’t enable HTTPS-Only Mode</label>
+  </div>
+</div>
+</div>
+
+<script>
+"use strict";
+const S = navigator.servo;
+const $ = (id) => document.getElementById(id);
+
+function setPref(name, value) {
+  const type = S.preferenceType(name);
+  if (type === "bool") {
+    S.setBoolPreference(name, value === true || value === "true");
+  } else if (type === "String") {
+    S.setStringPreference(name, String(value));
+  } else {
+    S.setIntPreference(name, Number(value));
+  }
+}
+
+// Shows `value` in `select`, adding an option for a value set elsewhere (CLI, servo:config).
+function selectValue(select, value) {
+  value = String(value);
+  if (![...select.options].some((option) => option.value === value)) {
+    select.add(new Option(value, value));
+  }
+  select.value = value;
+}
+
+for (const input of document.querySelectorAll("[data-pref]")) {
+  const name = input.dataset.pref;
+  const value = S.getPreference(name);
+  if (input.type === "checkbox") {
+    input.checked = value;
+    input.onchange = () => setPref(name, input.checked);
+  } else if (input.type === "radio") {
+    input.checked = String(value) === input.value;
+    input.onchange = () => setPref(name, input.value);
+  } else {
+    selectValue(input, value);
+    input.onchange = () => setPref(name, input.value);
+  }
+}
+
+// Enhanced Tracking Protection: two preferences behind one radio group.
+function etpLevel() {
+  if (!S.getBoolPreference("network_content_blocking_enabled")) return "off";
+  return S.getBoolPreference("network_content_blocking_strict") ? "strict" : "standard";
+}
+for (const radio of document.querySelectorAll("input[name=etp]")) {
+  radio.checked = radio.value === etpLevel();
+  radio.onchange = () => {
+    S.setBoolPreference("network_content_blocking_enabled", radio.value !== "off");
+    if (radio.value !== "off") {
+      S.setBoolPreference("network_content_blocking_strict", radio.value === "strict");
+    }
+  };
+}
+
+// Autoplay covers both media elements and Web Audio.
+const autoplay = $("autoplay");
+autoplay.value = S.getBoolPreference("media_autoplay_audible_requires_user_activation") ? "block" : "allow";
+autoplay.onchange = () => {
+  const block = autoplay.value === "block";
+  S.setBoolPreference("media_autoplay_audible_requires_user_activation", block);
+  S.setBoolPreference("media_autoplay_webaudio_requires_user_activation", block);
+};
+
+// Homepage: Ferrule Home, a blank page or a custom URL.
+const homeMode = $("homeMode");
+const customHome = $("customHome");
+function showHome() {
+  const home = S.getStringPreference("shell_homepage");
+  const builtin = home === "servo:newtab" || home === "about:blank";
+  homeMode.value = builtin ? home : "custom";
+  customHome.value = builtin ? "" : home;
+  $("customHomeRow").hidden = builtin;
+}
+homeMode.onchange = () => {
+  if (homeMode.value === "custom") {
+    $("customHomeRow").hidden = false;
+    customHome.focus();
+  } else {
+    S.setStringPreference("shell_homepage", homeMode.value);
+    showHome();
+  }
+};
+customHome.onchange = () => {
+  let url = customHome.value.trim();
+  if (url && !/^[a-z][a-z0-9+.-]*:/i.test(url)) url = "https://" + url;
+  try {
+    S.setStringPreference("shell_homepage", new URL(url).href);
+  } catch (e) {
+    return;
+  }
+  showHome();
+};
+$("restoreDefaultHome").onclick = () => {
+  S.setStringPreference("shell_homepage", "servo:newtab");
+  S.setStringPreference("shell_newtab_page", "servo:newtab");
+  $("newTabMode").value = "servo:newtab";
+  showHome();
+};
+showHome();
+
+$("clearSiteData").onclick = () => {
+  if (!confirm("All cookies and site data stored by Ferrule will be removed. This may sign you out of websites.")) return;
+  S.clearSiteData();
+  $("clearStatus").textContent = "Cookies and site data deleted.";
+};
+$("clearCache").onclick = () => {
+  S.clearCache();
+  $("clearStatus").textContent = "Cached web content cleared.";
+};
+
+// Categories and search.
+const groups = [...document.querySelectorAll(".group")];
+const categories = [...document.querySelectorAll(".category")];
+const searchInput = $("searchInput");
+
+function currentCategory() {
+  const hash = location.hash.slice(1);
+  return categories.some((c) => c.dataset.category === hash) ? hash : "general";
+}
+
+function render() {
+  const query = searchInput.value.trim().toLowerCase();
+  const category = currentCategory();
+  let matches = 0;
+  for (const group of groups) {
+    const visible = query
+      ? group.textContent.toLowerCase().includes(query)
+      : group.dataset.category === category;
+    group.hidden = !visible;
+    matches += visible;
+  }
+  for (const item of categories) {
+    item.classList.toggle("selected", !query && item.dataset.category === category);
+  }
+  $("search-header").hidden = !query;
+  $("no-results").hidden = !query || matches > 0;
+  $("query").textContent = searchInput.value.trim();
+}
+
+searchInput.oninput = render;
+window.onhashchange = () => {
+  searchInput.value = "";
+  render();
+  window.scrollTo(0, 0);
+};
+render();
+</script>
+</body>
 </html>

@@ -378,6 +378,13 @@ pub struct Preferences {
     pub network_enforce_tls_localhost: bool,
     pub network_enforce_tls_onion: bool,
     pub network_content_blocking_enabled: bool,
+    /// Block with the full list set (ads and all trackers, Firefox ETP "Strict"). When false,
+    /// only social, cryptomining and fingerprinting trackers are blocked ("Standard").
+    pub network_content_blocking_strict: bool,
+    /// Send `Sec-GPC: 1` and expose `navigator.globalPrivacyControl`.
+    pub network_global_privacy_control: bool,
+    /// Upgrade http navigations to https; a failed upgrade shows an interstitial.
+    pub network_https_only_enabled: bool,
     /// Realtime `AudioContext`s start only after user activation (Firefox/Chrome autoplay policy).
     pub media_autoplay_webaudio_requires_user_activation: bool,
     /// Audible media playback starts only after user activation (Firefox's default policy).
@@ -423,6 +430,22 @@ pub struct Preferences {
     pub session_history_max_length: i64,
     /// The background color of shell's viewport. This will be used by OpenGL's `glClearColor`.
     pub shell_background_color_rgba: [f64; 4],
+    /// Search URL for address bar input that is not a URL, `%s` standing for the terms.
+    pub shell_searchpage: String,
+    /// Whether address bar input that is not a URL is searched for.
+    pub shell_urlbar_search_enabled: bool,
+    /// Whether servoshell reopens the previous windows and tabs on start.
+    pub shell_restore_session: bool,
+    /// The page opened in new windows.
+    pub shell_homepage: String,
+    /// The page opened in new tabs.
+    pub shell_newtab_page: String,
+    /// The page zoom of new tabs, in percent.
+    pub shell_default_zoom_percent: i64,
+    /// Unload background tabs hidden for this long. 0 disables it.
+    pub shell_unload_tabs_after_seconds: i64,
+    /// Unload background tabs while the footprint exceeds this. -1: 1/8 of RAM, 0: off.
+    pub shell_tab_memory_budget_mb: i64,
     pub webgl_testing_context_creation_error: bool,
     /// Maximum number of workers for the main thread pool
     pub thread_pool_workers_max: u64,
@@ -624,6 +647,9 @@ impl Preferences {
             network_enforce_tls_localhost: false,
             network_enforce_tls_onion: false,
             network_content_blocking_enabled: true,
+            network_content_blocking_strict: true,
+            network_global_privacy_control: false,
+            network_https_only_enabled: false,
             media_autoplay_webaudio_requires_user_activation: true,
             media_autoplay_audible_requires_user_activation: true,
             network_http_cache_disabled: false,
@@ -646,6 +672,14 @@ impl Preferences {
             // this at a handful across all tabs; every live document costs a full page of memory.
             session_history_max_length: 1,
             shell_background_color_rgba: [1.0, 1.0, 1.0, 1.0],
+            shell_searchpage: String::new(),
+            shell_urlbar_search_enabled: true,
+            shell_restore_session: true,
+            shell_homepage: String::new(),
+            shell_newtab_page: String::new(),
+            shell_default_zoom_percent: 100,
+            shell_unload_tabs_after_seconds: 30 * 60,
+            shell_tab_memory_budget_mb: -1,
             log_filter: String::new(),
             thread_pool_workers_max: 4,
             thread_pool_async_runtime_workers_max: 6,
@@ -676,6 +710,9 @@ impl Default for Preferences {
     fn default() -> Self {
         let mut preferences = Self::const_default();
         preferences.user_agent = UserAgentPlatform::default().to_user_agent_string();
+        preferences.shell_searchpage = "https://duckduckgo.com/html/?q=%s".into();
+        preferences.shell_homepage = "servo:newtab".into();
+        preferences.shell_newtab_page = "servo:newtab".into();
         if let Ok(proxy_uri) = std::env::var("http_proxy").or_else(|_| std::env::var("HTTP_PROXY"))
         {
             preferences.network_http_proxy_uri = proxy_uri;

@@ -15,6 +15,7 @@ mod disk_cache;
 pub mod embedder;
 pub mod filemanager_thread;
 mod hosts;
+mod https_only;
 pub mod hsts;
 pub mod http_cache;
 pub mod http_loader;

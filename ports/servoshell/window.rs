@@ -159,6 +159,10 @@ impl ServoShellWindow {
         }
 
         let webview = webview_builder.build();
+        let zoom = crate::prefs::default_zoom();
+        if zoom != 1.0 {
+            webview.set_page_zoom(zoom);
+        }
         self.add_webview(webview.clone());
 
         // If `self` is not in `state.windows`, our notify_accessibility_tree_update() will panic.
@@ -431,10 +435,12 @@ impl ServoShellWindow {
             match event {
                 UserInterfaceCommand::Go(location) => {
                     self.set_needs_update();
-                    let Some(url) = location_bar_input_to_url(
-                        &location.clone(),
-                        &state.servoshell_preferences.searchpage,
-                    ) else {
+                    let searchpage = if servo::pref!(shell_urlbar_search_enabled) {
+                        servo::pref!(shell_searchpage)
+                    } else {
+                        String::new()
+                    };
+                    let Some(url) = location_bar_input_to_url(&location, &searchpage) else {
                         warn!("failed to parse location");
                         break;
                     };
@@ -468,7 +474,7 @@ impl ServoShellWindow {
                 },
                 UserInterfaceCommand::NewWebView => {
                     self.set_needs_update();
-                    let url = Url::parse("servo:newtab").expect("Should always be able to parse");
+                    let url = crate::prefs::newtab_url();
                     self.create_and_activate_toplevel_webview(
                         state.clone(),
                         TopLevelWebViewCreationRequest::WithUrl(url),
@@ -517,7 +523,7 @@ impl ServoShellWindow {
                     let url = match &creation_request {
                         TopLevelWebViewCreationRequest::WithUrl(url) => url.clone(),
                         TopLevelWebViewCreationRequest::WithCreateRequest(..) => {
-                            Url::parse("servo:newtab").unwrap()
+                            crate::prefs::homepage_url()
                         },
                     };
                     let platform_window = create_platform_window(url);
@@ -527,7 +533,7 @@ impl ServoShellWindow {
                     let Some(create_platform_window) = create_platform_window else {
                         continue;
                     };
-                    let url = Url::parse("servo:newtab").expect("Should always be able to parse");
+                    let url = crate::prefs::homepage_url();
                     state.open_window(
                         create_platform_window(url.clone()),
                         TopLevelWebViewCreationRequest::WithUrl(url),

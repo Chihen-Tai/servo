@@ -1553,6 +1553,13 @@ async fn http_network_or_cache_fetch(
             .typed_insert::<UserAgent>(context.user_agent.parse().unwrap());
     }
 
+    // <https://privacycg.github.io/gpc-spec/#the-sec-gpc-header-field-for-http-requests>
+    if pref!(network_global_privacy_control) {
+        http_request
+            .headers
+            .insert("Sec-GPC", HeaderValue::from_static("1"));
+    }
+
     // Steps 8.16 to 8.18
     append_cache_data_to_headers(http_request);
 
