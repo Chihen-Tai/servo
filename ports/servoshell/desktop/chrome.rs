@@ -25,7 +25,7 @@ pub(crate) const TAB_STRIP_HEIGHT: f32 = 44.0; // --tab-min-height 36px + 2 * --
 pub(crate) const NAV_BAR_HEIGHT: f32 = 40.0;
 const TAB_MIN_WIDTH: f32 = 76.0;
 const TAB_MAX_WIDTH: f32 = 225.0;
-const BUTTON_SLOT: f32 = 36.0; // 16px icon + 2 * 8px inner + 2 * 2px outer padding
+pub(crate) const BUTTON_SLOT: f32 = 36.0; // 16px icon + 2 * 8px inner + 2 * 2px outer padding
 const FONT_SIZE: f32 = 13.0;
 
 #[derive(Clone, Copy)]
@@ -565,7 +565,8 @@ impl NavBar<'_> {
                 },
             }
 
-            let menu_space = BUTTON_SLOT + 4.0;
+            let downloads_button = crate::desktop::downloads::button_visible(self.state);
+            let menu_space = BUTTON_SLOT * if downloads_button { 2.0 } else { 1.0 } + 4.0;
             let available = (ui.available_width() - menu_space).max(0.0);
             // `toolbarspring`: flex 1, 28px to 112px on each side of the address bar.
             let spring = (available * 0.08).clamp(28.0, 112.0);
@@ -581,6 +582,9 @@ impl NavBar<'_> {
                 self.focus_location,
             );
             ui.add_space(spring);
+            if downloads_button {
+                crate::desktop::downloads::toolbar_button(ui, self.state, window, palette, icons);
+            }
 
             let menu = toolbar_button(ui, palette, &icons.menu, true, "Open application menu");
             Popup::menu(&menu)
@@ -781,6 +785,10 @@ fn app_menu(ui: &mut Ui, state: &RunningAppState, window: &ServoShellWindow) {
     ui.separator();
     if item(ui, "Reopen closed tab", shortcut("⇧⌘T", "Ctrl+Shift+T")) {
         window.queue_user_interface_command(UserInterfaceCommand::ReopenClosedTab);
+    }
+    ui.separator();
+    if item(ui, "Downloads", shortcut("⇧⌘J", "Ctrl+Shift+Y")) {
+        state.downloads.open_panel.set(true);
     }
     ui.separator();
 

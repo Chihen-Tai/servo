@@ -92,6 +92,7 @@ use crate::devtools::{
 use crate::devtools::{
     send_early_httprequest_to_devtools, send_response_to_devtools, send_security_info_to_devtools,
 };
+use crate::download::is_download;
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::FetchParams;
@@ -2365,6 +2366,13 @@ async fn http_network_fetch(
     response.referrer = request.referrer.to_url().cloned();
     response.referrer_policy = request.referrer_policy;
 
+    // A download is streamed to its file by `DownloadTarget`. Keeping a copy of the body here,
+    // or in the HTTP cache, would hold all of it in memory.
+    let streaming_only = is_download(request, &response.status, &response.headers);
+    if streaming_only {
+        request.cache_mode = CacheMode::NoStore;
+    }
+
     let response_body = response.body.clone();
 
     // We're about to spawn a future to be waited on here
@@ -2398,7 +2406,9 @@ async fn http_network_fetch(
     let url1 = request.url();
     let url2 = url1.clone();
 
-    let prealloc_size: usize = if let Some(possible_length) = response_stream
+    let prealloc_size: usize = if streaming_only {
+        0
+    } else if let Some(possible_length) = response_stream
         .headers()
         .get(http::header::CONTENT_LENGTH)
         .and_then(|header_value| header_value.to_str().ok())
@@ -2429,16 +2439,29 @@ async fn http_network_fetch(
                 if cancellation_listener.cancelled() {
                     *response_body_accumulator.lock() = ResponseBody::Done(vec![]);
                     let _ = done_sender.send(Data::Cancelled);
-                    return future::ready(Err(std::io::Error::new(
+                    return future::Either::Left(future::ready(Err(std::io::Error::new(
                         std::io::ErrorKind::Interrupted,
                         "Fetch aborted",
-                    )));
+                    ))));
                 }
                 if let ResponseBody::Receiving(ref mut body) = *response_body_accumulator.lock() {
-                    body.extend_from_slice(&chunk);
+                    if streaming_only {
+                        cancellation_listener.add_download_backlog(chunk.len());
+                    } else {
+                        body.extend_from_slice(&chunk);
+                    }
                     let _ = done_sender.send(Data::Payload(chunk));
                 }
-                future::ready(Ok(response_body_accumulator))
+                if !streaming_only {
+                    return future::Either::Left(future::ready(Ok(response_body_accumulator)));
+                }
+                // Read no further while the file is behind, so a download from a fast network
+                // to a slow disk does not pile up in memory.
+                let listener = cancellation_listener.clone();
+                future::Either::Right(async move {
+                    listener.wait_for_download_backlog().await;
+                    Ok(response_body_accumulator)
+                })
             })
             .and_then(move |complete_response_body| {
                 debug!("successfully finished response for {:?}", url1);

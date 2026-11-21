@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use cookie::Cookie;
 use embedder_traits::{
-    AuthenticationResponse, EmbedderControlId, FilePickerRequest, WebResourceRequest,
-    WebResourceResponseMsg,
+    AuthenticationResponse, DownloadCanceller, DownloadId, DownloadInfo, DownloadUpdate,
+    EmbedderControlId, FilePickerRequest, WebResourceRequest, WebResourceResponseMsg,
 };
 use net_traits::CookieOperationId;
 use servo_base::id::WebViewId;
@@ -39,4 +39,14 @@ pub enum NetToEmbedderMsg {
     EmbedderCookieOperationResponseWithCookies(CookieOperationId, Vec<Cookie<'static>>),
     /// Response to an asynchronous request from SiteDataManager.
     EmbedderCookieOperationResponse(CookieOperationId),
+    /// A response is to be saved to a file. The embedder answers with the path to save it to,
+    /// or `None` to cancel.
+    RequestDownload(
+        WebViewId,
+        DownloadInfo,
+        DownloadCanceller,
+        TokioOneshotSender<Option<PathBuf>>,
+    ),
+    /// Progress or the outcome of an accepted download.
+    DownloadUpdate(DownloadId, DownloadUpdate),
 }

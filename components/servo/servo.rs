@@ -111,8 +111,9 @@ use crate::servo_delegate::{DefaultServoDelegate, ServoDelegate, ServoError};
 use crate::site_data_manager::{CookieOperationResponse, SiteDataManager};
 use crate::webview::{MINIMUM_WEBVIEW_SIZE, WebView, WebViewInner};
 use crate::webview_delegate::{
-    AllowOrDenyRequest, AuthenticationRequest, BluetoothDeviceSelectionRequest, EmbedderControl,
-    FilePicker, NavigationRequest, PermissionRequest, ProtocolHandlerRegistration, WebResourceLoad,
+    AllowOrDenyRequest, AuthenticationRequest, BluetoothDeviceSelectionRequest, DownloadRequest,
+    EmbedderControl, FilePicker, NavigationRequest, PermissionRequest, ProtocolHandlerRegistration,
+    WebResourceLoad,
 };
 
 #[cfg(all(
@@ -516,6 +517,20 @@ impl ServoInner {
                         .delegate()
                         .request_authentication(webview, authentication_request);
                 }
+            },
+            NetToEmbedderMsg::RequestDownload(webview_id, info, canceller, response_sender) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    let request = DownloadRequest::new(
+                        info,
+                        canceller,
+                        response_sender,
+                        self.servo_errors.sender(),
+                    );
+                    webview.delegate().request_download(webview, request);
+                }
+            },
+            NetToEmbedderMsg::DownloadUpdate(id, update) => {
+                self.delegate.borrow().notify_download_update(id, update);
             },
             NetToEmbedderMsg::EmbedderCookieOperationResponseWithCookies(operation_id, cookies) => {
                 self.site_data_manager.handle_cookie_response(

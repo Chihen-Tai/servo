@@ -30,12 +30,13 @@ use log::{error, info, warn};
 use servo::GamepadIndex;
 use servo::{
     AllowOrDenyRequest, AuthenticationRequest, BluetoothDeviceSelectionRequest, CSSPixel,
-    ConsoleLogLevel, CreateNewWebViewRequest, DeviceIntPoint, DeviceIntSize, EmbedderControl,
-    EmbedderControlId, EventLoopWaker, GenericSender, InputEvent, InputEventId, InputEventResult,
-    JSValue, LoadStatus, PermissionRequest, PrefValue, Preferences, ScreenshotCaptureError, Servo,
-    ServoDelegate, ServoError, UserContentManager, WebDriverCommandMsg, WebDriverJSResult,
-    WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand, WebDriverSenders,
-    WebView, WebViewDelegate, WebViewId,
+    ConsoleLogLevel, CreateNewWebViewRequest, DeviceIntPoint, DeviceIntSize, DownloadId,
+    DownloadRequest, DownloadUpdate, EmbedderControl, EmbedderControlId, EventLoopWaker,
+    GenericSender, InputEvent, InputEventId, InputEventResult, JSValue, LoadStatus,
+    PermissionRequest, PrefValue, Preferences, ScreenshotCaptureError, Servo, ServoDelegate,
+    ServoError, UserContentManager, WebDriverCommandMsg, WebDriverJSResult, WebDriverLoadStatus,
+    WebDriverLoadStatusMessage, WebDriverScriptCommand, WebDriverSenders, WebView, WebViewDelegate,
+    WebViewId,
 };
 use url::Url;
 
@@ -44,6 +45,7 @@ use url::Url;
     not(any(target_os = "android", target_env = "ohos"))
 ))]
 pub(crate) use crate::desktop::gamepad::ServoshellGamepadDelegate;
+use crate::downloads::Downloads;
 use crate::prefs::{EXPERIMENTAL_PREFS, ServoShellPreferences};
 use crate::session::{Session, SessionTab, SessionWindow};
 use crate::webdriver::WebDriverEmbedderControls;
@@ -432,6 +434,9 @@ pub(crate) struct RunningAppState {
     /// The currently focused [`ServoShellWindow`], if one is focused.
     focused_window: RefCell<Option<Rc<ServoShellWindow>>>,
 
+    /// The downloads of this session and the saved list.
+    pub(crate) downloads: Rc<Downloads>,
+
     /// Whether accessibility is active in servoshell.
     ///
     /// Set by the platform via AccessKit, and forwarded to existing and new WebViews via
@@ -453,7 +458,11 @@ impl RunningAppState {
         ))]
         gamepad_delegate: Option<Rc<ServoshellGamepadDelegate>>,
     ) -> Self {
-        servo.set_delegate(Rc::new(ServoShellServoDelegate));
+        let downloads = Downloads::new(
+            servoshell_preferences.download_dir.clone(),
+            servoshell_preferences.downloads_file.clone(),
+        );
+        servo.set_delegate(Rc::new(ServoShellServoDelegate(downloads.clone())));
 
         let webdriver_receiver = servoshell_preferences.webdriver_port.get().map(|port| {
             let (embedder_sender, embedder_receiver) = unbounded();
@@ -493,6 +502,7 @@ impl RunningAppState {
             user_content_manager,
             experimental_preferences_enabled,
             accessibility_active: Cell::new(false),
+            downloads,
         }
     }
 
@@ -870,6 +880,7 @@ impl RunningAppState {
         self.handle_webdriver_messages(create_platform_window);
 
         self.servo.spin_event_loop();
+        self.downloads.after_spin(&self.windows.borrow());
 
         for window in self.windows.borrow().iter() {
             window.update_and_request_repaint_if_necessary(self);
@@ -1152,6 +1163,11 @@ impl WebViewDelegate for RunningAppState {
             .show_http_authentication_dialog(webview.id(), authentication_request);
     }
 
+    fn request_download(&self, webview: WebView, request: DownloadRequest) {
+        let private = self.window_for_webview(&webview).is_private();
+        self.downloads.accept(request, private);
+    }
+
     fn request_create_new(&self, parent_webview: WebView, request: CreateNewWebViewRequest) {
         let window = self.window_for_webview(&parent_webview);
 
@@ -1314,8 +1330,12 @@ impl WebViewDelegate for RunningAppState {
     }
 }
 
-struct ServoShellServoDelegate;
+struct ServoShellServoDelegate(Rc<Downloads>);
 impl ServoDelegate for ServoShellServoDelegate {
+    fn notify_download_update(&self, id: DownloadId, update: DownloadUpdate) {
+        self.0.update(id, update);
+    }
+
     fn notify_devtools_server_started(&self, port: u16, _token: String) {
         info!("Devtools Server running on port {port}");
     }

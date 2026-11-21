@@ -20,7 +20,9 @@ use malloc_size_of_derive::MallocSizeOf;
 use net_traits::blob_url_store::{BlobTokenCommunicator, parse_blob_url};
 use net_traits::filemanager_thread::FileTokenCheck;
 use net_traits::pub_domains::public_suffix_list_size_of;
-use net_traits::request::{Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId};
+use net_traits::request::{
+    Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId, RequestMode,
+};
 use net_traits::response::{Response, ResponseInit};
 use net_traits::{
     AsyncRuntime, CookieData, CookieSource, CoreResourceMsg, CoreResourceThread,
@@ -53,6 +55,7 @@ use crate::connector::{
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
+use crate::download::DownloadTarget;
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::{FetchParams, SharedPreloadedResources};
@@ -400,10 +403,45 @@ impl ResourceChannelManager {
                 FetchChannels::ResponseMsg(sender) => {
                     let cancellation_listener =
                         self.get_or_create_cancellation_listener(request_builder.id);
+                    if request_builder.mode == RequestMode::Navigate {
+                        let target = DownloadTarget::new(
+                            Some(sender),
+                            None,
+                            http_state.embedder_proxy.clone(),
+                            cancellation_listener.clone(),
+                        );
+                        self.resource_manager.fetch(
+                            request_builder,
+                            None,
+                            target,
+                            http_state,
+                            cancellation_listener,
+                            protocols,
+                        );
+                    } else {
+                        self.resource_manager.fetch(
+                            request_builder,
+                            None,
+                            sender,
+                            http_state,
+                            cancellation_listener,
+                            protocols,
+                        );
+                    }
+                },
+                FetchChannels::Download(download_attribute) => {
+                    let cancellation_listener =
+                        self.get_or_create_cancellation_listener(request_builder.id);
+                    let target = DownloadTarget::new(
+                        None,
+                        download_attribute,
+                        http_state.embedder_proxy.clone(),
+                        cancellation_listener.clone(),
+                    );
                     self.resource_manager.fetch(
                         request_builder,
                         None,
-                        sender,
+                        target,
                         http_state,
                         cancellation_listener,
                         protocols,
@@ -473,14 +511,31 @@ impl ResourceChannelManager {
             CoreResourceMsg::FetchRedirect(request_builder, res_init, sender) => {
                 let cancellation_listener =
                     self.get_or_create_cancellation_listener(request_builder.id);
-                self.resource_manager.fetch(
-                    request_builder,
-                    Some(res_init),
-                    sender,
-                    http_state,
-                    cancellation_listener,
-                    protocols,
-                )
+                if request_builder.mode == RequestMode::Navigate {
+                    let target = DownloadTarget::new(
+                        Some(sender),
+                        None,
+                        http_state.embedder_proxy.clone(),
+                        cancellation_listener.clone(),
+                    );
+                    self.resource_manager.fetch(
+                        request_builder,
+                        Some(res_init),
+                        target,
+                        http_state,
+                        cancellation_listener,
+                        protocols,
+                    )
+                } else {
+                    self.resource_manager.fetch(
+                        request_builder,
+                        Some(res_init),
+                        sender,
+                        http_state,
+                        cancellation_listener,
+                        protocols,
+                    )
+                }
             },
             CoreResourceMsg::SetCookieForUrl(request, cookie, source, sender) => {
                 self.resource_manager.set_cookie_for_url(

@@ -451,6 +451,14 @@ impl HeadedWindow {
             .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'P', || {
                 window.queue_user_interface_command(UserInterfaceCommand::NewPrivateWindow);
             })
+            .shortcut(
+                CMD_OR_CONTROL | Modifiers::SHIFT,
+                if cfg!(target_os = "macos") { 'J' } else { 'Y' },
+                || {
+                    state.downloads.open_panel.set(true);
+                    window.set_needs_update();
+                },
+            )
             .shortcut(CMD_OR_CONTROL, 'N', || {
                 window.queue_user_interface_command(UserInterfaceCommand::NewWindow(
                     TopLevelWebViewCreationRequest::WithUrl(crate::prefs::homepage_url()),
@@ -596,7 +604,10 @@ impl HeadedWindow {
             WindowEvent::KeyboardInput {
                 event: ref key_event,
                 ..
-            } => Some(keyboard_event_from_winit(key_event, self.modifiers_state.get())),
+            } => Some(keyboard_event_from_winit(
+                key_event,
+                self.modifiers_state.get(),
+            )),
             _ => None,
         };
         if let Some(keyboard_event) = keyboard_event &&
