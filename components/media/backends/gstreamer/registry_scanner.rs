@@ -253,11 +253,37 @@ impl GStreamerRegistryScanner {
         }
 
         if (is_matroska_supported || self.is_container_type_supported("video/mp4")) &&
-            has_element_for_media_type(&video_decoder_factories, "video/x-av1")
+            has_av1_decoder(&video_decoder_factories)
         {
             self.supported_codecs.insert("av01*");
         }
     }
+}
+
+/// `vtdec`/`vtdec_hw` advertise AV1 whether or not VideoToolbox can decode it; Apple
+/// silicon before M3 cannot.
+fn has_av1_decoder(factories: &glib::List<gstreamer::ElementFactory>) -> bool {
+    let caps = gstreamer::Caps::new_empty_simple("video/x-av1");
+    factories.iter().any(|factory| {
+        factory.can_sink_any_caps(&caps) &&
+            (!gstreamer::prelude::GstObjectExt::name(factory).starts_with("vtdec") ||
+                videotoolbox_decodes_av1())
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn videotoolbox_decodes_av1() -> bool {
+    #[link(name = "VideoToolbox", kind = "framework")]
+    unsafe extern "C" {
+        fn VTIsHardwareDecodeSupported(codec_type: u32) -> u8;
+    }
+    // kCMVideoCodecType_AV1
+    unsafe { VTIsHardwareDecodeSupported(u32::from_be_bytes(*b"av01")) != 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn videotoolbox_decodes_av1() -> bool {
+    false
 }
 
 fn has_element_for_media_type(
