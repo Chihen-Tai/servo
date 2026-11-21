@@ -39,6 +39,8 @@ icons! {
     globe => "defaultFavicon",
     page => "page-portrait",
     private => "indicator-private-browsing",
+    bookmark => "bookmark",
+    bookmark_hollow => "bookmark-hollow",
 }
 
 /// Pixels per CSS pixel the icons are rendered at; sharp on 2x displays, filtered down on 1x.

@@ -97,6 +97,8 @@ pub(crate) struct ServoShellPreferences {
     /// Where to save the open windows and tabs, to restore them on the next start. `None`
     /// disables both saving and restoring.
     pub session_file: Option<PathBuf>,
+    /// The history and bookmarks database. `None` keeps no history.
+    pub places_file: Option<PathBuf>,
     /// Whether the first window uses private browsing.
     pub private_window: bool,
     /// Where to load userscripts from, if any.
@@ -140,6 +142,7 @@ impl Default for ServoShellPreferences {
             unload_tabs_after: Some(std::time::Duration::from_secs(30 * 60)),
             tab_memory_budget: default_tab_memory_budget(),
             session_file: None,
+            places_file: None,
             private_window: false,
             userscripts_directory: None,
             user_stylesheets: Default::default(),
@@ -780,6 +783,10 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
     let servoshell_preferences = ServoShellPreferences {
         url: Some(cmd_args.url.unwrap_or_else(|| "servo:newtab".into())),
         session_file,
+        places_file: config_dir
+            .as_ref()
+            .filter(|_| !temporary_storage)
+            .map(|config_dir| config_dir.join("places.sqlite")),
         private_window: cmd_args.private_window,
         no_native_titlebar: cmd_args.no_native_titlebar,
         device_pixel_ratio_override: cmd_args.device_pixel_ratio,

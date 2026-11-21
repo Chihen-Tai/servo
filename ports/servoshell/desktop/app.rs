@@ -82,6 +82,9 @@ impl App {
 
     /// Initialize Application once event loop start running.
     pub fn init(&mut self, active_event_loop: Option<&ActiveEventLoop>) {
+        if let Some(path) = &self.servoshell_preferences.places_file {
+            crate::places::init(path.clone(), self.waker.clone());
+        }
         let mut protocol_registry = ProtocolRegistry::default();
         let _ = protocol_registry.register(
             "urlinfo",
@@ -214,6 +217,9 @@ impl App {
 
         let create_platform_window = |url: Url| self.create_platform_window(url, active_event_loop);
         if !state.spin_event_loop(Some(&create_platform_window)) {
+            if let Some(places) = crate::places::get() {
+                places.shutdown();
+            }
             self.state = AppState::Teardown(state.clone());
             return false;
         }
