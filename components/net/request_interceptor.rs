@@ -82,6 +82,10 @@ impl RequestInterceptor {
                     break;
                 },
                 WebResourceResponseMsg::DoNotIntercept => break,
+                WebResourceResponseMsg::ContinueWithHeaders(headers) => {
+                    request.headers = headers;
+                    break;
+                },
             }
         }
     }

@@ -351,6 +351,16 @@ impl WebResourceLoad {
         &self.request
     }
 
+    /// Let this load go to the network with `headers` as its request headers.
+    pub fn continue_with_headers(mut self, headers: http::HeaderMap) {
+        if let Err(error) = self
+            .responder
+            .send(WebResourceResponseMsg::ContinueWithHeaders(headers))
+        {
+            self.error_sender.raise_response_send_error(error);
+        }
+    }
+
     /// Intercept this [`WebResourceLoad`] and control the response via the returned
     /// [`InterceptedWebResourceLoad`].
     pub fn intercept(mut self, response: WebResourceResponse) -> InterceptedWebResourceLoad {

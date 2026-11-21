@@ -642,6 +642,10 @@ impl ResourceThreads {
         let _ = receiver.recv();
     }
 
+    pub fn delete_cookie(&self, url: ServoUrl, name: String) {
+        let _ = self.core_thread.send(CoreResourceMsg::DeleteCookie(url, name));
+    }
+
     pub fn cookies_for_url(&self, url: ServoUrl, source: CookieSource) -> Vec<Cookie<'static>> {
         let (sender, receiver) = generic_channel::channel().unwrap();
         let _ = self

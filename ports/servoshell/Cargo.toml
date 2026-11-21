@@ -84,6 +84,7 @@ webxr = ["servo/webxr"]
 accesskit = { workspace = true }
 bpaf = { workspace = true, features = ["derive"] }
 cfg-if = { workspace = true }
+cookie = { workspace = true }
 crossbeam-channel = { workspace = true }
 dpi = { workspace = true }
 euclid = { workspace = true }

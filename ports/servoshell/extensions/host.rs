@@ -110,6 +110,16 @@ struct Alarm {
     period_minutes: Option<f64>,
 }
 
+/// A load held for blocking webRequest listeners.
+struct BlockedLoad {
+    load: servo::WebResourceLoad,
+    details: Value,
+    /// The event whose answers are awaited.
+    event: &'static str,
+    /// Request headers set by an `onBeforeSendHeaders` listener.
+    headers: Option<Vec<Value>>,
+}
+
 struct WebRequestListener {
     ext: String,
     /// The listener's id in its background page (`api.js`), so only listeners whose filter
@@ -151,7 +161,7 @@ struct Host {
     /// Per extension: how many listeners its background page has per event. They stay while it
     /// is suspended, and an event with listeners wakes it, as Chrome does for service workers.
     background_listeners: RefCell<HashMap<String, HashMap<String, usize>>>,
-    blocked_loads: RefCell<HashMap<u64, servo::WebResourceLoad>>,
+    blocked_loads: RefCell<HashMap<u64, BlockedLoad>>,
     dnr: RefCell<HashMap<String, DnrState>>,
     /// Extensions installed or updated since start, for `runtime.onInstalled`.
     installed: RefCell<HashMap<String, &'static str>>,
@@ -1295,10 +1305,7 @@ impl Host {
             "commands.getAll" => ok(Value::Array(super::with(|e| e.get(ext).map(|x| x.manifest.commands.iter().map(|(name, c)| json!({"name": name, "description": c.description, "shortcut": c.suggested_key_mac.clone().or(c.suggested_key_default.clone()).unwrap_or_default()})).collect::<Vec<_>>())).flatten().unwrap_or_default())),
             "webNavigation.getFrame" => ok(json!({"errorOccurred": false, "url": self.webview_for_tab(arg(0)["tabId"].as_i64().unwrap_or(-1)).and_then(|(_, w)| w.url()).map(|u| u.to_string()), "parentFrameId": -1, "frameId": 0})),
             "webNavigation.getAllFrames" => ok(json!([{"errorOccurred": false, "url": self.webview_for_tab(arg(0)["tabId"].as_i64().unwrap_or(-1)).and_then(|(_, w)| w.url()).map(|u| u.to_string()), "parentFrameId": -1, "frameId": 0, "processId": 0}])),
-            "cookies.get" | "cookies.getAll" | "cookies.set" | "cookies.remove" => {
-                // ponytail: Servo exposes no cookie store to the embedder yet.
-                ok(if api == "cookies.getAll" { json!([]) } else { Value::Null })
-            },
+            "cookies.get" | "cookies.getAll" | "cookies.set" | "cookies.remove" => Some(self.cookies_call(ext, api, &arg(0))),
             "offscreen.createDocument" => {
                 let url = self.resolve_url(ext, arg(0)["url"].as_str().unwrap_or_default());
                 if self.offscreen.borrow().contains_key(ext) {
@@ -1937,22 +1944,182 @@ impl Host {
     }
 
     fn web_request_response(&self, request: u64, response: &Value) {
-        let Some(load) = self.blocked_loads.borrow_mut().remove(&request) else { return };
+        let Some(mut blocked) = self.blocked_loads.borrow_mut().remove(&request) else { return };
         // Several listeners may answer one request: the first cancel or redirect wins.
         let pending_left = self.pending.borrow_mut().remove(&request);
         let cancel = response["cancel"].as_bool() == Some(true);
         let redirect = response["redirectUrl"].as_str().and_then(|u| Url::parse(u).ok());
         if cancel {
-            let url = load_url(&load);
-            load.intercept(servo::WebResourceResponse::new(url)).cancel();
-        } else if let Some(redirect) = redirect {
-            serve_redirect(load, redirect);
-        } else if let Some(mut pending) = pending_left {
+            let url = load_url(&blocked.load);
+            blocked.load.intercept(servo::WebResourceResponse::new(url)).cancel();
+            return;
+        }
+        if let Some(redirect) = redirect.filter(|_| blocked.event == "onBeforeRequest") {
+            serve_redirect(blocked.load, redirect);
+            return;
+        }
+        if let Some(headers) = response["requestHeaders"].as_array().filter(|_| blocked.event == "onBeforeSendHeaders") {
+            blocked.headers = Some(headers.clone());
+        }
+        if let Some(mut pending) = pending_left {
             pending.outstanding = pending.outstanding.saturating_sub(1);
             if pending.outstanding > 0 {
-                self.blocked_loads.borrow_mut().insert(request, load);
+                self.blocked_loads.borrow_mut().insert(request, blocked);
                 self.pending.borrow_mut().insert(request, pending);
+                return;
             }
+        }
+        self.advance_web_request(request, blocked);
+    }
+
+    /// The listeners of `event` whose filter matches: per extension, their ids and whether any
+    /// is blocking.
+    fn web_request_listeners(&self, event: &str, url: &Url, kind: &str) -> Vec<(String, Vec<u64>, bool)> {
+        let mut listeners: Vec<(String, Vec<u64>, bool)> = vec![];
+        for l in self.web_request.borrow().iter() {
+            if l.event != event ||
+                !l.urls.iter().any(|p| p.matches(url)) ||
+                !l.types.as_ref().is_none_or(|t| t.iter().any(|t| t == kind)) ||
+                !super::with(|e| e.get(&l.ext).is_some_and(|x| x.has_host_permission(url))).unwrap_or(false)
+            {
+                continue;
+            }
+            match listeners.iter_mut().find(|(ext, ..)| *ext == l.ext) {
+                Some((_, lids, blocking)) => {
+                    lids.push(l.lid);
+                    *blocking |= l.blocking;
+                },
+                None => listeners.push((l.ext.clone(), vec![l.lid], l.blocking)),
+            }
+        }
+        listeners
+    }
+
+    /// Fire `event` for a load. Returns it back when no blocking listener holds it.
+    fn fire_web_request(&self, request: u64, mut blocked: BlockedLoad, event: &'static str) -> Option<BlockedLoad> {
+        let url = load_url(&blocked.load);
+        let kind = blocked.details["type"].as_str().unwrap_or_default().to_owned();
+        let listeners = self.web_request_listeners(event, &url, &kind);
+        if listeners.is_empty() {
+            return Some(blocked);
+        }
+        let mut details = blocked.details.clone();
+        details["timeStamp"] = json!(now_ms());
+        if event != "onBeforeRequest" {
+            let headers = blocked.headers.clone().unwrap_or_else(|| {
+                blocked.load.request().headers.iter().map(|(n, v)| json!({"name": n.as_str(), "value": v.to_str().unwrap_or_default()})).collect()
+            });
+            details["requestHeaders"] = Value::Array(headers);
+        }
+        let name = format!("webRequest.{event}");
+        let mut blocking = 0;
+        for (ext, lids, is_blocking) in &listeners {
+            // onSendHeaders is informational only, as in Chrome.
+            let is_blocking = &(*is_blocking && event != "onSendHeaders");
+            let payload = json!({"type": if *is_blocking { "webRequest" } else { "event" }, "requestId": request, "name": name, "args": [details], "details": details, "listeners": lids}).to_string();
+            if self.send_to_background(ext, payload) {
+                blocking += usize::from(*is_blocking);
+            }
+        }
+        if blocking == 0 {
+            return Some(blocked);
+        }
+        blocked.event = event;
+        self.pending.borrow_mut().insert(request, PendingReply { to: ReplyTo::WebRequest(request), outstanding: blocking, deadline: Instant::now() + Duration::from_secs(2), results: vec![], mv2_results: false });
+        super::wake_after(Duration::from_millis(2010));
+        self.blocked_loads.borrow_mut().insert(request, blocked);
+        None
+    }
+
+    /// Move a load that blocking listeners let through to its next event, or send it.
+    fn advance_web_request(&self, request: u64, blocked: BlockedLoad) {
+        let blocked = match blocked.event {
+            "onBeforeRequest" => match self.fire_web_request(request, blocked, "onBeforeSendHeaders") {
+                Some(blocked) => blocked,
+                None => return,
+            },
+            _ => blocked,
+        };
+        let Some(blocked) = self.fire_web_request(request, blocked, "onSendHeaders") else {
+            return;
+        };
+        let Some(headers) = blocked.headers else {
+            return; // Dropping the load lets it go unchanged.
+        };
+        let mut map = headers::HeaderMap::new();
+        for header in headers {
+            let name = headers::HeaderName::from_bytes(header["name"].as_str().unwrap_or_default().as_bytes());
+            let value = headers::HeaderValue::from_str(header["value"].as_str().unwrap_or_default());
+            if let (Ok(name), Ok(value)) = (name, value) {
+                map.append(name, value);
+            }
+        }
+        blocked.load.continue_with_headers(map);
+    }
+
+    // ---- cookies ----
+
+    /// `cookies.get/getAll/set/remove` on the normal (non-private) cookie store, for URLs the
+    /// extension has host permission for.
+    // ponytail: synchronous IPC to the resource thread, and getAll needs a `url` or `domain`
+    // (net has no "all cookies" query for the embedder); no `onChanged`, no private store.
+    fn cookies_call(&self, ext: &str, api: &str, details: &Value) -> Result<Value, String> {
+        let url = details["url"].as_str().map(str::to_owned).or_else(|| {
+            details["domain"].as_str().map(|d| format!("https://{}/", d.trim_start_matches('.')))
+        });
+        let Some(url) = url.and_then(|u| Url::parse(&u).ok()) else {
+            return if api == "cookies.getAll" { Ok(json!([])) } else { Err("No url given".into()) };
+        };
+        if !super::with(|e| e.get(ext).is_some_and(|x| x.has_host_permission(&url))).unwrap_or(false) {
+            return Err(format!("No host permissions for cookies at url: \"{url}\"."));
+        }
+        let app = self.app().ok_or("no browser")?;
+        let manager = app.servo().site_data_manager();
+        let name = details["name"].as_str();
+        let to_json = |c: &cookie::Cookie<'static>| {
+            json!({
+                "name": c.name(), "value": c.value(),
+                "domain": c.domain().map(str::to_owned).unwrap_or_else(|| url.host_str().unwrap_or_default().to_owned()),
+                "hostOnly": c.domain().is_none(), "path": c.path().unwrap_or("/"),
+                "secure": c.secure().unwrap_or(false), "httpOnly": c.http_only().unwrap_or(false),
+                "sameSite": match c.same_site() { Some(cookie::SameSite::Strict) => "strict", Some(cookie::SameSite::Lax) => "lax", Some(cookie::SameSite::None) => "no_restriction", None => "unspecified" },
+                "session": c.expires_datetime().is_none(),
+                "expirationDate": c.expires_datetime().map(|t| t.unix_timestamp() as f64),
+                "storeId": "0",
+            })
+        };
+        let cookies = || manager.cookies_for_url(url.clone(), servo::CookieSource::HTTP);
+        match api {
+            "cookies.get" => Ok(cookies().iter().find(|c| Some(c.name()) == name).map(to_json).unwrap_or(Value::Null)),
+            "cookies.getAll" => Ok(Value::Array(cookies().iter().filter(|c| name.is_none_or(|n| n == c.name())).map(to_json).collect())),
+            _ => {
+                let name = name.unwrap_or_default().to_owned();
+                let mut cookie = cookie::Cookie::new(name, details["value"].as_str().unwrap_or_default().to_owned());
+                cookie.set_path(details["path"].as_str().unwrap_or("/").to_owned());
+                if let Some(domain) = details["domain"].as_str() {
+                    cookie.set_domain(domain.to_owned());
+                }
+                cookie.set_secure(details["secure"].as_bool());
+                cookie.set_http_only(details["httpOnly"].as_bool());
+                cookie.set_same_site(match details["sameSite"].as_str() {
+                    Some("strict") => Some(cookie::SameSite::Strict),
+                    Some("lax") => Some(cookie::SameSite::Lax),
+                    Some("no_restriction") => Some(cookie::SameSite::None),
+                    _ => None,
+                });
+                if api == "cookies.remove" {
+                    manager.delete_cookie(url.clone(), cookie.name().to_owned());
+                    return Ok(json!({"url": url.as_str(), "name": cookie.name(), "storeId": "0"}));
+                }
+                if let Some(seconds) = details["expirationDate"].as_f64() {
+                    if let Ok(time) = cookie::time::OffsetDateTime::from_unix_timestamp(seconds as i64) {
+                        cookie.set_expires(time);
+                    }
+                }
+                let result = to_json(&cookie);
+                manager.set_cookie_for_url(url.clone(), cookie, None);
+                Ok(result)
+            },
         }
     }
 
@@ -2331,8 +2498,8 @@ fn resource_type(destination: servo::Destination, main_frame: bool) -> &'static 
     }
 }
 
-/// `load_web_resource` for tabs: run blocking `webRequest.onBeforeRequest` listeners.
-/// Returns the load back when nothing intercepts it.
+/// `load_web_resource` for tabs: run webRequest `onBeforeRequest`, `onBeforeSendHeaders` and
+/// `onSendHeaders` listeners. Returns the load back when nothing holds or changes it.
 pub(crate) fn web_request(webview: &WebView, load: servo::WebResourceLoad) -> Option<servo::WebResourceLoad> {
     let host = host();
     if host.web_request.borrow().is_empty() {
@@ -2343,27 +2510,6 @@ pub(crate) fn web_request(webview: &WebView, load: servo::WebResourceLoad) -> Op
         return Some(load);
     }
     let kind = resource_type(load.request().destination, load.request().is_for_main_frame);
-    // Per extension: the matching listeners and whether any of them is blocking.
-    let mut listeners: Vec<(String, Vec<u64>, bool)> = vec![];
-    for l in host.web_request.borrow().iter() {
-        if l.event != "onBeforeRequest" ||
-            !l.urls.iter().any(|p| p.matches(&url)) ||
-            !l.types.as_ref().is_none_or(|t| t.iter().any(|t| t == kind)) ||
-            !super::with(|e| e.get(&l.ext).is_some_and(|x| x.has_host_permission(&url))).unwrap_or(false)
-        {
-            continue;
-        }
-        match listeners.iter_mut().find(|(ext, ..)| *ext == l.ext) {
-            Some((_, lids, blocking)) => {
-                lids.push(l.lid);
-                *blocking |= l.blocking;
-            },
-            None => listeners.push((l.ext.clone(), vec![l.lid], l.blocking)),
-        }
-    }
-    if listeners.is_empty() {
-        return Some(load);
-    }
     let request = host.next();
     let tab_id = host.tab_id(webview.id());
     // Servo does not say which frame a request comes from: subresources are attributed to the
@@ -2380,19 +2526,48 @@ pub(crate) fn web_request(webview: &WebView, load: servo::WebResourceLoad) -> Op
         "documentUrl": load.request().referrer_url.as_ref().map(|u| u.as_str()),
         "initiator": load.request().referrer_url.as_ref().map(|u| u.origin().ascii_serialization().into_owned()),
     });
-    let mut blocking = 0;
-    for (ext, lids, is_blocking) in &listeners {
-        let payload = json!({"type": if *is_blocking { "webRequest" } else { "event" }, "requestId": request, "name": "webRequest.onBeforeRequest", "args": [details], "details": details, "listeners": lids}).to_string();
-        if !host.send_to_background(ext, payload) {
-            continue;
-        }
-        blocking += usize::from(*is_blocking);
+    let blocked = BlockedLoad { load, details, event: "onBeforeRequest", headers: None };
+    let blocked = host.fire_web_request(request, blocked, "onBeforeRequest")?;
+    let blocked = host.fire_web_request(request, blocked, "onBeforeSendHeaders")?;
+    let blocked = host.fire_web_request(request, blocked, "onSendHeaders")?;
+    Some(blocked.load)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use url::Url;
+
+    use super::{menu_item_applies, shortcut_matches};
+
+    #[test]
+    fn shortcuts() {
+        use servo::Modifiers as M;
+        let ctrl = if cfg!(target_os = "macos") { M::META } else { M::CONTROL };
+        assert!(shortcut_matches("Ctrl+Shift+Y", "KeyY", ctrl | M::SHIFT));
+        assert!(!shortcut_matches("Ctrl+Shift+Y", "KeyY", ctrl));
+        assert!(!shortcut_matches("Ctrl+Shift+Y", "KeyU", ctrl | M::SHIFT));
+        assert!(shortcut_matches("Alt+Comma", "Comma", M::ALT));
+        assert!(shortcut_matches("Alt+Shift+1", "Digit1", M::ALT | M::SHIFT));
+        assert!(shortcut_matches("MacCtrl+Up", "ArrowUp", M::CONTROL));
+        assert!(!shortcut_matches("Alt+Comma", "Comma", M::ALT | M::SHIFT));
     }
-    if blocking == 0 {
-        return Some(load);
+
+    #[test]
+    fn menu_items() {
+        let page = Url::parse("https://example.com/a").unwrap();
+        let link = Url::parse("https://other.org/x").unwrap();
+        let plain = json!({"id": "a", "title": "A"});
+        assert!(menu_item_applies(&plain, &["all", "page"], Some(&page), None));
+        assert!(!menu_item_applies(&plain, &["all", "link"], Some(&page), Some(&link)));
+        let links = json!({"id": "b", "contexts": ["link"], "targetUrlPatterns": ["https://other.org/*"]});
+        assert!(menu_item_applies(&links, &["all", "link"], Some(&page), Some(&link)));
+        let elsewhere = json!({"id": "c", "contexts": ["link"], "targetUrlPatterns": ["https://nope.net/*"]});
+        assert!(!menu_item_applies(&elsewhere, &["all", "link"], Some(&page), Some(&link)));
+        let doc = json!({"id": "d", "contexts": ["all"], "documentUrlPatterns": ["https://example.com/*"]});
+        assert!(menu_item_applies(&doc, &["all", "page"], Some(&page), None));
+        assert!(!menu_item_applies(&doc, &["all", "page"], Some(&link), None));
+        assert!(!menu_item_applies(&json!({"id": "e", "parentId": "a"}), &["all", "page"], Some(&page), None));
+        assert!(!menu_item_applies(&json!({"id": "f", "visible": false}), &["all", "page"], Some(&page), None));
     }
-    host.pending.borrow_mut().insert(request, PendingReply { to: ReplyTo::WebRequest(request), outstanding: blocking, deadline: Instant::now() + Duration::from_secs(2), results: vec![], mv2_results: false });
-    super::wake_after(Duration::from_millis(2010));
-    host.blocked_loads.borrow_mut().insert(request, load);
-    None
 }

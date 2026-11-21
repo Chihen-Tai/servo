@@ -10027,6 +10027,7 @@ dependencies = [
  "base64 0.23.1",
  "bpaf",
  "cfg-if",
+ "cookie 0.18.2",
  "crossbeam-channel",
  "dirs",
  "dpi",
