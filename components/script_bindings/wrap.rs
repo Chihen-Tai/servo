@@ -89,11 +89,16 @@ unsafe fn wrap_object(
                     true,
                 ));
             } else {
+                // Same-realm given prototypes only (HTML documents get HTMLDocument's).
+                let proto = given_proto
+                    .map(|given| *given)
+                    .filter(|given| get_context_realm(cx.raw_cx()) == get_object_realm(*given))
+                    .unwrap_or(canonical_proto.get());
                 rval.set(NewProxyObject(
                     cx,
                     handler,
                     Handle::undefined(),
-                    canonical_proto.get(),
+                    proto,
                     ptr::null(),
                     false,
                 ));

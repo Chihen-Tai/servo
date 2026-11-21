@@ -4687,6 +4687,20 @@ impl Document {
         image_cache: StdArc<dyn ImageCache>,
     ) -> DomRoot<Document> {
         let timeline = DocumentTimeline::new(cx, window);
+        // HTML documents are `HTMLDocument`s: `document instanceof HTMLDocument` must hold
+        // (uBlock Origin and other scripts test it). Servo has one `Document` struct, so it
+        // only gets the interface's prototype.
+        rooted!(&in(cx) let mut html_proto = std::ptr::null_mut::<js::jsapi::JSObject>());
+        let proto = match (proto, &doctype) {
+            (None, IsHTMLDocument::HTMLDocument) => {
+                rooted!(&in(cx) let global = script_bindings::reflector::DomObject::reflector(window).get_jsobject().get());
+                crate::dom::bindings::codegen::Bindings::HTMLDocumentBinding::HTMLDocument_Binding::GetProtoObject::<
+                    crate::DomTypeHolder,
+                >(cx, global.handle(), html_proto.handle_mut());
+                Some(html_proto.handle())
+            },
+            (proto, _) => proto,
+        };
         let document = reflect_dom_object_with_proto(
             cx,
             Box::new(Document::new_inherited(
