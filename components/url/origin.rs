@@ -186,6 +186,12 @@ impl ImmutableOrigin {
                 return true;
             }
 
+            // 7. If origin’s scheme is one which the user agent considers to be authenticated,
+            // return "Potentially Trustworthy". Extension packages are local and signed.
+            if scheme == "chrome-extension" || scheme == "moz-extension" {
+                return true;
+            }
+
             // 6. If origin’s scheme is "file", return "Potentially Trustworthy".
             // NOTE: The comment at Step 1 explains why this is unreachable here.
             debug_assert_ne!(scheme, "file", "File URLs don't have a tuple origin");
