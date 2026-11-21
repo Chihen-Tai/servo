@@ -9691,18 +9691,41 @@ class GlobalGenRoots():
 
         typeIdCode = []
 
+        # The type id of every concrete interface, keyed by top type, so that `type_id()` can
+        # answer from the prototype id cached in the reflector instead of reading the class
+        # of the JS object (a pointer chase through the reflector, its shape and base shape).
+        concreteTypeIds = defaultdict(list)
+        if not generic:
+            for descriptor in descriptors:
+                if descriptor.name not in only_interfaces or not descriptor.concrete:
+                    continue
+                top = descriptor.prototypeChain[0]
+                prefix = f"crate::codegen::InheritTypes::TopTypeId {{ {top.lower()}: "
+                typeId = DOMClassTypeId(descriptor)
+                if not typeId.startswith(prefix):
+                    continue
+                typeId = typeId[len(prefix):-2].replace("crate::codegen::InheritTypes::", "")
+                concreteTypeIds[top].append((descriptor.name, typeId))
+
         for base, derived in hierarchy.items():
             if base in topTypes:
                 type_line = f"<D: DomTypes> {base}<D>" if generic else f"{base}"
+                consts = "".join(
+                    f"            const P_{name}: u16 = script_bindings::codegen::PrototypeList::ID::{name} as u16;\n"
+                    for name, _ in concreteTypeIds[base])
+                arms = "".join(
+                    f"            P_{name} => &{typeId},\n" for name, typeId in concreteTypeIds[base])
                 typeIdCode.append(CGGeneric(f"""
     impl {type_line} {{
-        #[allow(dead_code)]
+        #[allow(dead_code, non_upper_case_globals)]
         pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
-            unsafe {{
+{consts}            match self.reflector().proto_id() {{
+{arms}            _ => unsafe {{
                 &get_dom_class(self.reflector().get_jsobject().get())
                     .unwrap()
                     .type_id
                     .{base.lower()}
+            }},
             }}
         }}
     }}
