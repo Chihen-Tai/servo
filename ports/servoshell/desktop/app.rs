@@ -103,6 +103,7 @@ impl App {
         crate::extensions::init(
             self.opts.config_dir.as_deref(),
             &self.servoshell_preferences.install_extensions,
+            self.waker.clone(),
         );
 
         let servo_builder = ServoBuilder::default()

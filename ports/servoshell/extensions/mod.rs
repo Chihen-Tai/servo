@@ -177,8 +177,25 @@ pub(crate) fn with<R>(f: impl FnOnce(&mut Extensions) -> R) -> Option<R> {
     EXTENSIONS.with_borrow_mut(|extensions| extensions.as_mut().map(f))
 }
 
+static WAKER: std::sync::OnceLock<Box<dyn servo::EventLoopWaker>> = std::sync::OnceLock::new();
+
+/// Spin the event loop after `delay`, for deadlines the host checks in `host::tick`.
+pub(crate) fn wake_after(delay: std::time::Duration) {
+    if let Some(waker) = WAKER.get() {
+        let waker = waker.clone_box();
+        let _ = std::thread::Builder::new().name("ExtensionTimer".into()).spawn(move || {
+            std::thread::sleep(delay);
+            waker.wake();
+        });
+    }
+}
+
 /// Read the installed extensions. Costs one failed `stat` when none are installed.
-pub(crate) fn init(config_dir: Option<&Path>, install: &[PathBuf]) {
+pub(crate) fn init(
+    config_dir: Option<&Path>,
+    install: &[PathBuf],
+    waker: Box<dyn servo::EventLoopWaker>,
+) {
     let Some(config_dir) = config_dir else {
         return;
     };
@@ -186,6 +203,8 @@ pub(crate) fn init(config_dir: Option<&Path>, install: &[PathBuf]) {
     if !index.exists() && install.is_empty() {
         return;
     }
+    let _ = WAKER.set(waker);
+    let config_dir = &std::path::absolute(config_dir).unwrap_or_else(|_| config_dir.to_owned());
     let records: Vec<Record> = fs::read(&index)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())

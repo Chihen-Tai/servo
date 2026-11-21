@@ -479,6 +479,9 @@ impl Host {
         let Some(webview) = self.hidden_webview(&url) else {
             return false;
         };
+        if !persistent {
+            super::wake_after(IDLE_SUSPEND + Duration::from_secs(1));
+        }
         self.backgrounds.borrow_mut().insert(
             id.to_owned(),
             Background {
@@ -611,6 +614,9 @@ impl Host {
             }
         }
         let result = self.call(&webview, &sender, &endpoint, &api, &args, id);
+        if let Some(Err(error)) = &result {
+            info!("extensions: {} {api}: {error}", endpoint.ext);
+        }
         if let (Some(id), Some(result)) = (id, result) {
             self.respond(&endpoint, id, result);
         }
@@ -982,6 +988,7 @@ impl Host {
                 });
                 let mut alarms = self.alarms.borrow_mut();
                 alarms.retain(|a| !(a.ext == ext && a.name == name));
+                super::wake_after(Duration::from_millis((scheduled - now_ms()).max(0.0) as u64 + 10));
                 alarms.push(Alarm { ext: ext.to_owned(), name, scheduled, period_minutes: period });
                 ok(Value::Null)
             },
@@ -1156,6 +1163,7 @@ impl Host {
             return Some(Err("Could not establish connection. Receiving end does not exist.".into()));
         }
         self.pending.borrow_mut().insert(msg_id, PendingReply { to: ReplyTo::Request(from.clone(), id), outstanding: targets.len(), deadline: Instant::now() + REPLY_TIMEOUT, results: vec![], mv2_results: false });
+        super::wake_after(REPLY_TIMEOUT + Duration::from_millis(10));
         let absent = json!({"api": "runtime.noReply", "args": [msg_id]}).to_string();
         for target in targets {
             let queued = {
@@ -1562,7 +1570,10 @@ impl Host {
             for alarm in alarms.iter_mut().filter(|a| a.scheduled <= now) {
                 due.push((alarm.ext.clone(), alarm_json(alarm)));
                 match alarm.period_minutes {
-                    Some(period) => alarm.scheduled = now + period.max(0.5) * 60000.0,
+                    Some(period) => {
+                        alarm.scheduled = now + period.max(0.5) * 60000.0;
+                        super::wake_after(Duration::from_millis((period.max(0.5) * 60000.0) as u64 + 10));
+                    },
                     None => alarm.scheduled = f64::INFINITY,
                 }
             }
@@ -1735,6 +1746,7 @@ impl Host {
                 std::thread::spawn(move || {
                     let result = servo::net_fetch_url(&url);
                     let _ = sender.send((request, endpoint, result.map(|mut b| { b.extend_from_slice(waker_id.as_bytes()); b })));
+                    super::wake_after(Duration::ZERO);
                 });
                 self.downloads.borrow_mut().push(receiver);
                 None
@@ -2056,6 +2068,7 @@ pub(crate) fn web_request(webview: &WebView, load: servo::WebResourceLoad) -> Op
         return Some(load);
     }
     host.pending.borrow_mut().insert(request, PendingReply { to: ReplyTo::WebRequest(request), outstanding: blocking, deadline: Instant::now() + Duration::from_secs(2), results: vec![], mv2_results: false });
+    super::wake_after(Duration::from_millis(2010));
     host.blocked_loads.borrow_mut().insert(request, load);
     None
 }
