@@ -241,6 +241,8 @@ impl TabStrip<'_> {
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     ui.with_layout(egui::Layout::left_to_right(Align::Min), |ui| {
+                        let mut dragged = None;
+                        let mut centers = Vec::with_capacity(tabs.len());
                         for (index, tab) in tabs.iter().enumerate() {
                             let id = match tab {
                                 Tab::Live(id) => Some(*id),
@@ -250,6 +252,20 @@ impl TabStrip<'_> {
                             let response = self.tab(ui, index, tab, active, tab_width, show_all_close_buttons);
                             if active && self.scroll_to_active {
                                 response.scroll_to_me(None);
+                            }
+                            centers.push(response.rect.center().x);
+                            if response.dragged() &&
+                                let (Some(id), Some(pointer)) = (id, response.interact_pointer_pos())
+                            {
+                                dragged = Some((index, id, pointer.x));
+                            }
+                        }
+                        // Reorder live while dragging, as Firefox does.
+                        if let Some((from, id, x)) = dragged {
+                            let to = reorder_target(&centers, from, x);
+                            if to != from {
+                                window.webview_collection_mut().move_tab(id, to, false);
+                                window.set_needs_update();
                             }
                         }
                     });
@@ -302,7 +318,8 @@ impl TabStrip<'_> {
     ) -> egui::Response {
         let window = self.window;
         let palette = self.palette;
-        let (slot, response) = ui.allocate_exact_size(vec2(width, TAB_STRIP_HEIGHT), Sense::click());
+        let (slot, response) =
+            ui.allocate_exact_size(vec2(width, TAB_STRIP_HEIGHT), Sense::click_and_drag());
         let background = slot.shrink2(vec2(2.0, 4.0));
         let hovered = response.hovered();
 
@@ -469,6 +486,17 @@ impl TabStrip<'_> {
         });
         response
     }
+}
+
+/// The index a tab dragged from `from` should move to when the pointer is at `x`: past a
+/// neighbour once the pointer crosses that neighbour's centre.
+fn reorder_target(centers: &[f32], from: usize, x: f32) -> usize {
+    let before = centers
+        .iter()
+        .enumerate()
+        .filter(|(index, center)| *index != from && **center < x)
+        .count();
+    before.min(centers.len().saturating_sub(1))
 }
 
 /// Composite a translucent premultiplied colour over an opaque one.
@@ -806,7 +834,17 @@ fn app_menu(ui: &mut Ui, state: &RunningAppState, window: &ServoShellWindow) {
 
 #[cfg(test)]
 mod tests {
-    use super::{host_span, trim_url};
+    use super::{host_span, reorder_target, trim_url};
+
+    #[test]
+    fn tab_reorder() {
+        let centers = [50.0, 150.0, 250.0];
+        assert_eq!(reorder_target(&centers, 0, 60.0), 0);
+        assert_eq!(reorder_target(&centers, 0, 160.0), 1);
+        assert_eq!(reorder_target(&centers, 0, 400.0), 2);
+        assert_eq!(reorder_target(&centers, 2, 10.0), 0);
+        assert_eq!(reorder_target(&centers, 2, 240.0), 2);
+    }
 
     #[test]
     fn url_display() {
