@@ -321,6 +321,10 @@ pub struct Preferences {
     pub js_mem_max: i64,
     pub js_native_regex_enabled: bool,
     pub js_offthread_compilation_enabled: bool,
+    /// Fully parse external classic and module scripts of up to 10 MB when they are compiled,
+    /// instead of parsing each inner function on its first call (as Firefox does, see
+    /// `dom.script_loader.delazification.*`).
+    pub js_parse_external_scripts_eagerly: bool,
     pub js_timers_minimum_duration: u64,
     pub js_wasm_baseline_enabled: bool,
     pub js_wasm_enabled: bool,
@@ -626,6 +630,7 @@ impl Preferences {
             js_mem_max: -1,
             js_native_regex_enabled: true,
             js_offthread_compilation_enabled: true,
+            js_parse_external_scripts_eagerly: true,
             js_timers_minimum_duration: 1000,
             js_wasm_baseline_enabled: true,
             js_wasm_enabled: true,
