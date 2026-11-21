@@ -568,6 +568,9 @@ impl GStreamerPlayer {
         let player = gstreamer_play::Play::default();
         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
         let pipeline = player.pipeline();
+        if self.stream_type == StreamType::MediaSource {
+            mse_source::renegotiate_vtdec_on_new_caps(&pipeline);
+        }
 
         // FIXME(#43421): The progressive downloading breaks playback on Android.
         if !cfg!(target_os = "android")
