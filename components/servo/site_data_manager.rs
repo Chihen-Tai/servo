@@ -2,6 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::sync::Arc;
+
+use servo_constellation::containers::Containers;
 use std::cell::{Cell, RefCell};
 
 use bitflags::bitflags;
@@ -100,6 +103,9 @@ pub struct SiteDataManager {
     private_resource_threads: ResourceThreads,
     public_storage_threads: StorageThreads,
     private_storage_threads: StorageThreads,
+    /// The containers (contextual identities); their data is cleared along with the default
+    /// profile's.
+    containers: Arc<Containers>,
     next_cookie_op_id: Cell<u64>,
     pending_cookie_callbacks: RefCell<FxHashMap<CookieOperationId, CookieOperationCallback>>,
 }
@@ -110,12 +116,14 @@ impl SiteDataManager {
         private_resource_threads: ResourceThreads,
         public_storage_threads: StorageThreads,
         private_storage_threads: StorageThreads,
+        containers: Arc<Containers>,
     ) -> Self {
         Self {
             public_resource_threads,
             private_resource_threads,
             public_storage_threads,
             private_storage_threads,
+            containers,
             next_cookie_op_id: Cell::new(0),
             pending_cookie_callbacks: RefCell::new(FxHashMap::default()),
         }
@@ -211,12 +219,15 @@ impl SiteDataManager {
         if storage_types.contains(StorageType::Cookies) {
             self.public_resource_threads.clear_cookies_for_sites(sites);
             self.private_resource_threads.clear_cookies_for_sites(sites);
+            self.containers.clear_cookies_for_sites(sites);
         }
 
         if storage_types.contains(StorageType::Local) {
             self.public_storage_threads
                 .clear_webstorage_for_sites(WebStorageType::Local, sites);
             self.private_storage_threads
+                .clear_webstorage_for_sites(WebStorageType::Local, sites);
+            self.containers
                 .clear_webstorage_for_sites(WebStorageType::Local, sites);
         }
 
@@ -225,7 +236,57 @@ impl SiteDataManager {
                 .clear_webstorage_for_sites(WebStorageType::Session, sites);
             self.private_storage_threads
                 .clear_webstorage_for_sites(WebStorageType::Session, sites);
+            self.containers
+                .clear_webstorage_for_sites(WebStorageType::Session, sites);
         }
+    }
+
+    /// Delete all cookies (partitioned ones included) and all Web Storage of the default
+    /// profile and of every container, running or not. Private browsing is left alone.
+    pub fn clear_all_site_data(&self) {
+        servo_constellation::containers::clear_site_data(
+            &self.public_resource_threads,
+            &self.public_storage_threads,
+        );
+        self.containers.clear_site_data();
+    }
+
+    /// Delete the cookies created since `since` in the default profile and every container,
+    /// as Firefox's "Clear recent history".
+    pub fn clear_cookies_since(&self, since: std::time::SystemTime) {
+        self.public_resource_threads.clear_cookies_since(since);
+        self.containers.clear_cookies_since(since);
+    }
+
+    /// The resource threads of a cookie store: 0 is the default profile, others containers.
+    fn store(&self, user_context_id: u32) -> ResourceThreads {
+        match user_context_id {
+            0 => self.public_resource_threads.clone(),
+            id => self.containers.threads(id).0,
+        }
+    }
+
+    /// The cookies for `url` in a container's cookie store (0 is the default one).
+    pub fn cookies_for_url_in(
+        &self,
+        user_context_id: u32,
+        url: Url,
+        source: CookieSource,
+    ) -> Vec<Cookie<'static>> {
+        self.store(user_context_id)
+            .cookies_for_url(url.into(), source)
+    }
+
+    /// Delete the cookie called `name` for `url` in a container's cookie store.
+    pub fn delete_cookie_in(&self, user_context_id: u32, url: Url, name: String) {
+        self.store(user_context_id)
+            .delete_cookie(url.into(), name);
+    }
+
+    /// Set a cookie for `url` in a container's cookie store.
+    pub fn set_cookie_for_url_in(&self, user_context_id: u32, url: Url, cookie: Cookie<'static>) {
+        self.store(user_context_id)
+            .set_cookie_for_url_sync(url.into(), cookie, CookieSource::HTTP);
     }
 
     /// Clears all cookies from both the public and private cookie jars.
@@ -236,6 +297,7 @@ impl SiteDataManager {
             None => {
                 self.public_resource_threads.clear_cookies();
                 self.private_resource_threads.clear_cookies();
+                self.containers.clear_cookies();
             },
             Some(callback) => {
                 let id = self.next_operation_id();
@@ -246,6 +308,7 @@ impl SiteDataManager {
                         callback,
                     },
                 );
+                self.containers.clear_cookies();
                 self.public_resource_threads.clear_cookies_async(id);
                 self.private_resource_threads.clear_cookies_async(id);
             },

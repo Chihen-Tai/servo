@@ -185,6 +185,14 @@ impl CookieStorage {
         }
     }
 
+    /// Delete the cookies created at or after `since`, as Firefox's "Clear recent history".
+    pub fn delete_cookies_since(&mut self, since: std::time::SystemTime) {
+        for cookies in self.cookies_map.values_mut() {
+            cookies.retain(|cookie| cookie.creation_time < since);
+        }
+        self.cookies_map.retain(|_, cookies| !cookies.is_empty());
+    }
+
     pub fn clear_session_cookies(&mut self) {
         self.cookies_map
             .values_mut()

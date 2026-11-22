@@ -584,6 +584,11 @@ impl ResourceChannelManager {
                 http_state.partitions.clear_cookies(Some(&sites));
                 let _ = sender.send(());
             },
+            CoreResourceMsg::DeleteCookiesSince(since, sender) => {
+                jar.write().delete_cookies_since(since);
+                http_state.partitions.clear_cookies_since(since);
+                let _ = sender.send(());
+            },
             CoreResourceMsg::DeleteSessionCookies(sender) => {
                 jar.write().clear_session_cookies();
                 http_state.partitions.clear_session_cookies();

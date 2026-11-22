@@ -301,6 +301,8 @@ pub enum ScriptThreadMessage {
         Option<String>,
         Option<String>,
         Option<String>,
+        /// The storage key of the source document; only documents with the same one get it.
+        ImmutableOrigin,
     ),
     /// Report an error from a CSS parser for the given pipeline
     #[cfg(feature = "devtools")]

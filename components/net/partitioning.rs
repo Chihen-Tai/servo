@@ -137,6 +137,12 @@ impl Partitions {
         }
     }
 
+    pub fn clear_cookies_since(&self, since: std::time::SystemTime) {
+        for jar in self.jars.read().values() {
+            jar.write().delete_cookies_since(since);
+        }
+    }
+
     pub fn clear_session_cookies(&self) {
         for jar in self.jars.read().values() {
             jar.write().clear_session_cookies();
@@ -183,5 +189,24 @@ mod tests {
         assert_eq!(partitions.partition(Some(&a), &b), None);
         assert!(!partitions.has_storage_access(&site("http://c.test/"), &b));
     }
-}
 
+    #[test]
+    fn clear_recent_cookies_reaches_partitions() {
+        use std::time::{Duration, SystemTime};
+
+        use net_traits::CookieSource;
+
+        use crate::cookie::ServoCookie;
+
+        let partitions = Partitions::default();
+        let url = ServoUrl::parse("http://b.test/").unwrap();
+        let jar = partitions.jar("http://a.test");
+        let before = SystemTime::now() - Duration::from_secs(1);
+        let cookie = ServoCookie::from_cookie_string("id=1", &url, CookieSource::HTTP).unwrap();
+        jar.write().push(cookie, &url, CookieSource::HTTP);
+        partitions.clear_cookies_since(SystemTime::now() + Duration::from_secs(60));
+        assert!(jar.write().cookies_for_url(&url, CookieSource::HTTP).is_some());
+        partitions.clear_cookies_since(before);
+        assert!(jar.write().cookies_for_url(&url, CookieSource::HTTP).is_none());
+    }
+}

@@ -22,6 +22,7 @@ use servo_url::ServoUrl;
 use storage_traits::webstorage_thread::WebStorageType;
 
 use crate::dom::bindings::codegen::Bindings::ServoInternalsBinding::ServoInternalsMethods;
+use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::globalscope::GlobalScope;
@@ -197,9 +198,11 @@ impl ServoInternalsMethods<crate::DomTypeHolder> for ServoInternals {
     /// <https://servo.org/internal-no-spec>
     fn ClearCache(&self) {
         self.global().resource_threads().clear_cache();
+        self.clear_container_data(false, true);
     }
 
-    /// Delete cookies, localStorage and sessionStorage of all sites (normal browsing).
+    /// Delete cookies (partitioned ones included), localStorage and sessionStorage of all
+    /// sites, in this window's profile and in every container.
     fn ClearSiteData(&self) {
         let global = self.global();
         global.resource_threads().clear_cookies();
@@ -213,6 +216,18 @@ impl ServoInternalsMethods<crate::DomTypeHolder> for ServoInternals {
                 .collect();
             let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
             storage.clear_webstorage_for_sites(storage_type, &sites);
+        }
+        self.clear_container_data(true, false);
+    }
+}
+
+impl ServoInternals {
+    fn clear_container_data(&self, site_data: bool, cache: bool) {
+        if let Some(window) = self.global().downcast::<crate::dom::window::Window>() {
+            window.send_to_constellation(ScriptToConstellationMessage::ClearContainerData {
+                site_data,
+                cache,
+            });
         }
     }
 }

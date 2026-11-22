@@ -1966,9 +1966,17 @@ impl ScriptThread {
                 key,
                 old_value,
                 new_value,
-            ) => {
-                self.handle_storage_event(cx, pipeline_id, storage, url, key, old_value, new_value)
-            },
+                storage_key,
+            ) => self.handle_storage_event(
+                cx,
+                pipeline_id,
+                storage,
+                url,
+                key,
+                old_value,
+                new_value,
+                storage_key,
+            ),
             #[cfg(feature = "devtools")]
             ScriptThreadMessage::ReportCSSError(pipeline_id, filename, line, column, msg) => {
                 self.handle_css_error_reporting(pipeline_id, filename, line, column, msg)
@@ -3577,10 +3585,15 @@ impl ScriptThread {
         key: Option<String>,
         old_value: Option<String>,
         new_value: Option<String>,
+        storage_key: ImmutableOrigin,
     ) {
         let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
             return warn!("Storage event sent to closed pipeline {pipeline_id}.");
         };
+        // Only documents sharing the storage (the same partition) see its changes.
+        if window.Document().storage_origin() != storage_key {
+            return;
+        }
 
         let storage = match storage_type {
             WebStorageType::Local => window.GetLocalStorage(cx),

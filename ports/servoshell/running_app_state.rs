@@ -365,6 +365,10 @@ pub(crate) enum UserInterfaceCommand {
     NewPrivateWindow,
     /// Open a tab in a container (contextual identity), with the new tab page when no URL.
     NewContainerTab(u32, Option<Url>),
+    /// Clear history since a time (microseconds since the epoch; 0 for everything), with the
+    /// cookies set since then; everything also clears site data and the cache. Every
+    /// container is included, private windows are not.
+    ClearRecentHistory(i64),
 }
 
 pub(crate) struct RunningAppState {

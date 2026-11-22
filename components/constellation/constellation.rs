@@ -184,6 +184,7 @@ use webgpu_traits::{WebGPU, WebGPURequest};
 
 use super::embedder::ConstellationToEmbedderMsg;
 use crate::broadcastchannel::BroadcastChannels;
+use crate::containers::Containers;
 use crate::browsingcontext::{
     AllBrowsingContextsIterator, BrowsingContext, FullyActiveBrowsingContextsIterator,
     NewBrowsingContextInfo,
@@ -385,11 +386,8 @@ pub struct Constellation<STF, SWF> {
     /// browsing.
     pub(crate) private_storage_threads: StorageThreads,
 
-    /// Creates the resource and storage threads of a container on first use.
-    container_threads_factory: Option<ContainerThreadsFactory>,
-
-    /// The resource and storage threads of each container (contextual identity) in use.
-    container_threads: FxHashMap<u32, (ResourceThreads, StorageThreads)>,
+    /// The containers (contextual identities) and their threads, started on first use.
+    containers: Option<Arc<Containers>>,
 
     /// A channel for the constellation to send messages to the font
     /// cache thread.
@@ -539,8 +537,6 @@ pub struct Constellation<STF, SWF> {
     online: bool,
 }
 
-/// Starts the resource and storage threads of a container (contextual identity), given its id.
-pub type ContainerThreadsFactory = Box<dyn Fn(u32) -> (ResourceThreads, StorageThreads) + Send>;
 
 /// State needed to construct a constellation.
 pub struct InitialConstellationState {
@@ -578,8 +574,8 @@ pub struct InitialConstellationState {
     /// A channel to the storage thread.
     pub private_storage_threads: StorageThreads,
 
-    /// Creates the resource and storage threads of a container (contextual identity).
-    pub container_threads_factory: Option<ContainerThreadsFactory>,
+    /// The containers (contextual identities), shared with the embedder API.
+    pub containers: Option<Arc<Containers>>,
 
     /// A channel to the time profiler thread.
     pub time_profiler_chan: time::ProfilerChan,
@@ -717,8 +713,7 @@ where
                     private_resource_threads: state.private_resource_threads,
                     public_storage_threads: state.public_storage_threads,
                     private_storage_threads: state.private_storage_threads,
-                    container_threads_factory: state.container_threads_factory,
-                    container_threads: Default::default(),
+                    containers: state.containers,
                     system_font_service: state.system_font_service,
                     sw_managers: Default::default(),
                     message_ports: Default::default(),
@@ -899,19 +894,13 @@ where
 
     /// The resource and storage threads of a container, started on first use.
     pub(crate) fn container_threads(&mut self, user_context_id: u32) -> (ResourceThreads, StorageThreads) {
-        if let Some(threads) = self.container_threads.get(&user_context_id) {
-            return threads.clone();
-        }
-        let threads = match &self.container_threads_factory {
-            Some(factory) => factory(user_context_id),
+        match &self.containers {
+            Some(containers) => containers.threads(user_context_id),
             None => (
                 self.public_resource_threads.clone(),
                 self.public_storage_threads.clone(),
             ),
-        };
-        self.container_threads
-            .insert(user_context_id, threads.clone());
-        threads
+        }
     }
 
     /// The maximum number of event loops: `process_model_max_event_loops`, or one per GiB of
@@ -2098,6 +2087,7 @@ where
                 key,
                 old_value,
                 new_value,
+                storage_key,
             ) => {
                 self.handle_broadcast_storage_event(
                     source_pipeline_id,
@@ -2106,6 +2096,7 @@ where
                     key,
                     old_value,
                     new_value,
+                    storage_key,
                 );
             },
             ScriptToConstellationMessage::MediaSessionEvent(pipeline_id, event) => {
@@ -2182,6 +2173,16 @@ where
             ScriptToConstellationMessage::TriggerGarbageCollection => {
                 for event_loop in self.event_loops() {
                     let _ = event_loop.send(ScriptThreadMessage::TriggerGarbageCollection);
+                }
+            },
+            ScriptToConstellationMessage::ClearContainerData { site_data, cache } => {
+                if let Some(containers) = &self.containers {
+                    if site_data {
+                        containers.clear_site_data();
+                    }
+                    if cache {
+                        containers.clear_cache();
+                    }
                 }
             },
             ScriptToConstellationMessage::AcquireWakeLock(type_) => match type_ {
@@ -2783,6 +2784,7 @@ where
         key: Option<String>,
         old_value: Option<String>,
         new_value: Option<String>,
+        storage_key: ImmutableOrigin,
     ) {
         let origin = url.origin();
         let Some(source_pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -2810,6 +2812,13 @@ where
             if pipeline.id == pipeline_id || pipeline.url.origin() != origin {
                 continue;
             }
+            // Private browsing and each container have storage of their own.
+            if pipeline.event_loop.is_private() != source_pipeline.event_loop.is_private() ||
+                pipeline.event_loop.user_context_id() !=
+                    source_pipeline.event_loop.user_context_id()
+            {
+                continue;
+            }
 
             // https://html.spec.whatwg.org/multipage/#concept-storage-broadcast
             // "Step 3. Let remoteStorages be all Storage objects excluding storage whose:
@@ -2831,6 +2840,7 @@ where
                 key.clone(),
                 old_value.clone(),
                 new_value.clone(),
+                storage_key.clone(),
             );
             if let Err(err) = pipeline.event_loop.send(msg) {
                 warn!(
@@ -2963,7 +2973,12 @@ where
         }
 
         // Containers persist their cookies on exit, like the default jar.
-        for (resource_threads, storage_threads) in self.container_threads.values() {
+        let containers = self
+            .containers
+            .as_ref()
+            .map(|containers| containers.started())
+            .unwrap_or_default();
+        for (resource_threads, storage_threads) in &containers {
             if let Some((sender, receiver)) = generic_channel::oneshot() &&
                 resource_threads
                     .send(net_traits::CoreResourceMsg::Exit(sender))
