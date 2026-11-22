@@ -82,7 +82,7 @@ pub struct PermissionRequest {
 impl PermissionRequest {
     /// Get the [`PermissionFeature`] for which permission is being requested by page content.
     pub fn feature(&self) -> PermissionFeature {
-        self.requested_feature
+        self.requested_feature.clone()
     }
 
     /// Grant permission to the web content to access the requested feature.

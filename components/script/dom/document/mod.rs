@@ -21,6 +21,7 @@ pub(crate) mod focus;
 mod iframe_collection;
 mod interactive_element_command;
 mod tree_ordered_index_map;
+mod storage_access;
 pub(crate) mod visibilitystateentry;
 pub(crate) mod websocket;
 

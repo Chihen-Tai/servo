@@ -707,7 +707,7 @@ pub enum MediaSessionEvent {
 }
 
 /// Enum with variants that match the DOM PermissionName enum
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum PermissionFeature {
     Geolocation,
     Notifications,
@@ -722,6 +722,12 @@ pub enum PermissionFeature {
     PersistentStorage,
     ScreenWakeLock(WakeLockType),
     Gamepad,
+    /// Storage Access API: the embedded site asking for its unpartitioned cookies and storage
+    /// on the page's top-level site.
+    StorageAccess {
+        embedded_site: String,
+        top_level_site: String,
+    },
 }
 
 /// Used to specify the kind of input method editor appropriate to edit a field.

@@ -128,10 +128,18 @@ impl Dialog {
     }
 
     pub fn new_permission_request_dialog(permission_request: PermissionRequest) -> Self {
-        let message = format!(
-            "Do you want to grant permission for {:?}?",
-            permission_request.feature()
-        );
+        let message = match permission_request.feature() {
+            servo::PermissionFeature::StorageAccess {
+                embedded_site,
+                top_level_site,
+            } => format!(
+                "Allow {} to use its cookies and site data on {}?\n\nThis may let {0} track \
+                 what you do on this site.",
+                display_site(&embedded_site),
+                display_site(&top_level_site)
+            ),
+            feature => format!("Do you want to grant permission for {feature:?}?"),
+        };
         Dialog::Permission {
             message,
             request: Some(permission_request),
@@ -799,4 +807,9 @@ fn make_dialog_label(message: &str, ui: &mut egui::Ui, input_text: Option<&mut S
         frame.content_ui.text_edit_singleline(input_text);
     }
     frame.end(ui);
+}
+
+/// `example.com` for the site `https://example.com`.
+fn display_site(site: &str) -> &str {
+    site.split_once("://").map_or(site, |(_, host)| host)
 }
