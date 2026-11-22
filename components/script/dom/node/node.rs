@@ -2772,6 +2772,16 @@ impl Node {
         Ok(DomRoot::from_ref(node))
     }
 
+    /// Appends `child`, a node that was just created, to `self`, a node in a document
+    /// fragment that the HTML fragment parser fast path is building and that script cannot
+    /// reach yet. With no mutation observers, live ranges, selection, slots, custom elements,
+    /// collections or connected nodes involved, of the insert algorithm only the tree update
+    /// and the insertion steps (`bind_to_tree`) have an effect.
+    pub(crate) fn append_new_child_unobserved(&self, cx: &mut JSContext, child: &Node) {
+        debug_assert!(!self.is_connected() && !self.is_in_a_shadow_tree());
+        self.add_child(cx, MoveOrInsert::Insert, child, None);
+    }
+
     /// <https://dom.spec.whatwg.org/#concept-node-insert>
     pub(crate) fn insert(
         cx: &mut JSContext,

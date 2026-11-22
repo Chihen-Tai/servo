@@ -470,9 +470,22 @@ fn parse<'a>(context: &str, markup: &'a str) -> Option<Parsed<'a>> {
 
 /// Creates the nodes of `parsed` in `document` and appends them to `parent`, as the tree
 /// builder would.
-fn build(cx: &mut JSContext, parsed: Parsed<'_>, document: &Document, parent: &Node) {
+///
+/// `new_fragment` says that `parent` is a document fragment created for this parse, so that
+/// script cannot observe the insertions.
+fn build(
+    cx: &mut JSContext,
+    parsed: Parsed<'_>,
+    document: &Document,
+    parent: &Node,
+    new_fragment: bool,
+) {
     let insert = |cx: &mut JSContext, node: &Node, parent: &Node| {
-        Node::insert(cx, node, parent, None, SuppressObserver::Unsuppressed);
+        if new_fragment {
+            parent.append_new_child_unobserved(cx, node);
+        } else {
+            Node::insert(cx, node, parent, None, SuppressObserver::Unsuppressed);
+        }
     };
     let Parsed { ops, mut attrs } = parsed;
     let reaction_stack = document.custom_element_reaction_stack();
@@ -540,7 +553,7 @@ pub(crate) fn parse_fragment(
     // that a new element does not have).
     let document: DomRoot<Document> = context.owner_document();
     let fragment = DocumentFragment::new(cx, &document);
-    build(cx, parsed, &document, fragment.upcast());
+    build(cx, parsed, &document, fragment.upcast(), true);
     Some(fragment)
 }
 
@@ -561,5 +574,5 @@ pub(crate) fn parse_document_markup(markup: &str) -> Option<Parsed<'_>> {
 /// built from empty input.
 pub(crate) fn build_document_body(cx: &mut JSContext, parsed: Parsed<'_>, document: &Document) {
     let body = document.GetBody().expect("parsing empty input creates a body");
-    build(cx, parsed, document, body.upcast());
+    build(cx, parsed, document, body.upcast(), false);
 }
