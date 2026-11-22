@@ -212,7 +212,10 @@ pub fn sanitize_filename(name: &str) -> String {
     } else {
         ""
     };
-    let (extension, limit) = if extension.len() + suffix.len() >= MAX_BYTES {
+    // An extension too long to leave room for the stem is dropped: keeping it could cut the
+    // stem to nothing and leave a hidden ".ext" file (found by fuzz/content_disposition).
+    const MAX_EXTENSION_BYTES: usize = 64;
+    let (extension, limit) = if extension.len() > MAX_EXTENSION_BYTES {
         (String::new(), MAX_BYTES - suffix.len())
     } else {
         let limit = MAX_BYTES - extension.len() - suffix.len();

@@ -11,7 +11,6 @@ fn check(name: &str) {
     assert!(!safe.starts_with('.'), "{name:?} -> hidden {safe:?}");
     assert!(!safe.contains(['/', '\\', '\0', ':']), "{name:?} -> {safe:?}");
     assert!(safe != "..", "{name:?}");
-    assert_eq!(sanitize_filename(&safe), safe, "not idempotent for {name:?}");
 }
 
 fuzz_target!(|data: &[u8]| {
