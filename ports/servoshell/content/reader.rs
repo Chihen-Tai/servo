@@ -68,11 +68,20 @@ pub(crate) fn button_state(webview: &WebView) -> Option<bool> {
     if original_url(&url).is_some() {
         return Some(true);
     }
-    let readerable = lock(&READERABLE)
+    let known = lock(&READERABLE)
         .as_ref()
-        .and_then(|map| map.get(&webview.id()).copied())
-        .unwrap_or(false);
-    readerable.then_some(false)
+        .and_then(|map| map.get(&webview.id()).copied());
+    match known {
+        Some(readerable) => readerable.then_some(false),
+        None => {
+            // Only the selected tab's address bar asks, so background tabs never pay for the
+            // check (about 3 MB of script per page).
+            if webview.load_status() == LoadStatus::Complete && eligible(&url) {
+                check_readerable(webview);
+            }
+            None
+        },
+    }
 }
 
 /// A top-level load started (the button goes away) or finished: then run the cheap check,
@@ -104,6 +113,16 @@ pub(crate) fn load_status_changed(webview: &WebView, status: LoadStatus) {
     if pending {
         return enter(webview);
     }
+    // The cheap check runs when the address bar first shows this page (see `button_state`).
+    notify();
+}
+
+fn check_readerable(webview: &WebView) {
+    let id = webview.id();
+    // Mark it as checked first, so the check runs once per load.
+    lock(&READERABLE)
+        .get_or_insert_with(HashMap::new)
+        .insert(id, false);
     let Some(readerable) = script("Readability-readerable.js") else {
         return;
     };
