@@ -197,11 +197,11 @@ impl CookieStore {
         let res = self
             .global()
             .resource_threads()
-            .send(CoreResourceMsg::NewCookieListener(
+            .send(crate::dom::globalscope::GlobalScope::cookie_message(&self.global(), CoreResourceMsg::NewCookieListener(
                 self.droppable.store_id,
                 callback,
                 self.global().creation_url(),
-            ));
+            )));
         if res.is_err() {
             error!("Failed to send cookiestore message to resource threads");
         }
@@ -281,11 +281,11 @@ impl CookieStoreMethods<crate::DomTypeHolder> for CookieStore {
         let res = self
             .global()
             .resource_threads()
-            .send(CoreResourceMsg::GetCookieDataForUrlAsync(
+            .send(crate::dom::globalscope::GlobalScope::cookie_message(&self.global(), CoreResourceMsg::GetCookieDataForUrlAsync(
                 self.droppable.store_id,
                 creation_url,
                 Some(name),
-            ));
+            )));
         if res.is_err() {
             error!("Failed to send cookiestore message to resource threads");
         } else {
@@ -363,11 +363,11 @@ impl CookieStoreMethods<crate::DomTypeHolder> for CookieStore {
         let res = self
             .global()
             .resource_threads()
-            .send(CoreResourceMsg::GetCookieDataForUrlAsync(
+            .send(crate::dom::globalscope::GlobalScope::cookie_message(&self.global(), CoreResourceMsg::GetCookieDataForUrlAsync(
                 self.droppable.store_id,
                 final_url,
                 options.name.clone().map(|val| CookieStore::normalize(&val)),
-            ));
+            )));
         if res.is_err() {
             error!("Failed to send cookiestore message to resource threads");
         } else {
@@ -405,11 +405,11 @@ impl CookieStoreMethods<crate::DomTypeHolder> for CookieStore {
         let res =
             self.global()
                 .resource_threads()
-                .send(CoreResourceMsg::GetAllCookieDataForUrlAsync(
+                .send(crate::dom::globalscope::GlobalScope::cookie_message(&self.global(), CoreResourceMsg::GetAllCookieDataForUrlAsync(
                     self.droppable.store_id,
                     creation_url,
                     Some(name),
-                ));
+                )));
         if res.is_err() {
             error!("Failed to send cookiestore message to resource threads");
         } else {
@@ -480,11 +480,11 @@ impl CookieStoreMethods<crate::DomTypeHolder> for CookieStore {
         let res =
             self.global()
                 .resource_threads()
-                .send(CoreResourceMsg::GetAllCookieDataForUrlAsync(
+                .send(crate::dom::globalscope::GlobalScope::cookie_message(&self.global(), CoreResourceMsg::GetAllCookieDataForUrlAsync(
                     self.droppable.store_id,
                     final_url,
                     options.name.clone().map(|val| CookieStore::normalize(&val)),
-                ));
+                )));
         if res.is_err() {
             error!("Failed to send cookiestore message to resource threads");
         } else {
@@ -538,12 +538,12 @@ impl CookieStoreMethods<crate::DomTypeHolder> for CookieStore {
         let res = self
             .global()
             .resource_threads()
-            .send(CoreResourceMsg::SetCookieForUrlAsync(
+            .send(crate::dom::globalscope::GlobalScope::cookie_message(&self.global(), CoreResourceMsg::SetCookieForUrlAsync(
                 self.droppable.store_id,
                 creation_url.clone(),
                 Serde(cookie),
                 NonHTTP,
-            ));
+            )));
         if res.is_err() {
             error!("Failed to send cookiestore message to resource threads");
         } else {
@@ -589,12 +589,12 @@ impl CookieStoreMethods<crate::DomTypeHolder> for CookieStore {
         let res = self
             .global()
             .resource_threads()
-            .send(CoreResourceMsg::SetCookieForUrlAsync(
+            .send(crate::dom::globalscope::GlobalScope::cookie_message(&self.global(), CoreResourceMsg::SetCookieForUrlAsync(
                 self.droppable.store_id,
                 creation_url.clone(),
                 Serde(cookie),
                 NonHTTP,
-            ));
+            )));
         if res.is_err() {
             error!("Failed to send cookiestore message to resource threads");
         } else {
@@ -643,12 +643,12 @@ impl CookieStoreMethods<crate::DomTypeHolder> for CookieStore {
         // 6. Run the following steps in parallel:
         let res = global
             .resource_threads()
-            .send(CoreResourceMsg::SetCookieForUrlAsync(
+            .send(crate::dom::globalscope::GlobalScope::cookie_message(&self.global(), CoreResourceMsg::SetCookieForUrlAsync(
                 self.droppable.store_id,
                 creation_url.clone(),
                 Serde(cookie),
                 NonHTTP,
-            ));
+            )));
         if res.is_err() {
             error!("Failed to send cookiestore message to resource threads");
         } else {
@@ -692,12 +692,12 @@ impl CookieStoreMethods<crate::DomTypeHolder> for CookieStore {
         // 6. Run the following steps in parallel:
         let res = global
             .resource_threads()
-            .send(CoreResourceMsg::SetCookieForUrlAsync(
+            .send(crate::dom::globalscope::GlobalScope::cookie_message(&self.global(), CoreResourceMsg::SetCookieForUrlAsync(
                 self.droppable.store_id,
                 creation_url.clone(),
                 Serde(cookie),
                 NonHTTP,
-            ));
+            )));
         if res.is_err() {
             error!("Failed to send cookiestore message to resource threads");
         } else {

@@ -233,4 +233,29 @@ impl Site {
             },
         }
     }
+    /// `scheme://host`, the form partition keys use.
+    pub fn serialize(&self) -> String {
+        match self {
+            Site::Tuple { scheme, host } => format!("{scheme}://{host}"),
+            Site::Opaque(origin) => origin.ascii_serialization().into_owned(),
+        }
+    }
+
+    /// The origin under which a third-party context of `origin` keeps its storage when
+    /// partitioned under this top-level site (Total Cookie Protection). Storage threads key
+    /// data by origin, so a partition is a distinct, never-resolvable origin.
+    pub fn partitioned_origin(&self, origin: &ImmutableOrigin) -> ImmutableOrigin {
+        let ImmutableOrigin::Tuple(scheme, host, port) = origin else {
+            return origin.clone();
+        };
+        // FNV-1a: stable across builds, so persisted partitioned storage stays reachable.
+        let hash = self.serialize().bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ byte as u64).wrapping_mul(0x100000001b3)
+        });
+        ImmutableOrigin::Tuple(
+            scheme.clone(),
+            Host::Domain(format!("{host}.p{hash:016x}.partition.invalid")),
+            *port,
+        )
+    }
 }

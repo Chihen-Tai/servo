@@ -885,6 +885,13 @@ pub enum CoreResourceMsg {
     RevokeTokenForFile(BlobTokenRevocationRequest),
     RefreshTokenForFile(BlobTokenRefreshRequest),
     StoreCacheToDisk(GenericSender<()>),
+    /// A cookie message from a third-party context: (top-level site, embedded site, message).
+    /// It uses the jar of that partition unless the pair has storage access.
+    InPartition(pub_domains::Site, pub_domains::Site, Box<CoreResourceMsg>),
+    /// Whether an embedded site has unpartitioned storage under a top-level site.
+    HasStorageAccess(pub_domains::Site, pub_domains::Site, GenericSender<bool>),
+    /// Storage Access API grant: (top-level site, embedded site).
+    GrantStorageAccess(pub_domains::Site, pub_domains::Site),
 }
 
 #[derive(Debug, Deserialize, MallocSizeOf, Serialize)]

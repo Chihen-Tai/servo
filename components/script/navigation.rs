@@ -186,6 +186,10 @@ pub(crate) struct InProgressLoad {
     pub(crate) target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub(crate) frame_name: Option<String>,
+    /// The top-level site of a nested load, which keys its cookies and cache when it is a
+    /// third-party load (Total Cookie Protection).
+    #[no_trace]
+    pub(crate) network_partition_key: Option<net_traits::pub_domains::Site>,
 }
 
 impl InProgressLoad {
@@ -212,6 +216,7 @@ impl InProgressLoad {
             user_content_manager_id: new_pipeline_info.user_content_manager_id,
             target_snapshot_params: new_pipeline_info.target_snapshot_params,
             frame_name: new_pipeline_info.frame_name,
+            network_partition_key: None,
         }
     }
 
@@ -244,7 +249,7 @@ impl InProgressLoad {
                 .inherited_upgrade_insecure_navigations_set
                 .clone(),
             has_trustworthy_ancestor_origin: self.load_data.has_trustworthy_ancestor_origin,
-            network_partition_key: None,
+            network_partition_key: self.network_partition_key.clone(),
         };
 
         let mut request_builder = RequestBuilder::new(

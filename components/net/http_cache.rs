@@ -22,6 +22,7 @@ use log::{debug, error, info};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use malloc_size_of_derive::MallocSizeOf;
 use net_traits::http_status::HttpStatus;
+use net_traits::pub_domains::Site;
 use net_traits::request::{CacheMode, Request};
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{CacheEntryDescriptor, Metadata, ResourceFetchTiming};
@@ -104,29 +105,57 @@ impl std::ops::Div<u64> for ApproxDuration {
     }
 }
 
-/// The key used to differentiate requests in the cache.
+/// The key used to differentiate requests in the cache. Third-party requests are also keyed by
+/// their top-level site (network partitioning), so a cache hit cannot reveal cross-site visits.
 #[derive(Clone, Debug, Eq, Hash, MallocSizeOf, PartialEq)]
 pub struct CacheKey {
     url: ServoUrl,
+    /// `"<top-level site> <url>"` for third-party requests.
+    partitioned: Option<String>,
 }
 
 impl AsRef<str> for CacheKey {
     fn as_ref(&self) -> &str {
-        self.url.as_str()
+        self.partitioned.as_deref().unwrap_or(self.url.as_str())
     }
 }
 
 impl CacheKey {
     /// Create a cache-key from a request.
     pub fn new(request: &Request) -> CacheKey {
-        CacheKey {
-            url: request.current_url(),
-        }
+        let url = request.current_url();
+        let partitioned = crate::partitioning::Partitions::top_level_site(request)
+            .filter(|top| **top != Site::from_origin(&url.origin()))
+            .map(|top| format!("{} {}", crate::partitioning::site_key(top), url.as_str()));
+        CacheKey { url, partitioned }
     }
 
     /// Create a cache-key from a resolved URL.
     pub fn from_url(url: ServoUrl) -> CacheKey {
-        CacheKey { url }
+        CacheKey {
+            url,
+            partitioned: None,
+        }
+    }
+
+    /// The key a related URL has in the same partition as this one.
+    pub(crate) fn with_url(&self, url: ServoUrl) -> CacheKey {
+        let partitioned = self.partitioned.as_ref().and_then(|key| {
+            key.split_once(' ')
+                .map(|(top, _)| format!("{top} {}", url.as_str()))
+        });
+        CacheKey { url, partitioned }
+    }
+
+    /// Parse the string form produced by `as_ref()`.
+    pub(crate) fn from_serialized(key: &str) -> Option<CacheKey> {
+        match key.split_once(' ') {
+            Some((_, url)) => Some(CacheKey {
+                url: ServoUrl::parse(url).ok()?,
+                partitioned: Some(key.to_owned()),
+            }),
+            None => Some(CacheKey::from_url(ServoUrl::parse(key).ok()?)),
+        }
     }
 }
 
@@ -1131,7 +1160,7 @@ impl HttpCache {
         for header_name in &[header::LOCATION, header::CONTENT_LOCATION] {
             if let Some(location_url) = resolve_location_url(request, response, header_name.clone())
             {
-                let location_key = CacheKey::from_url(location_url);
+                let location_key = skip_key.with_url(location_url);
                 if &location_key != skip_key {
                     self.invalidate_entry(&location_key).await;
                 }

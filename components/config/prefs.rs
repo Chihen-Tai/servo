@@ -398,6 +398,9 @@ pub struct Preferences {
     pub network_global_privacy_control: bool,
     /// Upgrade http navigations to https; a failed upgrade shows an interstitial.
     pub network_https_only_enabled: bool,
+    /// Total Cookie Protection: cookies and storage of third-party contexts are keyed by the
+    /// top-level site.
+    pub network_cookie_partitioning_enabled: bool,
     /// Realtime `AudioContext`s start only after user activation (Firefox/Chrome autoplay policy).
     pub media_autoplay_webaudio_requires_user_activation: bool,
     /// Audible media playback starts only after user activation (Firefox's default policy).
@@ -670,6 +673,7 @@ impl Preferences {
             network_content_blocking_strict: true,
             network_global_privacy_control: false,
             network_https_only_enabled: false,
+            network_cookie_partitioning_enabled: true,
             media_autoplay_webaudio_requires_user_activation: true,
             media_autoplay_audible_requires_user_activation: true,
             media_decoder_release_timeout_ms: 60_000,

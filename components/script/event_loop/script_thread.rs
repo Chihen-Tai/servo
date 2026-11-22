@@ -4287,6 +4287,34 @@ impl ScriptThread {
 
     /// Instructs the constellation to fetch the document that will be loaded. Stores the InProgressLoad
     /// argument until a notification is received that the fetch is complete.
+    /// The top-level site of a nested navigation, from its parent document, which may live in
+    /// another event loop.
+    fn network_partition_key_for_nested_load(
+        &self,
+        incomplete: &InProgressLoad,
+    ) -> Option<net_traits::pub_domains::Site> {
+        let parent = incomplete.parent_info?;
+        if let Some(document) = self.documents.borrow().find_document(parent) {
+            return document.determine_the_network_partition_key();
+        }
+        let (sender, receiver) = generic_channel::channel()?;
+        ScriptToConstellationChan {
+            sender: self.senders.pipeline_to_constellation_sender.clone(),
+            webview_id: incomplete.webview_id(),
+            pipeline_id: incomplete.pipeline_id,
+        }
+        .send(ScriptToConstellationMessage::GetDocumentOriginDetails(
+            parent, sender,
+        ))
+        .ok()?;
+        let (parent_origin, ancestors) = receiver.recv().ok()??;
+        let top = ancestors
+            .last()
+            .cloned()
+            .unwrap_or_else(|| parent_origin.immutable().clone());
+        Some(net_traits::pub_domains::Site::from_origin(&top))
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn pre_page_load(&self, cx: &mut JSContext, mut incomplete: InProgressLoad) {
         let origin_from_snapshot = || -> Option<MutableOrigin> {
@@ -4343,6 +4371,7 @@ impl ScriptThread {
             .borrow_mut()
             .push((incomplete.pipeline_id, context));
 
+        incomplete.network_partition_key = self.network_partition_key_for_nested_load(&incomplete);
         let request_builder = incomplete.request_builder();
         incomplete.controller = FetchController::new(
             request_builder.id,

@@ -217,6 +217,7 @@ fn create_http_states(
     let http_state = HttpState {
         hsts_list: RwLock::new(hsts_list),
         cookie_jar: RwLock::new(cookie_jar),
+        partitions: crate::partitioning::Partitions::load(config_dir),
         auth_cache: RwLock::new(auth_cache),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
@@ -234,6 +235,7 @@ fn create_http_states(
     let private_http_state = HttpState {
         hsts_list: RwLock::new(HstsList::default()),
         cookie_jar: RwLock::new(CookieStorage::new(150)),
+        partitions: Default::default(),
         auth_cache: RwLock::new(AuthCache::default()),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
@@ -398,7 +400,32 @@ impl ResourceChannelManager {
         http_state: &Arc<HttpState>,
         protocols: Arc<ProtocolRegistry>,
     ) -> bool {
+        self.process_msg_with_jar(msg, http_state, &http_state.cookie_jar, protocols)
+    }
+
+    /// `jar` is the cookie jar cookie messages use: the main one, or a third-party partition.
+    fn process_msg_with_jar(
+        &mut self,
+        msg: CoreResourceMsg,
+        http_state: &Arc<HttpState>,
+        jar: &RwLock<CookieStorage>,
+        protocols: Arc<ProtocolRegistry>,
+    ) -> bool {
         match msg {
+            CoreResourceMsg::InPartition(top, embedded, msg) => {
+                let partitioned = http_state
+                    .partitions
+                    .partition(Some(&top), &embedded)
+                    .map(|partition| http_state.partitions.jar(&partition));
+                let jar = partitioned.as_deref().unwrap_or(&http_state.cookie_jar);
+                return self.process_msg_with_jar(*msg, http_state, jar, protocols);
+            },
+            CoreResourceMsg::HasStorageAccess(top, embedded, sender) => {
+                sender.send_or_ignore(http_state.partitions.has_storage_access(&top, &embedded));
+            },
+            CoreResourceMsg::GrantStorageAccess(top, embedded) => {
+                http_state.partitions.grant_storage_access(&top, &embedded);
+            },
             CoreResourceMsg::Fetch(request_builder, channels) => match channels {
                 FetchChannels::ResponseMsg(sender) => {
                     let cancellation_listener =
@@ -481,31 +508,27 @@ impl ResourceChannelManager {
                 }
             },
             CoreResourceMsg::DeleteCookiesForSites(sites, sender) => {
-                http_state
-                    .cookie_jar
-                    .write()
-                    .delete_cookies_for_sites(&sites);
+                jar.write().delete_cookies_for_sites(&sites);
+                http_state.partitions.clear_cookies(Some(&sites));
                 let _ = sender.send(());
             },
             CoreResourceMsg::DeleteSessionCookies(sender) => {
-                http_state.cookie_jar.write().clear_session_cookies();
+                jar.write().clear_session_cookies();
+                http_state.partitions.clear_session_cookies();
                 let _ = sender.send(());
             },
             CoreResourceMsg::DeleteCookies(request, sender) => {
-                http_state
-                    .cookie_jar
-                    .write()
-                    .clear_storage(request.as_ref());
+                jar.write().clear_storage(request.as_ref());
+                if request.is_none() {
+                    http_state.partitions.clear_cookies(None);
+                }
                 if let Some(sender) = sender {
                     let _ = sender.send(());
                 }
                 return true;
             },
             CoreResourceMsg::DeleteCookie(request, name) => {
-                http_state
-                    .cookie_jar
-                    .write()
-                    .delete_cookie_with_name(&request, name);
+                jar.write().delete_cookie_with_name(&request, name);
                 return true;
             },
             CoreResourceMsg::FetchRedirect(request_builder, res_init, sender) => {
@@ -542,7 +565,7 @@ impl ResourceChannelManager {
                     &request,
                     cookie.into_inner().to_owned(),
                     source,
-                    http_state,
+                    jar,
                 );
                 if let Some(sender) = sender {
                     let _ = sender.send(());
@@ -554,7 +577,7 @@ impl ResourceChannelManager {
                         &request,
                         cookie.into_inner(),
                         source,
-                        http_state,
+                        jar,
                     );
                 }
             },
@@ -563,20 +586,19 @@ impl ResourceChannelManager {
                     &url,
                     cookie.into_inner().to_owned(),
                     source,
-                    http_state,
+                    jar,
                 );
-                http_state
-                    .cookie_jar
+                jar
                     .read()
                     .send_response(cookie_store_id, CookieData::Set(Ok(())));
             },
             CoreResourceMsg::GetCookieStringForUrl(url, consumer, source) => {
-                let mut cookie_jar = http_state.cookie_jar.write();
+                let mut cookie_jar = jar.write();
                 cookie_jar.remove_expired_cookies_for_url(&url);
                 consumer.send_or_ignore(cookie_jar.cookies_for_url(&url, source));
             },
             CoreResourceMsg::GetCookiesForUrl(url, consumer, source) => {
-                let mut cookie_jar = http_state.cookie_jar.write();
+                let mut cookie_jar = jar.write();
                 cookie_jar.remove_expired_cookies_for_url(&url);
                 let cookies = cookie_jar
                     .cookies_data_for_url(&url, source)
@@ -585,7 +607,7 @@ impl ResourceChannelManager {
                 consumer.send_or_ignore(cookies);
             },
             CoreResourceMsg::GetCookieDataForUrlAsync(cookie_store_id, url, name) => {
-                let mut cookie_jar = http_state.cookie_jar.write();
+                let mut cookie_jar = jar.write();
                 cookie_jar.remove_expired_cookies_for_url(&url);
                 let cookie = cookie_jar
                     .query_cookies(&url, name)
@@ -595,7 +617,7 @@ impl ResourceChannelManager {
                 cookie_jar.send_response(cookie_store_id, CookieData::Get(cookie));
             },
             CoreResourceMsg::GetAllCookieDataForUrlAsync(cookie_store_id, url, name) => {
-                let mut cookie_jar = http_state.cookie_jar.write();
+                let mut cookie_jar = jar.write();
                 cookie_jar.remove_expired_cookies_for_url(&url);
                 let cookies = cookie_jar
                     .query_cookies(&url, name)
@@ -605,7 +627,7 @@ impl ResourceChannelManager {
                 cookie_jar.send_response(cookie_store_id, CookieData::GetAll(cookies));
             },
             CoreResourceMsg::EmbedderGetCookiesForUrl(operation_id, url, source) => {
-                let mut cookie_jar = http_state.cookie_jar.write();
+                let mut cookie_jar = jar.write();
                 cookie_jar.remove_expired_cookies_for_url(&url);
                 let cookies: Vec<Cookie<'static>> =
                     cookie_jar.cookies_data_for_url(&url, source).collect();
@@ -621,7 +643,7 @@ impl ResourceChannelManager {
                     &url,
                     cookie.into_inner(),
                     source,
-                    http_state,
+                    jar,
                 );
                 http_state
                     .embedder_proxy
@@ -630,7 +652,8 @@ impl ResourceChannelManager {
                     ));
             },
             CoreResourceMsg::EmbedderClearCookies(operation_id) => {
-                http_state.cookie_jar.write().clear_storage(None);
+                jar.write().clear_storage(None);
+                http_state.partitions.clear_cookies(None);
                 http_state
                     .embedder_proxy
                     .send(NetToEmbedderMsg::EmbedderCookieOperationResponse(
@@ -638,7 +661,8 @@ impl ResourceChannelManager {
                     ));
             },
             CoreResourceMsg::EmbedderClearSessionCookies(operation_id) => {
-                http_state.cookie_jar.write().clear_session_cookies();
+                jar.write().clear_session_cookies();
+                http_state.partitions.clear_session_cookies();
                 http_state
                     .embedder_proxy
                     .send(NetToEmbedderMsg::EmbedderCookieOperationResponse(
@@ -646,14 +670,12 @@ impl ResourceChannelManager {
                     ));
             },
             CoreResourceMsg::NewCookieListener(cookie_store_id, callback, url) => {
-                http_state
-                    .cookie_jar
+                jar
                     .write()
                     .add_listener(cookie_store_id, url, callback);
             },
             CoreResourceMsg::RemoveCookieListener(cookie_store_id) => {
-                http_state
-                    .cookie_jar
+                jar
                     .write()
                     .remove_listener(cookie_store_id);
             },
@@ -663,7 +685,7 @@ impl ResourceChannelManager {
                     .insert(origin, mediator_chan);
             },
             CoreResourceMsg::ListCookies(sender) => {
-                let mut cookie_jar = http_state.cookie_jar.write();
+                let mut cookie_jar = jar.write();
                 cookie_jar.remove_all_expired_cookies();
                 sender.send_or_ignore(cookie_jar.cookie_site_descriptors());
             },
@@ -712,6 +734,7 @@ impl ResourceChannelManager {
                     servo_base::write_json_to_file(&*auth_cache, config_dir, "auth_cache.json");
                     let jar = http_state.cookie_jar.read();
                     servo_base::write_json_to_file(&*jar, config_dir, "cookie_jar.json");
+                    http_state.partitions.save(config_dir);
                     let hsts = http_state.hsts_list.read();
                     servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
                 }
@@ -828,10 +851,10 @@ impl CoreResourceManager {
         request: &ServoUrl,
         cookie: Cookie<'static>,
         source: CookieSource,
-        http_state: &Arc<HttpState>,
+        jar: &RwLock<CookieStorage>,
     ) {
         if let Some(cookie) = ServoCookie::new_wrapped(cookie, request, source) {
-            let mut cookie_jar = http_state.cookie_jar.write();
+            let mut cookie_jar = jar.write();
             cookie_jar.push(cookie, request, source)
         }
     }

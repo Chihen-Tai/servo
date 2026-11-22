@@ -55,7 +55,7 @@ impl Storage {
     }
 
     fn get_immutable_origin(&self) -> ImmutableOrigin {
-        self.global().origin().immutable().clone()
+        self.global().storage_origin()
     }
 
     fn send_storage_msg(&self, msg: WebStorageThreadMsg) -> SendResult {

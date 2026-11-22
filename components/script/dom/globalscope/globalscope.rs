@@ -383,8 +383,8 @@ impl GlobalScope {
     /// <https://storage.spec.whatwg.org/#obtain-a-storage-key>
     pub(crate) fn obtain_storage_key(&self) -> Option<ImmutableOrigin> {
         // Step 1: Let key be the result of running obtain a storage key for non-storage purposes
-        // with environment.
-        let key = self.obtain_storage_key_for_non_storage_purposes();
+        // with environment. Ferrate: third-party documents get their partitioned key.
+        let key = self.storage_origin();
 
         // Step 2: If key's origin is an opaque origin, then return failure.
         if let ImmutableOrigin::Opaque(_) = key {
@@ -2333,6 +2333,23 @@ impl GlobalScope {
     }
 
     /// Get the top_level_creation_url for this global scope
+    /// A cookie message routed to this global's partition when it is a third-party document.
+    pub(crate) fn cookie_message(&self, msg: net_traits::CoreResourceMsg) -> net_traits::CoreResourceMsg {
+        match self.downcast::<Window>() {
+            Some(window) => window.Document().cookie_message(msg),
+            None => msg,
+        }
+    }
+
+    /// The origin keying this global's Web Storage and Cache API data; third-party documents
+    /// without storage access get a partitioned one (Total Cookie Protection).
+    pub(crate) fn storage_origin(&self) -> ImmutableOrigin {
+        match self.downcast::<Window>() {
+            Some(window) => window.Document().storage_origin(),
+            None => self.origin().immutable().clone(),
+        }
+    }
+
     pub(crate) fn top_level_creation_url(&self) -> Option<ServoUrl> {
         self.top_level_creation_url.borrow().clone()
     }
