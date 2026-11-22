@@ -15,6 +15,7 @@ use env_logger::Builder as EnvLoggerBuilder;
 use fonts::SystemFontService;
 #[cfg(all(
     feature = "multiprocess",
+    not(target_os = "macos"),
     not(target_os = "windows"),
     not(target_os = "ios"),
     not(target_os = "android"),
@@ -68,6 +69,7 @@ use servo_config::{opts, pref, prefs};
 use servo_constellation::UnprivilegedContent;
 #[cfg(all(
     feature = "multiprocess",
+    not(target_os = "macos"),
     not(target_os = "windows"),
     not(target_os = "ios"),
     not(target_os = "android"),
@@ -1503,16 +1505,18 @@ pub fn run_content_process(token: String) {
     opts::initialize_options(unprivileged_content.opts());
     prefs::set(unprivileged_content.prefs().clone());
 
-    // Enter the sandbox if necessary.
-    if opts::get().sandbox {
-        create_sandbox();
-    }
-
     let _js_engine_setup = script::init();
 
     match unprivileged_content {
         UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
             media_platform::init();
+
+            // Enter the sandbox if necessary, once the media backend has loaded its plugins:
+            // the sandbox does not allow opening them later.
+            if opts::get().sandbox {
+                let _ = ServoMedia::get();
+                create_sandbox();
+            }
 
             set_logger(
                 new_event_loop_info
@@ -1553,6 +1557,9 @@ pub fn run_content_process(token: String) {
             FetchThread::exit();
         },
         UnprivilegedContent::ServiceWorker(content) => {
+            if opts::get().sandbox {
+                create_sandbox();
+            }
             content.start::<ServiceWorkerManager>();
         },
     }
@@ -1560,6 +1567,7 @@ pub fn run_content_process(token: String) {
 
 #[cfg(all(
     feature = "multiprocess",
+    not(target_os = "macos"),
     not(target_os = "windows"),
     not(target_os = "ios"),
     not(target_os = "android"),
@@ -1575,15 +1583,23 @@ fn create_sandbox() {
         .expect("Failed to activate sandbox!");
 }
 
-#[cfg(any(
-    target_os = "windows",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "arm",
-    target_arch = "aarch64",
-    target_arch = "riscv32",
-    target_arch = "riscv64",
-    target_env = "ohos",
+#[cfg(all(feature = "multiprocess", target_os = "macos"))]
+fn create_sandbox() {
+    servo_constellation::activate_content_sandbox();
+}
+
+#[cfg(all(
+    not(target_os = "macos"),
+    any(
+        target_os = "windows",
+        target_os = "ios",
+        target_os = "android",
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_env = "ohos",
+    )
 ))]
 fn create_sandbox() {
     panic!("Sandboxing is not supported on Windows, iOS, ARM, RISC-V targets and android.");
