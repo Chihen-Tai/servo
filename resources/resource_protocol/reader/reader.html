@@ -1,0 +1,99 @@
+<!doctype html>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this file,
+   - You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<!-- Reader View, following Firefox's toolkit/components/reader/content/aboutReader.html (MPL-2.0).
+   - The article is untrusted page content: no inline script may run here, and reader.js
+   - removes scripts, frames, forms and event handlers before inserting it. -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src resource:; style-src resource: 'unsafe-inline'; img-src * data: blob:; media-src *; font-src resource:; connect-src servo:">
+<meta name="viewport" content="width=device-width; user-scalable=0">
+<title id="reader-title"></title>
+<link rel="stylesheet" href="resource:///reader/tokens-brand.css">
+<link rel="stylesheet" href="resource:///reader/aboutReader.css">
+<link rel="stylesheet" href="resource:///reader/reader.css">
+<script type="application/json" id="reader-data"><!-- reader data --></script>
+<script type="application/json" id="reader-settings"><!-- reader settings --></script>
+<script src="resource:///reader/reader.js" defer></script>
+</head>
+<body>
+  <div class="top-anchor"></div>
+  <div id="toolbar" class="toolbar-container">
+    <div class="toolbar reader-toolbar">
+      <div class="reader-controls">
+        <button class="close-button toolbar-button" aria-labelledby="toolbar-close">
+          <span class="hover-label" id="toolbar-close">Close Reader View</span>
+        </button>
+        <ul class="dropdown text-layout-dropdown">
+          <li>
+            <button class="dropdown-toggle toolbar-button text-layout-button" aria-labelledby="toolbar-text-layout-controls">
+              <span class="hover-label" id="toolbar-text-layout-controls">Text and layout</span>
+            </button>
+          </li>
+          <li class="dropdown-popup" id="text-layout-controls" tabindex="-1">
+            <h2>Text</h2>
+            <div id="text-size-controls">
+              <span>Size</span>
+              <div class="text-size-buttons buttonrow">
+                <button class="text-size-minus-button" title="Decrease text size"></button>
+                <button class="text-size-plus-button" title="Increase text size"></button>
+              </div>
+            </div>
+            <div id="font-controls">
+              <div id="font-type-dropdown" class="dropdown-selector">
+                <label for="font-type-selector">Font</label>
+                <select id="font-type-selector">
+                  <option value="sans-serif">Sans-serif</option>
+                  <option value="serif">Serif</option>
+                </select>
+              </div>
+            </div>
+            <hr>
+            <h2>Layout</h2>
+            <div class="slider-container">
+              <label for="content-width-slider">Content width</label>
+              <input type="range" id="content-width-slider" min="1" max="9" step="1">
+            </div>
+            <div class="slider-container">
+              <label for="line-spacing-slider">Line spacing</label>
+              <input type="range" id="line-spacing-slider" min="1" max="9" step="1">
+            </div>
+          </li>
+        </ul>
+        <ul class="dropdown colors-dropdown">
+          <li>
+            <button class="dropdown-toggle toolbar-button colors-button" aria-labelledby="toolbar-color-controls">
+              <span class="hover-label" id="toolbar-color-controls">Theme</span>
+            </button>
+          </li>
+          <li class="dropdown-popup" id="color-controls">
+            <h2 id="about-reader-colors-menu-header">Theme</h2>
+            <div class="color-scheme-buttons radiorow"></div>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="container">
+    <div class="header reader-header">
+      <a class="domain reader-domain"></a>
+      <div class="domain-border"></div>
+      <h1 class="reader-title"></h1>
+      <div class="credits reader-credits"></div>
+      <div class="meta-data">
+        <div class="reader-estimated-time"></div>
+      </div>
+    </div>
+    <hr>
+    <div class="content">
+      <div class="moz-reader-content"></div>
+    </div>
+    <div>
+      <div class="reader-message"></div>
+    </div>
+  </div>
+</body>
+</html>

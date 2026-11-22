@@ -882,7 +882,11 @@ impl RunningAppState {
         self.servo.spin_event_loop();
         self.downloads.after_spin(&self.windows.borrow());
 
-        let places_changed = crate::places::get().is_some_and(|places| places.take_changed());
+        let mut places_changed = crate::places::get().is_some_and(|places| places.take_changed());
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        {
+            places_changed |= crate::content::take_changed();
+        }
         for window in self.windows.borrow().iter() {
             if places_changed {
                 window.set_needs_repaint();
@@ -1254,6 +1258,8 @@ impl WebViewDelegate for RunningAppState {
         let webview_id = webview.id();
         #[cfg(not(any(target_os = "android", target_env = "ohos")))]
         crate::extensions::host::tab_removed(webview_id);
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::content::reader::forget(webview_id);
         self.pending_webdriver_events
             .borrow_mut()
             .retain(|_, (pending_webview_id, _)| *pending_webview_id != webview_id);
@@ -1283,6 +1289,8 @@ impl WebViewDelegate for RunningAppState {
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         #[cfg(not(any(target_os = "android", target_env = "ohos")))]
         crate::extensions::host::tab_updated(&webview, Some(status), false);
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::content::reader::load_status_changed(&webview, status);
         let window = self.window_for_webview(&webview);
         window.set_needs_update();
 

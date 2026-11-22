@@ -663,6 +663,16 @@ impl NavBar<'_> {
         }
 
         let star_width = places_ui::star(ui, rect, palette, icons, window, *location_dirty);
+        let star_width = star_width +
+            super::reader_ui::button(
+                ui,
+                rect,
+                rect.right() - star_width,
+                palette,
+                icons,
+                window,
+                *location_dirty,
+            );
         let text_rect = Rect::from_min_max(
             pos2(x + 2.0, rect.top()),
             pos2(rect.right() - 8.0 - star_width, rect.bottom()),

@@ -1,0 +1,33 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* Ferrate's additions to Firefox's aboutReader.css: plain range inputs stand in for Firefox's
+ * moz-slider element, and the message is hidden until there is one. */
+
+.reader-message:empty {
+  display: none;
+}
+
+.slider-container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xsmall);
+  padding-block: var(--space-small);
+
+  > input[type="range"] {
+    width: 100%;
+    accent-color: var(--primary-color);
+  }
+}
+
+#text-layout-controls h2,
+#color-controls h2 {
+  font-size: 15px;
+  font-weight: var(--font-weight-bold);
+  margin-block: var(--space-medium) var(--space-small);
+}
+
+.color-scheme-buttons > label {
+  cursor: pointer;
+}
