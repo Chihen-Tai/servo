@@ -11,8 +11,8 @@ use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use js::context::JSContext;
 use js::gc::Handle;
 use js::jsapi::{
-    ExceptionStackBehavior, HadFrontendErrors, Heap, JSObject, JSScript, ModuleErrorBehaviour,
-    SetScriptPrivate,
+    DelazificationOption, ExceptionStackBehavior, HadFrontendErrors, Heap, JSObject, JSScript,
+    ModuleErrorBehaviour, SetScriptPrivate,
 };
 use js::jsval::{JSVal, PrivateValue, UndefinedValue};
 use js::offthread::CompilationResult;
@@ -29,6 +29,7 @@ use script_bindings::cformat;
 use script_bindings::js::{JS_IsExceptionPending, JS_SetPendingException};
 use script_bindings::settings_stack::run_a_script;
 use script_bindings::trace::RootedTraceableBox;
+use servo_config::pref;
 use servo_url::ServoUrl;
 
 use crate::DomTypeHolder;
@@ -197,6 +198,9 @@ impl GlobalScope {
 
         let compilation_options =
             fill_compile_options(cx, url.as_str(), options, introduction_type, line_number);
+        if options.contains(ScriptOptions::External) {
+            parse_eagerly_if_small(&compilation_options, script_source.source.len());
+        }
 
         // Step 10. Let result be ParseScript(source, settings's realm, script).
         rooted!(&in(cx) let result = unsafe { Compile1(cx, compilation_options.ptr, &mut source) });
@@ -440,6 +444,19 @@ pub(crate) fn fill_compile_options(
     options.set_no_script_rval(!script_options.contains(ScriptOptions::ReturnsAValue));
 
     options
+}
+
+/// Firefox parses external scripts of up to 10 MB in full
+/// (`dom.script_loader.delazification.strategy` = 255, `.max_size`), so their functions are not
+/// parsed again, on the main thread, when they are first called.
+#[expect(unsafe_code)]
+pub(crate) fn parse_eagerly_if_small(options: &CompileOptionsWrapper, source_len: usize) {
+    if pref!(js_parse_external_scripts_eagerly) && source_len <= 10 << 20 {
+        unsafe {
+            (*options.ptr)._base.eagerDelazificationStrategy_ =
+                DelazificationOption::ParseEverythingEagerly;
+        }
+    }
 }
 
 #[expect(unsafe_code)]

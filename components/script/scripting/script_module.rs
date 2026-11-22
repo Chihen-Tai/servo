@@ -76,7 +76,9 @@ use crate::scripting::import_map::{ImportMap, ReferringScript};
 use crate::scripting::module_loading::{
     LoadState, host_load_imported_module, load_requested_modules,
 };
-use crate::scripting::script_execution::{ScriptOptions, fill_compile_options};
+use crate::scripting::script_execution::{
+    ScriptOptions, fill_compile_options, parse_eagerly_if_small,
+};
 use crate::tasks::task::NonSendTaskBox;
 use crate::unminify::{ScriptSource, unminify_js};
 
@@ -222,6 +224,9 @@ impl ModuleTree {
         };
         if let Some(unminified_js_dir) = global.unminified_js_dir() {
             unminify_js(&mut module_source, unminified_js_dir);
+        }
+        if external {
+            parse_eagerly_if_small(&compile_options, module_source.source.len());
         }
         let mut source = transform_str_to_source_text(&module_source.source);
 
