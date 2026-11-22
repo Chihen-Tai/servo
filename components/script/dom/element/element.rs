@@ -5095,6 +5095,11 @@ impl VirtualMethods for Element {
             shadow_root.bind_to_tree(cx, context);
         }
 
+        if context.tree_connected {
+            self.owner_document_unrooted(cx.no_gc())
+                .note_element_connected(true);
+        }
+
         if !context.is_in_tree() {
             return;
         }
@@ -5112,6 +5117,9 @@ impl VirtualMethods for Element {
         //
         // 1. Let document be removedNode's node document.
         let document = self.owner_document_unrooted(cx.no_gc());
+        if context.tree_connected {
+            document.note_element_connected(false);
+        }
 
         // 2. If document's focused area is removedNode, then set document's focused area to
         // document's viewport, and set document's relevant global object's navigation API's focus

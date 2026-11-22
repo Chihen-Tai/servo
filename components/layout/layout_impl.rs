@@ -65,6 +65,7 @@ use style::font_metrics::FontMetrics;
 use style::global_style_data::GLOBAL_STYLE_DATA;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::invalidation::stylesheets::StylesheetInvalidationSet;
+use style::logical_geometry::WritingMode;
 use style::media_queries::{MediaList, MediaType};
 use style::properties::style_structs::Font;
 use style::properties::{ComputedValues, LonghandId, NonCustomPropertyId, PropertyId, ShorthandId};
@@ -92,11 +93,11 @@ use crate::display_list::{DisplayListBuilder, HitTest, PaintTimingHandler, Stack
 use crate::dom::NodeExt;
 use crate::query::{
     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
-    process_box_area_request, process_box_areas_request, process_client_rect_request,
-    process_containing_block_descendant_query, process_containing_block_query,
-    process_current_css_zoom_query, process_effective_overflow_query,
-    process_node_scroll_area_request, process_offset_parent_query, process_padding_request,
-    process_resolved_font_style_query, process_resolved_style_request,
+    has_sticky_inclusive_ancestor, process_box_area_request, process_box_areas_request,
+    process_client_rect_request, process_containing_block_descendant_query,
+    process_containing_block_query, process_current_css_zoom_query,
+    process_effective_overflow_query, process_node_scroll_area_request,
+    process_offset_parent_query, process_padding_request, process_resolved_font_style_query, process_resolved_style_request,
     process_scroll_container_query,
 };
 use crate::selection::PositionInInlineFormattingContext;
@@ -194,6 +195,13 @@ pub struct LayoutThread {
     /// don't simply clear the stacking context tree when it becomes dirty is that we need
     /// to preserve scroll offsets from the old tree to the new one.
     need_new_stacking_context_tree: Cell<bool>,
+
+    /// Whether a reflow that only needed styles (see [`ReflowPhases::style_only`]) left the
+    /// fragment tree out of date, so the next reflow that needs layout must lay out again.
+    pending_fragment_layout: Cell<bool>,
+
+    /// The number of elements connected to the document at the last restyle.
+    element_count: Cell<usize>,
 
     /// The box tree.
     box_tree: RefCell<Option<Arc<BoxTree>>>,
@@ -490,12 +498,29 @@ impl Layout for LayoutThread {
         })
     }
     #[servo_tracing::instrument(skip_all)]
-    fn query_offset_parent(&self, node: TrustedNodeAddress) -> OffsetParentResponse {
+    fn query_offset_parent(
+        &self,
+        node: TrustedNodeAddress,
+        viewport_details: ViewportDetails,
+    ) -> OffsetParentResponse {
         with_layout_state(|| {
             let node = unsafe { ServoLayoutNode::new(&node) };
+            // The stacking context tree only contributes sticky offsets, so it is only
+            // built for elements inside a sticky box, and offsetWidth & co. do not pay for
+            // rebuilding it after every change.
+            let needs_scroll_tree = has_sticky_inclusive_ancestor(node);
+            if needs_scroll_tree &&
+                (self.stacking_context_tree.borrow().is_none() ||
+                    self.need_new_stacking_context_tree.get())
+            {
+                self.build_stacking_context_tree(viewport_details);
+            }
             let stacking_context_tree = self.stacking_context_tree.borrow();
-            let stacking_context_tree = stacking_context_tree.as_ref()?;
-            process_offset_parent_query(self, &stacking_context_tree.paint_info.scroll_tree, node)
+            let scroll_tree = stacking_context_tree
+                .as_ref()
+                .filter(|_| needs_scroll_tree)
+                .map(|tree| &tree.paint_info.scroll_tree);
+            process_offset_parent_query(self, scroll_tree, node)
         })
         .unwrap_or_default()
     }
@@ -914,6 +939,8 @@ impl LayoutThread {
             need_containing_block_calculation: Cell::new(false),
             need_new_display_list: Cell::new(false),
             need_new_stacking_context_tree: Cell::new(false),
+            pending_fragment_layout: Cell::new(false),
+            element_count: Cell::new(0),
             box_tree: Default::default(),
             fragment_tree: Default::default(),
             stacking_context_tree: Default::default(),
@@ -961,6 +988,11 @@ impl LayoutThread {
     fn can_skip_reflow_request_entirely(&self, reflow_request: &ReflowRequest) -> bool {
         // If a restyle is necessary, restyle and reflow is a necessity.
         if reflow_request.restyle.is_some() {
+            return false;
+        }
+        if self.pending_fragment_layout.get() &&
+            !ReflowPhases::style_only(&reflow_request.reflow_goal)
+        {
             return false;
         }
         // We always need to at least build a fragment tree.
@@ -1294,9 +1326,20 @@ impl LayoutThread {
         image_resolver: &Arc<ImageResolver>,
         mut accessibility_damage: Option<&mut AccessibilityDamageMap<'dom>>,
     ) -> (ReflowPhasesRun, IFrameSizes, WebFontSetDifference) {
+        if let Some(restyle) = &reflow_request.restyle {
+            self.element_count.set(restyle.element_count);
+        }
+        let element_count = self.element_count.get();
+        // Like Gecko's FlushType::Frames: a query that only reads styles and boxes skips
+        // fragment tree layout, which Servo runs for the whole document, and leaves it to
+        // the next reflow that needs it.
+        let style_only = ReflowPhases::style_only(&reflow_request.reflow_goal) &&
+            self.fragment_tree.borrow().is_some();
+        let run_pending_layout = self.pending_fragment_layout.get() && !style_only;
         let mut snapshot_map = SnapshotMap::new();
         let _snapshot_setter = match reflow_request.restyle.as_mut() {
-            Some(restyle) => SnapshotSetter::new(restyle, &mut snapshot_map),
+            Some(restyle) => Some(SnapshotSetter::new(restyle, &mut snapshot_map)),
+            None if run_pending_layout => None,
             None => return Default::default(),
         };
 
@@ -1309,7 +1352,11 @@ impl LayoutThread {
 
         let rayon_pool = STYLE_THREAD_POOL.lock();
         let rayon_pool = rayon_pool.pool();
-        let rayon_pool = rayon_pool.as_ref();
+        let rayon_pool = rayon_pool
+            .as_ref()
+            .filter(|_| element_count as u64 >= pref!(layout_parallel_layout_min_elements));
+        let style_rayon_pool = rayon_pool
+            .filter(|_| element_count as u64 >= pref!(layout_parallel_style_min_elements));
 
         let device_has_changed = std::mem::replace(&mut self.device_has_changed, false);
         let dangerous_root_element = unsafe { root_element.dangerous_style_element() };
@@ -1362,14 +1409,9 @@ impl LayoutThread {
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
         };
 
-        let restyle = reflow_request
-            .restyle
-            .as_ref()
-            .expect("Should not get here if there is not restyle.");
-
-        let recalc_style_traversal;
-        let dirty_root;
-        {
+        let recalc_style_traversal = RecalcStyle::new(&layout_context);
+        let mut dirty_root = None;
+        if let Some(restyle) = reflow_request.restyle.as_ref() {
             let _span = profile_traits::trace_span!("Styling").entered();
 
             let original_dirty_root = unsafe {
@@ -1379,7 +1421,6 @@ impl LayoutThread {
                     .dangerous_style_element()
             };
 
-            recalc_style_traversal = RecalcStyle::new(&layout_context);
             let token = {
                 let shared = DomTraversal::<ServoDangerousStyleElement>::shared_context(
                     &recalc_style_traversal,
@@ -1387,12 +1428,16 @@ impl LayoutThread {
                 RecalcStyle::pre_traverse(original_dirty_root, shared)
             };
 
-            if !token.should_traverse() {
-                layout_context.style_context.stylist.rule_tree().maybe_gc();
-                return Default::default();
+            if token.should_traverse() {
+                dirty_root = Some(
+                    driver::traverse_dom(&recalc_style_traversal, token, style_rayon_pool)
+                        .as_node(),
+                );
             }
-
-            dirty_root = driver::traverse_dom(&recalc_style_traversal, token, rayon_pool).as_node();
+        }
+        if dirty_root.is_none() && !run_pending_layout {
+            layout_context.style_context.stylist.rule_tree().maybe_gc();
+            return Default::default();
         }
 
         let root_node = root_element.as_node();
@@ -1404,25 +1449,57 @@ impl LayoutThread {
 
         let mut box_tree = self.box_tree.borrow_mut();
         let mut layout_roots = Vec::new();
-        let damage = {
-            let box_tree = &mut *box_tree;
-            let mut compute_damage_and_build_box_tree = || {
-                compute_damage_and_rebuild_box_tree(
-                    box_tree,
-                    &layout_context,
-                    dirty_root.layout_node(),
-                    root_node,
-                    damage_from_environment,
-                    &mut layout_roots,
-                )
-            };
+        let mut damage = match dirty_root {
+            Some(dirty_root) => {
+                let box_tree = &mut *box_tree;
+                let mut compute_damage_and_build_box_tree = || {
+                    compute_damage_and_rebuild_box_tree(
+                        box_tree,
+                        &layout_context,
+                        dirty_root.layout_node(),
+                        root_node,
+                        damage_from_environment,
+                        &mut layout_roots,
+                    )
+                };
 
-            if let Some(pool) = rayon_pool {
-                pool.install(compute_damage_and_build_box_tree)
-            } else {
-                compute_damage_and_build_box_tree()
-            }
+                if let Some(pool) = rayon_pool {
+                    pool.install(compute_damage_and_build_box_tree)
+                } else {
+                    compute_damage_and_build_box_tree()
+                }
+            },
+            None => damage_from_environment,
         };
+
+        if style_only && damage.contains(LayoutDamage::Relayout) {
+            // A full relayout ignores layout roots, so nothing collected here is lost.
+            self.pending_fragment_layout.set(true);
+            self.need_new_stacking_context_tree.set(true);
+            self.need_new_display_list.set(true);
+            layout_context.style_context.stylist.rule_tree().maybe_gc();
+            return (
+                ReflowPhasesRun::empty(),
+                IFrameSizes::default(),
+                stylist_update.changed_web_fonts,
+            );
+        }
+        if run_pending_layout {
+            self.pending_fragment_layout.set(false);
+            // Bring the layout roots collected since up to date as a layout without the
+            // pending one would, so the full layout below cannot reuse stale contents.
+            if !layout_roots
+                .iter()
+                .all(|layout_root| layout_root.try_layout(&layout_context))
+            {
+                for layout_root in &layout_roots {
+                    layout_root.handle_failed_layout_root_layout();
+                }
+            }
+            damage |= LayoutDamage::Relayout;
+            self.need_new_stacking_context_tree.set(true);
+            self.need_new_display_list.set(true);
+        }
 
         if damage.contains(LayoutDamage::RebuildStackingContextTree) {
             self.need_new_stacking_context_tree.set(true);
@@ -1470,6 +1547,7 @@ impl LayoutThread {
                 .iter()
                 .all(|layout_root| layout_root.try_layout(&layout_context))
             {
+                self.need_containing_block_calculation.set(true);
                 return (
                     ReflowPhasesRun::RanLayout,
                     std::mem::take(&mut *layout_context.iframe_sizes.lock()),
@@ -1503,6 +1581,7 @@ impl LayoutThread {
         });
 
         *self.fragment_tree.borrow_mut() = Some(fragment_tree);
+        self.need_containing_block_calculation.set(true);
 
         if self.debug.is_enabled(DiagnosticsLoggingOption::StyleTree) {
             println!(
@@ -2087,6 +2166,26 @@ bitflags! {
 }
 
 impl ReflowPhases {
+    /// Whether `reflow_goal` only reads styles and the box tree, so that fragment tree
+    /// layout can wait for the next reflow that needs it.
+    fn style_only(reflow_goal: &ReflowGoal) -> bool {
+        let ReflowGoal::LayoutQuery(query) = reflow_goal else {
+            return false;
+        };
+        match query {
+            QueryMsg::StyleQuery => true,
+            QueryMsg::ResolvedStyleQuery(PropertyId::NonCustom(property)) => {
+                match property.longhand_or_shorthand() {
+                    Ok(longhand) => !resolved_value_needs_layout(longhand),
+                    // Shorthands serialize computed values (see `shorthand_to_css_string`).
+                    Err(_) => true,
+                }
+            },
+            QueryMsg::ResolvedStyleQuery(PropertyId::Custom(_)) => true,
+            _ => false,
+        }
+    }
+
     /// Return the necessary phases of layout for the given [`ReflowGoal`]. Note that all
     /// [`ReflowGoals`] need the basic restyle + box tree layout + fragment tree layout,
     /// so [`ReflowPhases::empty()`] implies that.
@@ -2131,7 +2230,6 @@ impl ReflowPhases {
                 QueryMsg::BoxAreas |
                 QueryMsg::ElementsFromPoint |
                 QueryMsg::FlushForUpdateTheRenderingQuery |
-                QueryMsg::OffsetParentQuery |
                 QueryMsg::ScrollingAreaOrOffsetQuery |
                 QueryMsg::TextIndexOrSegmentQuery => Self::StackingContextTreeConstruction,
                 QueryMsg::ClientRectQuery |
@@ -2139,6 +2237,7 @@ impl ReflowPhases {
                 QueryMsg::EffectiveOverflow |
                 QueryMsg::ElementInnerOuterTextQuery |
                 QueryMsg::InnerWindowDimensionsQuery |
+                QueryMsg::OffsetParentQuery |
                 QueryMsg::PaddingQuery |
                 QueryMsg::ResolvedFontStyleQuery |
                 QueryMsg::ScrollParentQuery |
@@ -2149,6 +2248,32 @@ impl ReflowPhases {
             },
         }
     }
+}
+
+/// Whether `process_resolved_style_request` reads the fragment tree to resolve `longhand`.
+fn resolved_value_needs_layout(longhand: LonghandId) -> bool {
+    matches!(
+        longhand.to_physical(WritingMode::horizontal_tb()),
+        LonghandId::Width |
+            LonghandId::Height |
+            LonghandId::MinWidth |
+            LonghandId::MinHeight |
+            LonghandId::MarginTop |
+            LonghandId::MarginRight |
+            LonghandId::MarginBottom |
+            LonghandId::MarginLeft |
+            LonghandId::PaddingTop |
+            LonghandId::PaddingRight |
+            LonghandId::PaddingBottom |
+            LonghandId::PaddingLeft |
+            LonghandId::Top |
+            LonghandId::Right |
+            LonghandId::Bottom |
+            LonghandId::Left |
+            LonghandId::Transform |
+            LonghandId::GridTemplateRows |
+            LonghandId::GridTemplateColumns
+    )
 }
 
 /// Summarizes changes after flushing stylesheets on the `Stylist`.
