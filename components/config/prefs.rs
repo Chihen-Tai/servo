@@ -436,6 +436,10 @@ pub struct Preferences {
     /// least loaded existing event loop at this limit; multiprocess mode never merges sites.
     /// 0 means one per GiB of physical memory, at least four.
     pub process_model_max_event_loops: u64,
+    /// With multiprocess, the number of content processes after which a new site joins the
+    /// least loaded existing one (as Chrome's renderer process limit). 0: one process per site,
+    /// never shared.
+    pub process_model_max_content_processes: u64,
     /// Whether `WebView`s in different browsing context groups share the event loop of a site,
     /// instead of each group running its own.
     pub process_model_share_same_site_event_loops: bool,
@@ -470,6 +474,10 @@ pub struct Preferences {
     pub shell_update_public_key: String,
     /// Hours between update checks.
     pub shell_update_interval_hours: i64,
+    /// Where web content runs, read at startup: "off" (in the browser process), "shared"
+    /// (sandboxed content processes shared by sites, `process_model_max_content_processes`,
+    /// 4 if unset) or "strict" (one sandboxed process per site). `-M` forces multiprocess.
+    pub shell_site_isolation: String,
     pub webgl_testing_context_creation_error: bool,
     /// Maximum number of workers for the main thread pool
     pub thread_pool_workers_max: u64,
@@ -696,6 +704,7 @@ impl Preferences {
             network_max_content_length: 5 * 1024 * 1024,
             perf_thread_boost_enabled: true,
             process_model_max_event_loops: 0,
+            process_model_max_content_processes: 0,
             process_model_share_same_site_event_loops: true,
             // Documents kept alive per WebView for instant back/forward. Firefox and Chrome cap
             // this at a handful across all tabs; every live document costs a full page of memory.
@@ -712,6 +721,7 @@ impl Preferences {
             shell_update_url: String::new(),
             shell_update_public_key: String::new(),
             shell_update_interval_hours: 24,
+            shell_site_isolation: String::new(),
             log_filter: String::new(),
             thread_pool_workers_max: 4,
             thread_pool_async_runtime_workers_max: 6,
@@ -745,6 +755,7 @@ impl Default for Preferences {
         preferences.shell_searchpage = "https://duckduckgo.com/html/?q=%s".into();
         preferences.shell_homepage = "servo:newtab".into();
         preferences.shell_newtab_page = "servo:newtab".into();
+        preferences.shell_site_isolation = "off".into();
         if let Ok(proxy_uri) = std::env::var("http_proxy").or_else(|_| std::env::var("HTTP_PROXY"))
         {
             preferences.network_http_proxy_uri = proxy_uri;

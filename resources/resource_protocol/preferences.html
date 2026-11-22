@@ -184,6 +184,19 @@
   </div>
 
   <div class="group" data-category="privacy">
+    <h2>Site Isolation</h2>
+    <p class="description">Running websites in separate, sandboxed processes keeps a compromised page away from your files, other sites and the browser. Each process costs memory. Takes effect after a restart.</p>
+    <div class="row">
+      <label for="siteIsolation">Run websites</label>
+      <select id="siteIsolation" data-pref="shell_site_isolation">
+        <option value="off">in the browser process (least memory)</option>
+        <option value="shared">in a few sandboxed processes shared by sites</option>
+        <option value="strict">each site in its own sandboxed process (most memory)</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="group" data-category="privacy">
     <h2>HTTPS-Only Mode</h2>
     <p class="description">HTTPS provides a secure, encrypted connection between Ferrate and the websites you visit. With HTTPS-Only Mode, Ferrate upgrades all connections to HTTPS and asks before connecting insecurely.</p>
     <label class="check"><input type="radio" name="httpsOnly" data-pref="network_https_only_enabled" value="true">Enable HTTPS-Only Mode in all windows</label>

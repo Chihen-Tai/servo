@@ -877,15 +877,21 @@ where
         }
     }
 
-    /// When the maximum number of event loops is running in single-process mode, the least
-    /// loaded existing event loop, which a new site then joins. Multiprocess mode keeps site
-    /// isolation and never merges sites, so this is always `None` there.
+    /// When the maximum number of event loops is running, the least loaded existing event
+    /// loop, which a new site then joins. With multiprocess the limit is
+    /// `process_model_max_content_processes`, by default 0: strict site isolation, sites are
+    /// never merged.
     fn event_loop_to_join_at_capacity(&self, is_private: bool) -> Option<Rc<EventLoop>> {
-        if opts::get().multiprocess {
-            return None;
-        }
+        let max = if opts::get().multiprocess {
+            match pref!(process_model_max_content_processes) {
+                0 => return None,
+                max => max as usize,
+            }
+        } else {
+            Self::max_event_loops()
+        };
         let event_loops = self.event_loops();
-        if event_loops.len() < Self::max_event_loops() {
+        if event_loops.len() < max {
             return None;
         }
         let mut pipeline_counts: HashMap<_, usize> = HashMap::new();

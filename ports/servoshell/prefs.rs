@@ -950,6 +950,17 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         log::error!("IPC was disabled at compile time. IPC and multiprocess modes are disabled");
     }
 
+    // Site isolation (ADR-0024): pref-driven modes always sandbox their content processes.
+    let isolation = preferences.shell_site_isolation.clone();
+    let isolated = cfg!(feature = "multiprocess") && matches!(isolation.as_str(), "shared" | "strict");
+    match isolation.as_str() {
+        "shared" if preferences.process_model_max_content_processes == 0 => {
+            preferences.process_model_max_content_processes = 4;
+        },
+        "strict" => preferences.process_model_max_content_processes = 0,
+        _ => {},
+    }
+
     let opts = Opts {
         debug: debug_options,
         time_profiling: cmd_args.profile,
@@ -957,9 +968,9 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
             .profiler_trace_path
             .map(|p| p.to_string_lossy().into_owned()),
         hard_fail: cmd_args.hard_fail,
-        multiprocess: cmd_args.multiprocess,
+        multiprocess: cmd_args.multiprocess || isolated,
         background_hang_monitor: cmd_args.background_hang_monitor,
-        sandbox: cmd_args.sandbox,
+        sandbox: cmd_args.sandbox || isolated,
         random_pipeline_closure_probability: cmd_args.random_pipeline_closure_probability,
         random_pipeline_closure_seed: cmd_args.random_pipeline_closure_seed,
         config_dir,
