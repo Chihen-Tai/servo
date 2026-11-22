@@ -397,6 +397,18 @@ class CommandBase(object):
 
         env["CARGO_TARGET_DIR"] = util.get_target_dir()
 
+        # Ferrate (ADR-0016): build SpiderMonkey from source with profile-guided optimization
+        # instead of downloading mozjs's prebuilt archive, which is built without PGO. A changed
+        # profile needs `cargo clean --release -p mozjs_sys` (support/macos/mozjs-pgo/generate.sh).
+        pgo_profile = path.join(self.context.topdir, "support", "macos", "mozjs-pgo", "mozjs.profdata")
+        if sys.platform == "darwin" and "MOZJS_ARCHIVE" not in env and path.exists(pgo_profile):
+            env["MOZJS_FROM_SOURCE"] = "1"
+            # -g0: the prebuilt archive has no debug info either; with it the static library is 474 MB.
+            env["MOZ_OPTIMIZE_FLAGS"] = (
+                f"-O3 -g0 -fprofile-use={pgo_profile} -Wno-profile-instr-out-of-date "
+                "-Wno-profile-instr-unprofiled -Wno-backend-plugin"
+            )
+
         # Work around https://github.com/servo/servo/issues/24446
         # Argument-less str.split normalizes leading, trailing, and double spaces
         env["RUSTFLAGS"] = " ".join(env["RUSTFLAGS"].split())

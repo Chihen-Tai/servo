@@ -70,7 +70,7 @@ use crate::runtime::script_runtime::IntroductionType;
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::import_map::{ImportMap, parse_an_import_map_string, register_import_map};
 use crate::scripting::script_execution::{
-    ClassicScript, RethrowErrors, ScriptOptions, fill_compile_options,
+    ClassicScript, RethrowErrors, ScriptOptions, fill_compile_options, parse_eagerly_if_small,
 };
 use crate::scripting::script_module::{
     ModuleTree, fetch_an_external_module_script, fetch_inline_module_script,
@@ -430,6 +430,7 @@ impl FetchResponseListener for ClassicContext {
                 Some(IntroductionType::SRC_SCRIPT),
                 1,
             );
+            parse_eagerly_if_small(&options, source_text.len());
 
             let src = Arc::new(source_text.to_string());
 

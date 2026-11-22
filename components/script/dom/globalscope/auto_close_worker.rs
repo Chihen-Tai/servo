@@ -2,11 +2,11 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 
 use crate::dom::dedicatedworkerglobalscope::DedicatedWorkerControlMsg;
 use crate::runtime::script_runtime::ThreadSafeJSContext;
@@ -27,7 +27,31 @@ pub(crate) struct AutoCloseWorker {
     /// The context to request an interrupt on the worker thread.
     #[ignore_malloc_size_of = "mozjs"]
     #[no_trace]
-    pub(super) context: ThreadSafeJSContext,
+    pub(super) context: Arc<WorkerJSContext>,
+}
+
+/// The `JSContext` of a dedicated worker thread, which the thread sends once it has created its
+/// runtime. `new Worker()` does not wait for it: waiting serialized the start of every worker on
+/// the creating thread (a burst of 26 workers took 50 ms, 15 ms in Firefox).
+pub(crate) struct WorkerJSContext {
+    receiver: Receiver<ThreadSafeJSContext>,
+    context: OnceLock<Option<ThreadSafeJSContext>>,
+}
+
+impl WorkerJSContext {
+    pub(crate) fn new(receiver: Receiver<ThreadSafeJSContext>) -> Self {
+        Self {
+            receiver,
+            context: OnceLock::new(),
+        }
+    }
+
+    /// Waits for the worker thread's runtime if it does not exist yet.
+    pub(crate) fn request_interrupt_callback(&self) {
+        if let Some(context) = self.context.get_or_init(|| self.receiver.recv().ok()) {
+            context.request_interrupt_callback();
+        }
+    }
 }
 
 impl Drop for AutoCloseWorker {

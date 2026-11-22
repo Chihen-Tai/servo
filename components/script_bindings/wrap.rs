@@ -99,7 +99,7 @@ unsafe fn wrap_object(
                     handler,
                     Handle::undefined(),
                     proto,
-                    ptr::null(),
+                    config.class.map_or(ptr::null(), |class| class as *const JSClass),
                     false,
                 ));
             };
@@ -149,4 +149,28 @@ unsafe fn wrap_object(
             }
         }
     }
+}
+
+/// The proxy class of `HTMLAllCollection` (`document.all`): SpiderMonkey's default proxy class plus
+/// `JSCLASS_EMULATES_UNDEFINED`, which gives it the [[IsHTMLDDA]] internal slot
+/// (<https://tc39.es/ecma262/#sec-IsHTMLDDA-internal-slot>): `typeof` is "undefined", it is falsy
+/// and `== undefined`, but not `=== undefined`.
+pub(crate) fn html_dda_proxy_class() -> &'static JSClass {
+    struct SyncClass(JSClass);
+    // SAFETY: the class is immutable after creation and only points at static SpiderMonkey data.
+    unsafe impl Sync for SyncClass {}
+    unsafe impl Send for SyncClass {}
+    static CLASS: std::sync::LazyLock<SyncClass> = std::sync::LazyLock::new(|| {
+        // SAFETY: reading an immutable static defined by SpiderMonkey.
+        let base = unsafe { &js::jsapi::js::ProxyClass };
+        SyncClass(JSClass {
+            name: c"HTMLAllCollection".as_ptr(),
+            flags: base.flags | js::jsapi::JSCLASS_EMULATES_UNDEFINED,
+            cOps: base.cOps,
+            spec: base.spec,
+            ext: base.ext,
+            oOps: base.oOps,
+        })
+    });
+    &CLASS.0
 }
