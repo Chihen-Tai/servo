@@ -20,7 +20,7 @@ use embedder_traits::{MouseButton, UntrustedNodeAddress};
 use euclid::default::Size2D;
 use euclid::{Point2D, Rect};
 use html5ever::serialize::HtmlSerializer;
-use html5ever::{Namespace, Prefix, QualName, ns, serialize as html_serialize};
+use html5ever::{LocalName, Namespace, Prefix, QualName, ns, serialize as html_serialize};
 use js::context::{JSContext, NoGC};
 use js::jsapi::JSObject;
 use js::rust::HandleObject;
@@ -158,6 +158,11 @@ pub struct Node {
 
     /// A bitfield of flags for node items.
     flags: Cell<NodeFlags>,
+
+    /// For elements, a Bloom filter of the local names of their attributes (one bit per name
+    /// hash, never cleared), so that selector matching can skip elements that lack an
+    /// attribute without reading their attribute list. Fills padding after `flags`.
+    attr_name_bloom: Cell<u16>,
 
     /// The maximum version of any inclusive descendant of this node.
     inclusive_descendants_version: Cell<u64>,
@@ -829,6 +834,25 @@ impl Node {
         self.flags
             .get()
             .contains(NodeFlags::HAS_WEIRD_PARSER_INSERTION_MODE)
+    }
+
+    /// The bit of `name` in [`Node::attr_name_bloom`].
+    #[inline]
+    pub(crate) fn attr_name_bit(name: &LocalName) -> u16 {
+        let hash = name.get_hash();
+        1 << ((hash ^ (hash >> 17) ^ (hash >> 37)) & 15)
+    }
+
+    #[inline]
+    pub(crate) fn note_attr_name(&self, name: &LocalName) {
+        self.attr_name_bloom
+            .set(self.attr_name_bloom.get() | Self::attr_name_bit(name));
+    }
+
+    /// False if this element certainly has no attribute with local name `name`.
+    #[inline]
+    pub(crate) fn may_have_attr_named(&self, name: &LocalName) -> bool {
+        self.attr_name_bloom.get() & Self::attr_name_bit(name) != 0
     }
 
     pub(crate) fn set_weird_parser_insertion_mode(&self) {
@@ -2456,6 +2480,7 @@ impl Node {
             rare_data: Default::default(),
             children_count: Cell::new(0u32),
             flags: Cell::new(flags),
+            attr_name_bloom: Cell::new(0),
             inclusive_descendants_version: Cell::new(0),
             layout_data: Default::default(),
         }

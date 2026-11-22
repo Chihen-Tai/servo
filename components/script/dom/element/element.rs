@@ -1166,7 +1166,11 @@ pub(crate) fn get_attr_for_layout<'dom>(
     namespace: &Namespace,
     name: &LocalName,
 ) -> Option<&'dom AttrValue> {
-    let storage = unsafe { elem.unsafe_get().attrs.borrow_for_layout() };
+    let element = elem.unsafe_get();
+    if !element.node.may_have_attr_named(name) {
+        return None;
+    }
+    let storage = unsafe { element.attrs.borrow_for_layout() };
     storage
         .iter()
         .find(|e: &&AttributeEntry| {
@@ -1836,9 +1840,14 @@ impl<'dom> LayoutDom<'dom, Element> {
         self,
         name: &LocalName,
     ) -> impl Iterator<Item = &'dom AttrValue> {
-        let storage = unsafe { self.unsafe_get().attrs.borrow_for_layout() };
-        storage
-            .iter()
+        let element = self.unsafe_get();
+        let storage = unsafe { element.attrs.borrow_for_layout() };
+        let entries = if element.node.may_have_attr_named(name) {
+            storage.iter()
+        } else {
+            [].iter()
+        };
+        entries
             .filter(move |e: &&AttributeEntry| name == e.local_name_for_layout())
             .map(|e: &AttributeEntry| e.value_for_layout())
     }
@@ -2153,6 +2162,7 @@ impl Element {
         let attr_ref = AttrRef::Raw(&data);
         self.will_mutate_attr(cx.no_gc(), attr_ref);
         // Step 1: Append to attribute list (push clone, keep original on stack).
+        self.node.note_attr_name(data.identifier.local_name());
         self.attrs.push_raw(ContentAttributeData {
             identifier: data.identifier.clone(),
             value: data.value.clone(),
@@ -2234,6 +2244,7 @@ impl Element {
         assert!(attr.upcast::<Node>().owner_doc() == self.node.owner_doc());
         // Step 1. Append attribute to element’s attribute list.
         self.will_mutate_attr(cx.no_gc(), AttrRef::Dom(attr));
+        self.node.note_attr_name(attr.local_name());
         self.attrs.push_dom(attr);
         // Step 4. Handle attribute changes for attribute with element, null, and attribute’s value.
         //
