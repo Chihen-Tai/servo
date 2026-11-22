@@ -9,6 +9,7 @@ use app_units::Au;
 use malloc_size_of_derive::MallocSizeOf;
 use paint_api::display_list::AxesScrollSensitivity;
 use servo_base::print_tree::PrintTree;
+use webrender_api::units::LayoutSize;
 use style::computed_values::position::T as Position;
 
 use super::{BoxFragment, Fragment};
@@ -81,6 +82,18 @@ impl FragmentTree {
         let scrollable_overflow = self.calculate_scrollable_overflow();
         self.scrollable_overflow.set(Some(scrollable_overflow));
         scrollable_overflow
+    }
+
+    /// The size of the viewport's scrolling area: the scrollable overflow, at least as large
+    /// as the initial containing block.
+    pub(crate) fn scroll_area_size(&self) -> LayoutSize {
+        let scroll_area = self
+            .scrollable_overflow()
+            .union(&self.initial_containing_block);
+        LayoutSize::new(
+            scroll_area.size.width.to_f32_px(),
+            scroll_area.size.height.to_f32_px(),
+        )
     }
 
     pub(crate) fn clear_scrollable_overflow(&self) {

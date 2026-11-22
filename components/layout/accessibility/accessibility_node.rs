@@ -380,7 +380,7 @@ impl AccessibilityNode {
         // TODO(#47166): This doesn't take any CSS transforms into account.
         let bounds = process_box_area_request(
             context.layout_thread,
-            context.stacking_context_tree,
+            None,
             *dom_node,
             BoxAreaType::Border,
             BoxAreaInclusion::Inlines,

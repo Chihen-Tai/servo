@@ -93,7 +93,8 @@ use crate::display_list::{DisplayListBuilder, HitTest, PaintTimingHandler, Stack
 use crate::dom::NodeExt;
 use crate::query::{
     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
-    has_sticky_inclusive_ancestor, process_box_area_request, process_box_areas_request,
+    has_spatial_node_inclusive_ancestor, has_sticky_inclusive_ancestor, process_box_area_request,
+    process_box_areas_request, root_scroll_frame_transform_if_current, root_transform_for_node,
     process_client_rect_request, process_containing_block_descendant_query,
     process_containing_block_query, process_current_css_zoom_query,
     process_effective_overflow_query, process_node_scroll_area_request,
@@ -427,6 +428,7 @@ impl Layout for LayoutThread {
         node: TrustedNodeAddress,
         area: BoxAreaType,
         exclude_transform_and_inline: bool,
+        viewport_details: ViewportDetails,
     ) -> Option<Rect<Au, CSSPixel>> {
         with_layout_state(|| {
             // If we have not built a fragment tree yet, there is no way we have layout information for
@@ -436,15 +438,34 @@ impl Layout for LayoutThread {
             }
 
             let node = unsafe { ServoLayoutNode::new(&node) };
-            let stacking_context_tree = self.stacking_context_tree.borrow();
-            let stacking_context_tree = stacking_context_tree.as_ref()?;
             let inclusion = if exclude_transform_and_inline {
                 BoxAreaInclusion::empty()
             } else {
                 BoxAreaInclusion::Transforms | BoxAreaInclusion::Inlines
             };
 
-            process_box_area_request(self, stacking_context_tree, node, area, inclusion)
+            // A box without a transformed, scrolling, fixed or sticky inclusive ancestor sits
+            // in the viewport's scroll frame, so the last stacking context tree answers for it
+            // while that frame's transform is current, and getBoundingClientRect(), focus()
+            // and scrollIntoView() do not rebuild the tree after every change.
+            if let (Some(tree), Some(fragment_tree)) = (
+                &*self.stacking_context_tree.borrow(),
+                &*self.fragment_tree.borrow(),
+            ) {
+                let root_transform =
+                    root_scroll_frame_transform_if_current(tree, fragment_tree, viewport_details);
+                if !inclusion.contains(BoxAreaInclusion::Transforms) ||
+                    (root_transform.is_some() && !has_spatial_node_inclusive_ancestor(node))
+                {
+                    return process_box_area_request(self, root_transform, node, area, inclusion);
+                }
+            }
+
+            self.ensure_stacking_context_tree(viewport_details);
+            let stacking_context_tree = self.stacking_context_tree.borrow();
+            let stacking_context_tree = stacking_context_tree.as_ref()?;
+            let transform = root_transform_for_node(stacking_context_tree, node);
+            process_box_area_request(self, transform, node, area, inclusion)
         })
     }
 
@@ -2233,8 +2254,9 @@ impl ReflowPhases {
                 QueryMsg::NodesFromPointQuery => {
                     Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                 },
+                // `query_box_area` builds the stacking context tree only when it needs it.
+                QueryMsg::BoxArea => Self::empty(),
                 QueryMsg::AccessKitNodeQuery |
-                QueryMsg::BoxArea |
                 QueryMsg::BoxAreas |
                 QueryMsg::ElementsFromPoint |
                 QueryMsg::FlushForUpdateTheRenderingQuery |
