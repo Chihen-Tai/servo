@@ -6,6 +6,7 @@
 //! viewer, importing from other browsers and Sync. Their pages are `servo:` URLs served by
 //! [`crate::desktop::protocols::servo`]; the scripts and styles they need are resource files.
 
+pub(crate) mod pdf;
 pub(crate) mod reader;
 
 use std::future::Future;
@@ -152,5 +153,5 @@ pub(crate) fn display_url(url: url::Url) -> url::Url {
     if url.scheme() == "servo" && url.path() == "reader" {
         return url::Url::parse(&url.as_str().replacen("servo:", "about:", 1)).unwrap_or(url);
     }
-    url
+    pdf::source_url(&url).unwrap_or(url)
 }

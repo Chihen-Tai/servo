@@ -242,6 +242,7 @@ impl App {
             if let Some(places) = crate::places::get() {
                 places.shutdown();
             }
+            crate::content::pdf::shutdown();
             self.state = AppState::Teardown(state.clone());
             return false;
         }

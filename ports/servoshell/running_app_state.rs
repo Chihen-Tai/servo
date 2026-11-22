@@ -1221,6 +1221,10 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn request_download(&self, webview: WebView, request: DownloadRequest) {
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        let Some(request) = crate::content::pdf::intercept(&webview, request) else {
+            return;
+        };
         let private = self.window_for_webview(&webview).is_private();
         self.downloads.accept(request, private);
     }
@@ -1418,6 +1422,10 @@ impl WebViewDelegate for RunningAppState {
 struct ServoShellServoDelegate(Rc<Downloads>);
 impl ServoDelegate for ServoShellServoDelegate {
     fn notify_download_update(&self, id: DownloadId, update: DownloadUpdate) {
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        if crate::content::pdf::update(id, &update) {
+            return;
+        }
         self.0.update(id, update);
     }
 
