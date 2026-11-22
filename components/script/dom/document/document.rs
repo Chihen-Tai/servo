@@ -5557,8 +5557,10 @@ impl Document {
         }
 
         // <https://www.w3.org/TR/gamepad/#handling-visibility-change>
+        // A page that never used the Gamepad API has no haptic actuators to stop (and asking
+        // for its gamepads here would start the embedder's gamepad service).
         #[cfg(feature = "gamepad")]
-        if visibility_state == DocumentVisibilityState::Hidden {
+        if visibility_state == DocumentVisibilityState::Hidden && self.window.gamepads_requested() {
             self.window
                 .Navigator(cx)
                 .GetGamepads(cx)
