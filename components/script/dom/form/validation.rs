@@ -6,21 +6,20 @@ use js::context::{JSContext, NoGC};
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLOrSVGOrMathMLElementBinding::FocusOptions;
 use crate::dom::bindings::inheritance::Castable;
-use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::element::Element;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::html::htmldatalistelement::HTMLDataListElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::node::Node;
-use crate::dom::validitystate::{ValidationFlags, ValidityState};
+use crate::dom::validitystate::{ValidationFlags, ValidityHandle};
 
 /// Trait for elements with constraint validation support
 pub(crate) trait Validatable {
     fn as_element(&self) -> &Element;
 
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-validity>
-    fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState>;
+    fn validity_state(&self) -> ValidityHandle<'_>;
 
     /// <https://html.spec.whatwg.org/multipage/#candidate-for-constraint-validation>
     fn is_instance_validatable(&self, no_gc: &NoGC) -> bool;
@@ -75,10 +74,10 @@ pub(crate) trait Validatable {
         // Step 1.2. If `report` is true, for the element,
         // report the problem, run focusing steps, scroll into view.
         if report {
-            let flags = self.validity_state(cx).invalid_flags();
+            let flags = self.validity_state().invalid_flags();
             println!(
                 "Validation error: {}",
-                validation_message_for_flags(&self.validity_state(cx), flags)
+                validation_message_for_flags(&self.validity_state(), flags)
             );
             if let Some(html_elem) = self.as_element().downcast::<HTMLElement>() {
                 // Run focusing steps and scroll into view.
@@ -93,8 +92,8 @@ pub(crate) trait Validatable {
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-validationmessage>
     fn validation_message(&self, cx: &mut JSContext) -> DOMString {
         if self.is_instance_validatable(cx.no_gc()) {
-            let flags = self.validity_state(cx).invalid_flags();
-            validation_message_for_flags(&self.validity_state(cx), flags)
+            let flags = self.validity_state().invalid_flags();
+            validation_message_for_flags(&self.validity_state(), flags)
         } else {
             DOMString::new()
         }
@@ -109,7 +108,7 @@ pub(crate) fn is_barred_by_datalist_ancestor(no_gc: &NoGC, elem: &Node) -> bool 
 }
 
 // Get message for given validation flags or custom error message
-fn validation_message_for_flags(state: &ValidityState, failed_flags: ValidationFlags) -> DOMString {
+fn validation_message_for_flags(state: &ValidityHandle, failed_flags: ValidationFlags) -> DOMString {
     if failed_flags.contains(ValidationFlags::CUSTOM_ERROR) {
         state.custom_error_message().clone().root()
     } else {

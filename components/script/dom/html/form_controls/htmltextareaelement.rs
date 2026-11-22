@@ -48,7 +48,7 @@ use crate::dom::nodelist::NodeList;
 use crate::dom::text_input::EmbedderClipboardProvider;
 use crate::dom::types::FocusEvent;
 use crate::dom::validation::{Validatable, is_barred_by_datalist_ancestor};
-use crate::dom::validitystate::{ValidationFlags, ValidityState};
+use crate::dom::validitystate::{ValidationFlags, ValidityData, ValidityHandle, ValidityState};
 
 #[dom_struct]
 pub(crate) struct HTMLTextAreaElement {
@@ -64,6 +64,7 @@ pub(crate) struct HTMLTextAreaElement {
     form_owner: MutNullableDom<HTMLFormElement>,
     labels_node_list: MutNullableDom<NodeList>,
     validity_state: MutNullableDom<ValidityState>,
+    validity: ValidityData,
     /// A [`TextInputWidget`] that manages the shadow DOM for this `<textarea>`.
     text_input_widget: DomRefCell<TextInputWidget>,
 
@@ -133,6 +134,7 @@ impl HTMLTextAreaElement {
             form_owner: Default::default(),
             labels_node_list: Default::default(),
             validity_state: Default::default(),
+            validity: Default::default(),
             text_input_widget: Default::default(),
             has_scheduled_selectionchange_event: Default::default(),
         }
@@ -168,7 +170,7 @@ impl HTMLTextAreaElement {
     }
 
     fn update_related_validity_states(&self, cx: &mut JSContext) {
-        self.validity_state(cx)
+        self.validity_state()
             .perform_validation_and_update(cx, ValidationFlags::all());
         self.update_user_valid_state(cx.no_gc());
     }
@@ -574,7 +576,8 @@ impl HTMLTextAreaElementMethods<crate::DomTypeHolder> for HTMLTextAreaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-validity>
     fn Validity(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
-        self.validity_state(cx)
+        self.validity_state
+            .or_init(|| ValidityState::new(cx, &self.owner_window(), self.upcast()))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-checkvalidity>
@@ -594,7 +597,7 @@ impl HTMLTextAreaElementMethods<crate::DomTypeHolder> for HTMLTextAreaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-setcustomvalidity>
     fn SetCustomValidity(&self, cx: &mut JSContext, error: DOMString) {
-        self.validity_state(cx).set_custom_error_message(cx, error);
+        self.validity_state().set_custom_error_message(cx, error);
     }
 }
 
@@ -848,16 +851,12 @@ impl Validatable for HTMLTextAreaElement {
         self.upcast()
     }
 
-    fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
-        self.validity_state
-            .or_init(|| ValidityState::new(cx, &self.owner_window(), self.upcast()))
+    fn validity_state(&self) -> ValidityHandle<'_> {
+        ValidityHandle::new(self.upcast(), &self.validity)
     }
 
     fn satisfies_constraints(&self) -> bool {
-        let Some(validity_state) = self.validity_state.get() else {
-            return true;
-        };
-        validity_state.invalid_flags().is_empty()
+        self.validity.invalid_flags().is_empty()
     }
 
     fn is_instance_validatable(&self, no_gc: &NoGC) -> bool {

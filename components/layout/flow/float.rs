@@ -330,6 +330,8 @@ pub struct FloatContext {
     pub clear_inline_start_position: Au,
     /// The (logically) lowest margin edge of the last inline-end float.
     pub clear_inline_end_position: Au,
+    /// Whether any float has been placed in this context.
+    pub has_floats: bool,
 }
 
 impl FloatContext {
@@ -357,6 +359,7 @@ impl FloatContext {
             ),
             clear_inline_start_position: Au::zero(),
             clear_inline_end_position: Au::zero(),
+            has_floats: false,
         }
     }
 
@@ -425,6 +428,7 @@ impl FloatContext {
 
     /// Places a new float and adds it to the list. Returns the start corner of its margin box.
     pub fn add_float(&mut self, new_float: &PlacementInfo) -> LogicalVec2<Au> {
+        self.has_floats = true;
         // Place the float.
         let ceiling = self.ceiling();
         let new_float_origin = self.place_object(new_float, ceiling);

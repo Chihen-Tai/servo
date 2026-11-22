@@ -21,6 +21,7 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::element::Element;
+use crate::dom::form::validation::Validatable;
 use crate::dom::html::htmlfieldsetelement::HTMLFieldSetElement;
 use crate::dom::html::htmlformelement::FormControlElementHelpers;
 use crate::dom::node::Node;
@@ -74,41 +75,49 @@ impl fmt::Display for ValidationFlags {
     }
 }
 
-/// <https://html.spec.whatwg.org/multipage/#validitystate>
-#[dom_struct]
-pub(crate) struct ValidityState {
-    reflector_: Reflector,
-    element: Dom<Element>,
+/// The validity flags and custom error message of a form control, kept on the control
+/// itself: the `ValidityState` DOM object only exists once script asks for `.validity`.
+#[derive(JSTraceable, MallocSizeOf)]
+pub(crate) struct ValidityData {
     custom_error_message: DomRefCell<TracedDOMString>,
     invalid_flags: Cell<ValidationFlags>,
 }
 
-impl ValidityState {
-    fn new_inherited(element: &Element) -> ValidityState {
-        ValidityState {
-            reflector_: Reflector::new(),
-            element: Dom::from_ref(element),
+impl Default for ValidityData {
+    fn default() -> Self {
+        Self {
             custom_error_message: DomRefCell::new(DOMString::new().traced()),
             invalid_flags: Cell::new(ValidationFlags::empty()),
         }
     }
+}
 
-    pub(crate) fn new(
-        cx: &mut JSContext,
-        window: &Window,
-        element: &Element,
-    ) -> DomRoot<ValidityState> {
-        reflect_dom_object(cx, Box::new(ValidityState::new_inherited(element)), window)
+impl ValidityData {
+    pub(crate) fn invalid_flags(&self) -> ValidationFlags {
+        self.invalid_flags.get()
+    }
+}
+
+/// The [`ValidityData`] of a form control together with the element it validates.
+#[derive(Clone, Copy)]
+pub(crate) struct ValidityHandle<'a> {
+    element: &'a Element,
+    data: &'a ValidityData,
+}
+
+impl<'a> ValidityHandle<'a> {
+    pub(crate) fn new(element: &'a Element, data: &'a ValidityData) -> Self {
+        Self { element, data }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#custom-validity-error-message>
     pub(crate) fn custom_error_message(&self) -> Ref<'_, TracedDOMString> {
-        self.custom_error_message.borrow()
+        self.data.custom_error_message.borrow()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#custom-validity-error-message>
     pub(crate) fn set_custom_error_message(&self, cx: &mut JSContext, error: DOMString) {
-        *self.custom_error_message.safe_borrow_mut(cx.no_gc()) = error.traced();
+        *self.data.custom_error_message.safe_borrow_mut(cx.no_gc()) = error.traced();
         self.perform_validation_and_update(cx, ValidationFlags::CUSTOM_ERROR);
     }
 
@@ -122,7 +131,7 @@ impl ValidityState {
         cx: &mut JSContext,
         update_flags: ValidationFlags,
     ) {
-        let mut invalid_flags = self.invalid_flags.get();
+        let mut invalid_flags = self.data.invalid_flags.get();
         invalid_flags.remove(update_flags);
 
         if let Some(validatable) = self.element.as_maybe_validatable() {
@@ -137,16 +146,16 @@ impl ValidityState {
             invalid_flags.insert(ValidationFlags::CUSTOM_ERROR);
         }
 
-        self.invalid_flags.set(invalid_flags);
+        self.data.invalid_flags.set(invalid_flags);
         self.update_pseudo_classes(cx);
     }
 
     pub(crate) fn update_invalid_flags(&self, update_flags: ValidationFlags) {
-        self.invalid_flags.set(update_flags);
+        self.data.invalid_flags.set(update_flags);
     }
 
     pub(crate) fn invalid_flags(&self) -> ValidationFlags {
-        self.invalid_flags.get()
+        self.data.invalid_flags.get()
     }
 
     pub(crate) fn update_pseudo_classes(&self, cx: &mut JSContext) {
@@ -213,6 +222,41 @@ impl ValidityState {
         {
             fieldset.update_validity(cx);
         }
+    }
+}
+
+/// <https://html.spec.whatwg.org/multipage/#validitystate>
+#[dom_struct]
+pub(crate) struct ValidityState {
+    reflector_: Reflector,
+    element: Dom<Element>,
+}
+
+impl ValidityState {
+    pub(crate) fn new(
+        cx: &mut JSContext,
+        window: &Window,
+        element: &Element,
+    ) -> DomRoot<ValidityState> {
+        reflect_dom_object(
+            cx,
+            Box::new(ValidityState {
+                reflector_: Reflector::new(),
+                element: Dom::from_ref(element),
+            }),
+            window,
+        )
+    }
+
+    pub(crate) fn invalid_flags(&self) -> ValidationFlags {
+        if let Some(validatable) = self.element.as_maybe_validatable() {
+            return validatable.validity_state().invalid_flags();
+        }
+        self.element
+            .get_element_internals()
+            .map_or(ValidationFlags::empty(), |internals| {
+                internals.validity_state().invalid_flags()
+            })
     }
 }
 

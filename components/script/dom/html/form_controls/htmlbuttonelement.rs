@@ -38,7 +38,7 @@ use crate::dom::node::virtualmethods::{VirtualMethods, vtable_for};
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::nodelist::NodeList;
 use crate::dom::validation::{Validatable, is_barred_by_datalist_ancestor};
-use crate::dom::validitystate::{ValidationFlags, ValidityState};
+use crate::dom::validitystate::{ValidationFlags, ValidityData, ValidityHandle, ValidityState};
 
 #[derive(Clone, Copy, JSTraceable, MallocSizeOf, PartialEq)]
 enum ButtonType {
@@ -55,6 +55,7 @@ pub(crate) struct HTMLButtonElement {
     form_owner: MutNullableDom<HTMLFormElement>,
     labels_node_list: MutNullableDom<NodeList>,
     validity_state: MutNullableDom<ValidityState>,
+    validity: ValidityData,
 }
 
 impl HTMLButtonElement {
@@ -74,6 +75,7 @@ impl HTMLButtonElement {
             form_owner: Default::default(),
             labels_node_list: Default::default(),
             validity_state: Default::default(),
+            validity: Default::default(),
         }
     }
 
@@ -248,7 +250,8 @@ impl HTMLButtonElementMethods<crate::DomTypeHolder> for HTMLButtonElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-validity>
     fn Validity(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
-        self.validity_state(cx)
+        self.validity_state
+            .or_init(|| ValidityState::new(cx, &self.owner_window(), self.upcast()))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-checkvalidity>
@@ -268,7 +271,7 @@ impl HTMLButtonElementMethods<crate::DomTypeHolder> for HTMLButtonElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-setcustomvalidity>
     fn SetCustomValidity(&self, cx: &mut JSContext, error: DOMString) {
-        self.validity_state(cx).set_custom_error_message(cx, error);
+        self.validity_state().set_custom_error_message(cx, error);
     }
 }
 
@@ -319,7 +322,7 @@ impl HTMLButtonElement {
             ButtonType::Auto
         };
         self.button_type.set(value);
-        self.validity_state(cx)
+        self.validity_state()
             .perform_validation_and_update(cx, ValidationFlags::all());
 
         if let Some(form) = self.form_owner() {
@@ -434,7 +437,7 @@ impl VirtualMethods for HTMLButtonElement {
             .attribute_mutated(cx, attr, mutation);
         match *attr.local_name() {
             local_name!("disabled") => {
-                self.validity_state(cx)
+                self.validity_state()
                     .perform_validation_and_update(cx, ValidationFlags::all());
             },
             local_name!("type") => {
@@ -459,7 +462,7 @@ impl VirtualMethods for HTMLButtonElement {
             ),
             local_name!("form") => {
                 self.form_attribute_mutated(cx, mutation);
-                self.validity_state(cx)
+                self.validity_state()
                     .perform_validation_and_update(cx, ValidationFlags::empty());
             },
             _ => {},
@@ -486,16 +489,12 @@ impl Validatable for HTMLButtonElement {
         self.upcast()
     }
 
-    fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
-        self.validity_state
-            .or_init(|| ValidityState::new(cx, &self.owner_window(), self.upcast()))
+    fn validity_state(&self) -> ValidityHandle<'_> {
+        ValidityHandle::new(self.upcast(), &self.validity)
     }
 
     fn satisfies_constraints(&self) -> bool {
-        let Some(validity_state) = self.validity_state.get() else {
-            return true;
-        };
-        validity_state.invalid_flags().is_empty()
+        self.validity.invalid_flags().is_empty()
     }
 
     fn is_instance_validatable(&self, no_gc: &NoGC) -> bool {
