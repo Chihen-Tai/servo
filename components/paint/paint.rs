@@ -615,6 +615,15 @@ impl Paint {
         self.remove_painter(painter_id);
     }
 
+    /// Make every WebRender instance drop its resource caches (rasterized glyphs, images,
+    /// cached render tasks and picture tiles) and its pooled render targets and upload buffers.
+    /// The next frame rebuilds what it needs.
+    pub fn notify_memory_pressure(&self) {
+        for painter in &self.painters {
+            painter.borrow().webrender_api.notify_memory_pressure();
+        }
+    }
+
     fn collect_memory_report(&self, sender: profile_traits::mem::ReportsChan) {
         let mut memory_report = MemoryReport::default();
         for painter in &self.painters {
