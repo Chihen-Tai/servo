@@ -27,6 +27,7 @@ use html5ever::{LocalName, QualName, local_name, ns};
 use js::context::JSContext;
 
 use crate::dom::SuppressObserver;
+use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
@@ -424,7 +425,7 @@ impl<'a> Parser<'a> {
 }
 
 /// Operations for building the nodes of a parsed fragment, and the attributes they refer to.
-struct Parsed<'a> {
+pub(crate) struct Parsed<'a> {
     ops: Vec<Op<'a>>,
     attrs: Vec<(LocalName, Cow<'a, str>)>,
 }
@@ -541,4 +542,24 @@ pub(crate) fn parse_fragment(
     let fragment = DocumentFragment::new(cx, &document);
     build(cx, parsed, &document, fragment.upcast());
     Some(fragment)
+}
+
+/// The fast path for parsing a whole HTML document from a string (`DOMParser`): `markup`
+/// without a doctype, `html`, `head` or `body` tag ends up in the body that the tree builder
+/// creates for empty input, preceded by nothing but ignored whitespace.
+pub(crate) fn parse_document_markup(markup: &str) -> Option<Parsed<'_>> {
+    // A character reference at the start could decode to whitespace, which the tree builder
+    // drops before the body exists.
+    let content = markup.trim_start_matches([' ', '\t', '\n', '\x0c']);
+    if content.starts_with('&') {
+        return None;
+    }
+    parse("body", content)
+}
+
+/// Appends the nodes of `parsed` to the body of `document`, which the general parser
+/// built from empty input.
+pub(crate) fn build_document_body(cx: &mut JSContext, parsed: Parsed<'_>, document: &Document) {
+    let body = document.GetBody().expect("parsing empty input creates a body");
+    build(cx, parsed, document, body.upcast());
 }
