@@ -721,13 +721,15 @@ pub enum ScriptToConstellationMessage {
     /// Unregister this pipeline's interest in a category of notifications.
     UnregisterInterest(ConstellationInterest),
     /// Broadcast a storage event to every same-origin pipeline.
-    /// The strings are key, old value and new value.
+    /// The strings are key, old value and new value. The origin is the storage key of the
+    /// source document (partitioned for third-party documents).
     BroadcastStorageEvent(
         WebStorageType,
         ServoUrl,
         Option<String>,
         Option<String>,
         Option<String>,
+        ImmutableOrigin,
     ),
     /// Indicates whether this pipeline is currently running animations.
     ChangeRunningAnimationsState(AnimationState),

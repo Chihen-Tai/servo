@@ -2087,6 +2087,7 @@ where
                 key,
                 old_value,
                 new_value,
+                storage_key,
             ) => {
                 self.handle_broadcast_storage_event(
                     source_pipeline_id,
@@ -2095,6 +2096,7 @@ where
                     key,
                     old_value,
                     new_value,
+                    storage_key,
                 );
             },
             ScriptToConstellationMessage::MediaSessionEvent(pipeline_id, event) => {
@@ -2782,6 +2784,7 @@ where
         key: Option<String>,
         old_value: Option<String>,
         new_value: Option<String>,
+        storage_key: ImmutableOrigin,
     ) {
         let origin = url.origin();
         let Some(source_pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -2809,6 +2812,13 @@ where
             if pipeline.id == pipeline_id || pipeline.url.origin() != origin {
                 continue;
             }
+            // Private browsing and each container have storage of their own.
+            if pipeline.event_loop.is_private() != source_pipeline.event_loop.is_private() ||
+                pipeline.event_loop.user_context_id() !=
+                    source_pipeline.event_loop.user_context_id()
+            {
+                continue;
+            }
 
             // https://html.spec.whatwg.org/multipage/#concept-storage-broadcast
             // "Step 3. Let remoteStorages be all Storage objects excluding storage whose:
@@ -2830,6 +2840,7 @@ where
                 key.clone(),
                 old_value.clone(),
                 new_value.clone(),
+                storage_key.clone(),
             );
             if let Err(err) = pipeline.event_loop.send(msg) {
                 warn!(
