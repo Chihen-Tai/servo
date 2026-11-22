@@ -40,6 +40,7 @@ use servo_media::{ClientContextId, ServoMedia, SupportsMediaType};
 use servo_url::ServoUrl;
 use stylo_atoms::Atom;
 use uuid::Uuid;
+use webrender_api::ImageKey;
 
 use crate::dom::audio::audiotrack::AudioTrack;
 use crate::dom::audio::audiotracklist::AudioTrackList;
@@ -299,6 +300,9 @@ pub(crate) struct HTMLMediaElement {
     /// Bumped to cancel a scheduled release of the decoders of a paused player.
     decoder_release_generation: Cell<u32>,
     decoder_release_pending: Cell<bool>,
+    /// The image key presented when the element was last marked for a new display list.
+    #[no_trace]
+    painted_frame_key: Cell<Option<ImageKey>>,
 }
 
 /// <https://html.spec.whatwg.org/multipage/#dom-media-networkstate>
@@ -472,6 +476,7 @@ impl HTMLMediaElement {
             media_source_playing: Cell::new(false),
             decoder_release_generation: Cell::new(0),
             decoder_release_pending: Cell::new(false),
+            painted_frame_key: Cell::new(None),
         }
     }
 
@@ -3091,18 +3096,29 @@ impl HTMLMediaElement {
             return;
         }
 
-        if let Some(frame) = self.video_renderer.lock().unwrap().current_frame() {
+        let current_frame = self.video_renderer.lock().unwrap().current_frame();
+        if let Some(frame) = current_frame {
             if video_element.set_natural_dimensions(
                 no_gc,
                 Some(frame.width as u32),
                 Some(frame.height as u32),
             ) {
                 self.queue_media_element_task_to_fire_event(atom!("resize"));
-            } else {
-                // If the natural dimensions have not been changed, the node should be marked as
-                // damaged to force a repaint with the new frame contents.
+            } else if self.painted_frame_key.get() !=
+                self.get_current_frame_to_present()
+                    .map(|frame| frame.image_key)
+            {
+                // A new image key (or a poster/video switch) needs a new display list.
                 self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+            } else {
+                // New contents under the image key the display list already shows only need
+                // a new WebRender frame, not a reflow (like Gecko's ImageContainer).
+                self.owner_document().set_has_pending_video_frame_update();
             }
+            self.painted_frame_key.set(
+                self.get_current_frame_to_present()
+                    .map(|frame| frame.image_key),
+            );
         }
     }
 
