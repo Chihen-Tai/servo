@@ -548,6 +548,10 @@ pub(crate) fn app_menu_items(ui: &mut Ui, window: &ServoShellWindow) {
         ) {
             toggle_bookmark(window);
         }
+        if menu_item(ui, "Import browser data…", "") {
+            let url = Url::parse("servo:import").expect("valid URL");
+            window.queue_user_interface_command(UserInterfaceCommand::NewTabWithUrl(url));
+        }
         ui.separator();
         ui.label(egui::RichText::new("Recent bookmarks").weak());
         if bookmarks.is_empty() {

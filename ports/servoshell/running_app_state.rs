@@ -886,6 +886,7 @@ impl RunningAppState {
         #[cfg(not(any(target_os = "android", target_env = "ohos")))]
         {
             places_changed |= crate::content::take_changed();
+            crate::content::import::apply_cookies(&self.servo);
         }
         for window in self.windows.borrow().iter() {
             if places_changed {

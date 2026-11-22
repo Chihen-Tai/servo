@@ -112,7 +112,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_micros() as i64)
@@ -258,7 +258,7 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 /// Insert the place if it is new and return its id.
-fn ensure_place(conn: &Connection, url: &str, title: Option<&str>) -> rusqlite::Result<i64> {
+pub(crate) fn ensure_place(conn: &Connection, url: &str, title: Option<&str>) -> rusqlite::Result<i64> {
     conn.execute(
         "INSERT INTO moz_places (url, title, rev_host, frecency, guid)
          VALUES (?1, ?2, ?3, 0, lower(hex(randomblob(6)))) ON CONFLICT (url) DO NOTHING",
@@ -269,7 +269,7 @@ fn ensure_place(conn: &Connection, url: &str, title: Option<&str>) -> rusqlite::
     })
 }
 
-fn update_frecency(conn: &Connection, place_id: i64, now: i64) -> rusqlite::Result<()> {
+pub(crate) fn update_frecency(conn: &Connection, place_id: i64, now: i64) -> rusqlite::Result<()> {
     let ages = conn
         .prepare_cached(
             "SELECT visit_date FROM moz_historyvisits WHERE place_id = ?1
@@ -704,6 +704,27 @@ impl Places {
             Ok(())
         });
         receiver.await.unwrap_or_default()
+    }
+
+    /// Run `job` on the database thread (imports, sync), then refresh what the UI shows. Waits
+    /// for the database thread, so only call this off the UI thread.
+    pub(crate) async fn transaction<T: Send + 'static>(
+        &'static self,
+        job: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T, String> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.run(move |places, conn| {
+            let result = conn.unchecked_transaction().and_then(|transaction| {
+                let result = job(conn)?;
+                transaction.commit()?;
+                Ok(result)
+            });
+            let _ = sender.send(result.map_err(|error| error.to_string()));
+            places.refresh(conn, true)
+        });
+        receiver
+            .await
+            .unwrap_or_else(|_| Err("The history database is not available".into()))
     }
 
     /// Finish the queued writes and close the database.

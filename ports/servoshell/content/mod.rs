@@ -6,6 +6,7 @@
 //! viewer, importing from other browsers and Sync. Their pages are `servo:` URLs served by
 //! [`crate::desktop::protocols::servo`]; the scripts and styles they need are resource files.
 
+pub(crate) mod import;
 pub(crate) mod pdf;
 pub(crate) mod reader;
 
@@ -99,6 +100,8 @@ pub(crate) type ResponseFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(crate) fn load(request: &Request, path: &str) -> Option<ResponseFuture> {
     let url = request.current_url().into_url();
     let navigation = request.is_navigation_request();
+    // Requests that act on the user's data need the token of a page the user navigated to.
+    let authorized = query_param(&url, "token").as_deref() == Some(token());
     Some(match path {
         "reader" => {
             let data = reader::page_data(&url, navigation);
@@ -110,6 +113,18 @@ pub(crate) fn load(request: &Request, path: &str) -> Option<ResponseFuture> {
         "reader-settings" => {
             reader::save_settings(&url);
             respond(request, ContentType::json(), b"{}".to_vec())
+        },
+        "import" => page(request, "import.html", &[(
+            "<!-- import data -->",
+            script_json(&json!({"token": if navigation { token() } else { "" }})),
+        )]),
+        "import-sources" | "import-run" if !authorized => {
+            respond(request, ContentType::json(), br#"{"error":"forbidden"}"#.to_vec())
+        },
+        "import-sources" => json_response(request, async { import::sources() }),
+        "import-run" => {
+            let options = import::Options::from_url(&url);
+            json_response(request, import::run(options))
         },
         _ => return None,
     })
