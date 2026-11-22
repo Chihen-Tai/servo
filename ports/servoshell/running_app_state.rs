@@ -221,7 +221,10 @@ impl WebViewCollection {
             return Some(saved.clone());
         }
         let webview = self.webviews.get(&id)?;
-        Some(SessionTab::new(&webview.url()?, webview.page_title()))
+        Some(
+            SessionTab::new(&webview.url()?, webview.page_title())
+                .in_container(webview.user_context_id()),
+        )
     }
 
     pub fn get(&self, id: WebViewId) -> Option<&WebView> {
@@ -360,6 +363,8 @@ pub(crate) enum UserInterfaceCommand {
     ReopenClosedTab,
     NewWindow(TopLevelWebViewCreationRequest),
     NewPrivateWindow,
+    /// Open a tab in a container (contextual identity), with the new tab page when no URL.
+    NewContainerTab(u32, Option<Url>),
 }
 
 pub(crate) struct RunningAppState {
@@ -530,12 +535,13 @@ impl RunningAppState {
         platform_window: Rc<dyn PlatformWindow>,
         saved: &SessionWindow,
     ) {
-        let url = saved.tabs[saved.active]
+        let active = &saved.tabs[saved.active];
+        let url = active
             .url()
             .expect("Session::load only keeps tabs with valid URLs");
         let window = self.open_window(
             platform_window,
-            TopLevelWebViewCreationRequest::WithUrl(url),
+            TopLevelWebViewCreationRequest::InContainer(url, active.container),
             false,
         );
         window.webview_collection_mut().restore_tabs(saved);
@@ -751,7 +757,10 @@ impl RunningAppState {
             if matches!(result, Ok(JSValue::Boolean(false))) {
                 let saved = target
                     .url()
-                    .map(|url| SessionTab::new(&url, target.page_title()));
+                    .map(|url| {
+                        SessionTab::new(&url, target.page_title())
+                            .in_container(target.user_context_id())
+                    });
                 let Some(saved) = saved else {
                     collection.unload_state.remove(&id);
                     return;
@@ -1237,6 +1246,7 @@ impl WebViewDelegate for RunningAppState {
         let platform_window = window.platform_window();
         let webview = request
             .builder(platform_window.rendering_context())
+            .user_context_id(parent_webview.user_context_id())
             .hidpi_scale_factor(platform_window.hidpi_scale_factor())
             .delegate(parent_webview.delegate())
             .build();

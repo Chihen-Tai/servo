@@ -273,7 +273,8 @@ impl TabStrip<'_> {
                 });
 
             let new_tab = toolbar_button(ui, palette, &self.icons.plus, true, "Open a new tab");
-            if new_tab.clicked() {
+            let long_pressed = super::containers::new_tab_button_menu(&new_tab, window);
+            if new_tab.clicked() && !long_pressed {
                 window.queue_user_interface_command(UserInterfaceCommand::NewWebView);
             }
 
@@ -359,6 +360,7 @@ impl TabStrip<'_> {
             Tab::Live(id) => window.webview_by_id(*id),
             Tab::Restored(_) => None,
         };
+        super::containers::paint_tab_line(ui, background, webview.as_ref());
         let loading = webview.as_ref().is_some_and(|webview| {
             matches!(webview.load_status(), LoadStatus::Started | LoadStatus::HeadParsed)
         });
@@ -452,13 +454,23 @@ impl TabStrip<'_> {
                 Tab::Live(_) => webview.as_ref().and_then(|webview| webview.url()),
                 Tab::Restored(saved) => Url::parse(&saved.url).ok(),
             };
+            let container = match tab {
+                Tab::Live(_) => webview.as_ref().map_or(0, |webview| webview.user_context_id()),
+                Tab::Restored(saved) => saved.container,
+            };
             if ui
                 .add_enabled(url.is_some(), Button::new("Duplicate Tab"))
                 .clicked() &&
-                let Some(url) = url
+                let Some(url) = url.clone()
             {
-                window.queue_user_interface_command(UserInterfaceCommand::NewTabWithUrl(url));
+                window.queue_user_interface_command(UserInterfaceCommand::NewContainerTab(
+                    container,
+                    Some(url),
+                ));
             }
+            super::containers::reopen_in_container_menu(ui, window, url.as_ref());
+            ui.separator();
+            super::containers::new_container_tab_menu(ui, window);
             ui.separator();
             let count = window.webview_collection().tabs().len();
             if ui.button("Close Tab").clicked() {
@@ -792,6 +804,7 @@ fn app_menu(ui: &mut Ui, state: &RunningAppState, window: &ServoShellWindow) {
     if item(ui, "New tab", shortcut("⌘T", "Ctrl+T")) {
         window.queue_user_interface_command(UserInterfaceCommand::NewWebView);
     }
+    super::containers::new_container_tab_menu(ui, window);
     if item(ui, "New window", shortcut("⌘N", "Ctrl+N")) {
         window.queue_user_interface_command(UserInterfaceCommand::NewWindow(
             TopLevelWebViewCreationRequest::WithUrl(new_tab()),

@@ -17,6 +17,7 @@ mod findbar;
 pub(crate) mod gamepad;
 pub mod geometry;
 mod chrome;
+pub(crate) mod containers;
 mod gui;
 mod icons;
 mod places_ui;

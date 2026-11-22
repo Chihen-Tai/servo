@@ -94,6 +94,8 @@ const MAX_CLOSED_TABS: usize = 10;
 pub(crate) enum TopLevelWebViewCreationRequest {
     WithUrl(Url),
     WithCreateRequest(CreateNewWebViewRequest),
+    /// A tab in a container (contextual identity); 0 is none.
+    InContainer(Url, u32),
 }
 
 impl ServoShellWindow {
@@ -141,6 +143,11 @@ impl ServoShellWindow {
             },
             TopLevelWebViewCreationRequest::WithCreateRequest(request) => {
                 request.builder(self.platform_window.rendering_context())
+            },
+            TopLevelWebViewCreationRequest::InContainer(url, container) => {
+                WebViewBuilder::new(state.servo(), self.platform_window.rendering_context())
+                    .url(url)
+                    .user_context_id(container)
             },
         };
         webview_builder = webview_builder
@@ -313,7 +320,7 @@ impl ServoShellWindow {
                 };
                 let webview = self.create_toplevel_webview(
                     state.clone(),
-                    TopLevelWebViewCreationRequest::WithUrl(url),
+                    TopLevelWebViewCreationRequest::InContainer(url, saved.container),
                 );
                 self.webview_collection_mut()
                     .move_tab(webview.id(), index, true);
@@ -523,7 +530,7 @@ impl ServoShellWindow {
                     };
                     let webview = self.create_and_activate_toplevel_webview(
                         state.clone(),
-                        TopLevelWebViewCreationRequest::WithUrl(url),
+                        TopLevelWebViewCreationRequest::InContainer(url, saved.container),
                     );
                     self.webview_collection_mut()
                         .move_tab(webview.id(), index, false);
@@ -533,13 +540,22 @@ impl ServoShellWindow {
                         continue;
                     };
                     let url = match &creation_request {
-                        TopLevelWebViewCreationRequest::WithUrl(url) => url.clone(),
+                        TopLevelWebViewCreationRequest::WithUrl(url) |
+                        TopLevelWebViewCreationRequest::InContainer(url, _) => url.clone(),
                         TopLevelWebViewCreationRequest::WithCreateRequest(..) => {
                             crate::prefs::homepage_url()
                         },
                     };
                     let platform_window = create_platform_window(url);
                     state.open_window(platform_window, creation_request, false);
+                },
+                UserInterfaceCommand::NewContainerTab(container, url) => {
+                    self.set_needs_update();
+                    let url = url.unwrap_or_else(crate::prefs::newtab_url);
+                    self.create_and_activate_toplevel_webview(
+                        state.clone(),
+                        TopLevelWebViewCreationRequest::InContainer(url, container),
+                    );
                 },
                 UserInterfaceCommand::NewPrivateWindow => {
                     let Some(create_platform_window) = create_platform_window else {

@@ -468,6 +468,10 @@
       getAllCookieStores: resolved([{ id: "0", tabIds: [] }]),
       onChanged: event("cookies.onChanged"),
     };
+    chrome.contextualIdentities = {
+      query: fn("contextualIdentities.query", (d) => [d || {}]),
+      get: fn("contextualIdentities.get"),
+    };
     chrome.commands = { getAll: fn("commands.getAll"), onCommand: event("commands.onCommand") };
     chrome.webNavigation = {
       getFrame: fn("webNavigation.getFrame"),

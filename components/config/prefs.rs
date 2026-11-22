@@ -468,6 +468,8 @@ pub struct Preferences {
     pub shell_homepage: String,
     /// The page opened in new tabs.
     pub shell_newtab_page: String,
+    /// Container tabs (contextual identities) in the tab and app menus.
+    pub shell_containers_enabled: bool,
     /// The page zoom of new tabs, in percent.
     pub shell_default_zoom_percent: i64,
     /// Unload background tabs hidden for this long. 0 disables it.
@@ -715,6 +717,7 @@ impl Preferences {
             shell_restore_session: true,
             shell_homepage: String::new(),
             shell_newtab_page: String::new(),
+            shell_containers_enabled: true,
             shell_default_zoom_percent: 100,
             shell_unload_tabs_after_seconds: 30 * 60,
             shell_tab_memory_budget_mb: -1,
