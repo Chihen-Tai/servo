@@ -77,6 +77,12 @@ def main(src: Path):
             shutil.copytree(src / path, DEST / path)
         else:
             shutil.copy2(src / path, DEST / path)
+    # The Liberation fonts are GPL-2.0 (with a font exception); Ferrate ships no GPL code or
+    # data. pdf.js then draws non-embedded sans-serif standard fonts with a system font.
+    for font in (DEST / "web/standard_fonts").glob("*LIBERATION*"):
+        font.unlink()
+    for font in (DEST / "web/standard_fonts").glob("*Liberation*"):
+        font.unlink()
     css = DEST / "web/viewer.css"
     css.write_text(unmask(css.read_text()))
     html = DEST / "web/viewer.html"

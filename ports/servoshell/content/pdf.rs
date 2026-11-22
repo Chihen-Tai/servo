@@ -8,6 +8,7 @@
 //! at once; the viewer reads the file through `resource:///pdfjs-data/<secret>.pdf`, which
 //! answers when the download is complete. Attachments are still downloaded, as in Firefox.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -38,6 +39,11 @@ struct Document {
 
 static DOCUMENTS: Mutex<Option<HashMap<String, Document>>> = Mutex::new(None);
 
+thread_local! {
+    /// Tabs to show the viewer in, once their download has started.
+    static OPEN: RefCell<HashMap<DownloadId, (WebView, Url)>> = RefCell::new(HashMap::new());
+}
+
 fn directory() -> PathBuf {
     std::env::temp_dir().join(format!("ferrate-pdf-{}", std::process::id()))
 }
@@ -65,7 +71,10 @@ pub(crate) fn intercept(webview: &WebView, request: DownloadRequest) -> Option<D
             state,
         },
     );
-    webview.load(viewer_url(&secret, &name, &source));
+    // The tab loads the viewer at the first download update, after the PDF's navigation has
+    // ended; loading it now can race with that end and be cancelled.
+    let viewer = viewer_url(&secret, &name, &source);
+    OPEN.with(|open| open.borrow_mut().insert(download, (webview.clone(), viewer)));
     None
 }
 
@@ -96,6 +105,9 @@ pub(crate) fn source_url(url: &Url) -> Option<Url> {
 /// A download update; `true` if it belongs to a PDF shown in the viewer, which the downloads
 /// list does not show.
 pub(crate) fn update(id: DownloadId, update: &DownloadUpdate) -> bool {
+    if let Some((webview, viewer)) = OPEN.with(|open| open.borrow_mut().remove(&id)) {
+        webview.load(viewer);
+    }
     let documents = lock(&DOCUMENTS);
     let Some(document) = documents
         .iter()
@@ -117,17 +129,26 @@ pub(crate) fn update(id: DownloadId, update: &DownloadUpdate) -> bool {
 }
 
 /// `resource:///pdfjs-data/<secret>/<name>`, once the download is complete. The secret is only in
-/// the viewer's URL. An unknown secret (the viewer was restored after a restart) gets an empty
-/// `application/x-ferrate-expired` response, after which the viewer loads the PDF again.
+/// the viewer's URL. With `?check`, the answer comes at once and is empty: `application/pdf`
+/// for a known secret, `application/x-ferrate-expired` for an unknown one (the viewer was
+/// restored after a restart), after which the viewer loads the PDF again.
 pub(crate) fn load(request: &Request, path: &str) -> Option<ResponseFuture> {
     let (secret, _name) = path.strip_prefix(DATA_PREFIX)?.split_once('/')?;
     let document = lock(&DOCUMENTS)
         .as_ref()
         .and_then(|documents| documents.get(secret))
         .map(|document| (document.path.clone(), document.state.subscribe()));
+    let check = request.current_url().query() == Some("check");
     let (url, timing) = (request.current_url(), request.timing_type());
     Some(Box::pin(async move {
         let mut response = Response::new(url, ResourceFetchTiming::new(timing));
+        if check && document.is_some() {
+            response.headers.typed_insert(ContentType::from(
+                "application/pdf".parse::<mime_guess::mime::Mime>().expect("valid type"),
+            ));
+            *response.body.lock() = ResponseBody::Done(vec![]);
+            return response;
+        }
         let Some((path, mut state)) = document else {
             response
                 .headers

@@ -25,22 +25,20 @@ Object.defineProperty(window, "localStorage", {
 document.addEventListener("webviewerloaded", () => {
   const options = window.PDFViewerApplicationOptions;
   const worker = new URL("../build/pdf.worker.mjs", location.href).href;
-  const source = new Blob([`import ${JSON.stringify(worker)};`], { type: "text/javascript" });
-  options.set("workerPort", new Worker(URL.createObjectURL(source), { type: "module" }));
+  const module = new Blob([`import ${JSON.stringify(worker)};`], { type: "text/javascript" });
+  options.set("workerPort", new Worker(URL.createObjectURL(module), { type: "module" }));
   options.set("disablePreferences", true);
   options.set("disableFontFace", true);
   options.set("viewerCssTheme", 1);
   options.set("enableScripting", false);
   options.set("isOffscreenCanvasSupported", false);
-  const app = window.PDFViewerApplication;
-  app.initializedPromise.then(() => {
-    app.eventBus.on("documenterror", async () => {
-      const params = new URLSearchParams(location.search);
-      const source = params.get("src");
-      const response = await fetch(params.get("file")).catch(() => null);
-      if (source && response?.headers.get("content-type") === "application/x-ferrate-expired") {
+  const params = new URLSearchParams(location.search);
+  const source = params.get("src");
+  if (source && params.get("file")?.startsWith("resource:///pdfjs-data/")) {
+    fetch(params.get("file") + "?check").then(response => {
+      if (response.headers.get("content-type") === "application/x-ferrate-expired") {
         location.replace(source);
       }
-    });
-  });
+    }, () => {});
+  }
 });
