@@ -109,6 +109,11 @@ const SESSION_SAVE_DELAY: Duration = Duration::from_secs(2);
 /// hidden tabs that could be unloaded.
 const BUDGET_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 
+/// How often pages that jemalloc arenas freed but kept are handed back to the OS. Without a
+/// background purge thread (not available on macOS) an arena purges only while it allocates,
+/// so arenas of threads that went idle keep their dirty pages in the footprint indefinitely.
+const PURGE_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Pages with edited form fields or playing media are never unloaded.
 const UNLOAD_BUSY_CHECK: &str = "[...document.querySelectorAll('input,textarea')]\
     .some(e => e.value !== e.defaultValue) || \
@@ -407,6 +412,9 @@ pub(crate) struct RunningAppState {
     /// When to hand freed memory back to the OS after discarding pages.
     release_memory_at: Cell<Option<Instant>>,
 
+    /// When to next return the allocator's dirty pages to the OS (see [`PURGE_INTERVAL`]).
+    purge_at: Cell<Option<Instant>>,
+
     /// When to write the session file after the open tabs changed.
     save_session_at: Cell<Option<Instant>>,
 
@@ -496,6 +504,7 @@ impl RunningAppState {
             last_budget_check: Default::default(),
             memory_pressure_signalled: Default::default(),
             release_memory_at: Default::default(),
+            purge_at: Default::default(),
             save_session_at: Default::default(),
             saved_session: Default::default(),
             exit_scheduled: Default::default(),
@@ -669,6 +678,18 @@ impl RunningAppState {
             }
         };
         let windows: Vec<_> = self.windows.borrow().iter().cloned().collect();
+
+        let now = Instant::now();
+        match self.purge_at.get() {
+            Some(at) if now < at => earliest(Some(at)),
+            due => {
+                if due.is_some() {
+                    servo_allocator::release_free_memory();
+                }
+                self.purge_at.set(Some(now + PURGE_INTERVAL));
+                earliest(Some(now + PURGE_INTERVAL));
+            },
+        }
 
         if let Some(at) = self.release_memory_at.get() {
             if Instant::now() >= at {
