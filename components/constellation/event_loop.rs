@@ -171,8 +171,13 @@ impl EventLoop {
     #[cfg(feature = "multiprocess")]
     fn spawn_in_process<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
         constellation: &mut Constellation<STF, SWF>,
-        initial_script_state: InitialScriptState,
+        mut initial_script_state: InitialScriptState,
     ) -> Result<Self, SendError> {
+        // The main process's GL context and display handles mean nothing in another process
+        // (GStreamer crashed dereferencing them on the first video); content processes decode
+        // video to CPU frames.
+        initial_script_state.player_context.context = media::GlContext::Unknown;
+        initial_script_state.player_context.display = media::NativeDisplay::Unknown;
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
 
