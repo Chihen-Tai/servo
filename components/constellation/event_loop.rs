@@ -194,6 +194,7 @@ impl EventLoop {
                 lifeline_sender,
                 opts: (*opts::get()).clone(),
                 prefs: Box::new(prefs::get().clone()),
+                extension_runtime: embedder_traits::extensions::extension_runtime(),
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
             }),
         )?;
@@ -266,6 +267,8 @@ pub struct NewScriptEventLoopProcessInfo {
     pub lifeline_sender: GenericSender<()>,
     pub opts: Opts,
     pub prefs: Box<Preferences>,
+    /// The extension registry of the main process (ADR-0015), installed before script starts.
+    pub extension_runtime: Option<std::sync::Arc<embedder_traits::extensions::ExtensionRuntime>>,
     /// The broken image icon data that is used to create an image to show in place of broken images.
     pub broken_image_icon_data: ResourceBytes,
 }

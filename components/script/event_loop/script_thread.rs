@@ -2018,6 +2018,9 @@ impl ScriptThread {
             ScriptThreadMessage::RefreshCursor(pipeline_id) => {
                 self.handle_refresh_cursor(cx, pipeline_id);
             },
+            ScriptThreadMessage::SetExtensionRuntime(runtime) => {
+                embedder_traits::extensions::set_extension_runtime(runtime);
+            },
             ScriptThreadMessage::PreferencesUpdated(updates) => {
                 let mut current_preferences = prefs::get().clone();
                 for (name, value) in updates {

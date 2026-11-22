@@ -34,7 +34,7 @@ malloc_size_of = { workspace = true }
 malloc_size_of_derive = { workspace = true }
 pixels = { workspace = true }
 rustc-hash = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 servo-base = { workspace = true }
 servo-geometry = { workspace = true }
 servo-url = { workspace = true }

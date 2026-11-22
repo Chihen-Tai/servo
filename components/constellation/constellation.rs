@@ -1454,6 +1454,14 @@ where
                     )
                 }
             },
+            EmbedderToConstellationMessage::ExtensionRuntimeChanged => {
+                let runtime = embedder_traits::extensions::extension_runtime();
+                for event_loop in self.event_loops() {
+                    let _ = event_loop.send(ScriptThreadMessage::SetExtensionRuntime(
+                        runtime.clone(),
+                    ));
+                }
+            },
             EmbedderToConstellationMessage::PreferencesUpdated(updates) => {
                 let event_loops = self
                     .pipelines

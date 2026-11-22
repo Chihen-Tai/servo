@@ -1165,6 +1165,10 @@ impl Servo {
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
             prefs::add_observer(Box::new(constellation_proxy.clone()));
+            let proxy = constellation_proxy.clone();
+            embedder_traits::extensions::set_extension_runtime_listener(Box::new(move || {
+                proxy.send(EmbedderToConstellationMessage::ExtensionRuntimeChanged)
+            }));
         }
 
         Servo(Rc::new(ServoInner {
@@ -1508,7 +1512,7 @@ pub fn run_content_process(token: String) {
     let _js_engine_setup = script::init();
 
     match unprivileged_content {
-        UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
+        UnprivilegedContent::ScriptEventLoop(mut new_event_loop_info) => {
             media_platform::init();
 
             // Enter the sandbox if necessary, once the media backend has loaded its plugins:
@@ -1525,6 +1529,9 @@ pub fn run_content_process(token: String) {
                     .clone(),
             );
 
+            embedder_traits::extensions::set_extension_runtime(
+                new_event_loop_info.extension_runtime.take(),
+            );
             register_system_memory_reporter_for_event_loop(&new_event_loop_info);
 
             let (background_hang_monitor_register, background_hang_monitor_join_handle) =
