@@ -560,6 +560,7 @@ async fn obtain_response(
     };
 
     let method = &fetch_params.request.method;
+    let replayable = body_sender.is_none() && method.is_safe();
     let source_is_null = fetch_params
         .request
         .body
@@ -686,8 +687,40 @@ async fn obtain_response(
         .timing_info
         .set_attribute(ResourceAttribute::RequestStart);
 
-    let client_future = client
-        .request(request)
+    let retry = replayable.then(|| {
+        (
+            request.method().clone(),
+            request.uri().clone(),
+            request.headers().clone(),
+        )
+    });
+    let send = async {
+        let mut result = client.request(request).await;
+        // Gecko restarts a transaction that failed with NS_ERROR_NET_RESET before any response
+        // data arrived, up to `network.http.request.max-attempts` (10) times. A server whose
+        // listen queue overflows resets connections, and without this those loads failed.
+        let mut attempt = 1;
+        while let (Err(error), Some((method, uri, headers))) = (&result, &retry) {
+            if attempt >= 10 || !is_reset_before_response(error) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10 * attempt)).await;
+            attempt += 1;
+            let mut request = HyperRequest::builder()
+                .method(method.clone())
+                .uri(uri.clone())
+                .body(
+                    http_body_util::Empty::new()
+                        .map_err(|_| unreachable!())
+                        .boxed(),
+                )
+                .expect("rebuilt from a valid request");
+            *request.headers_mut() = headers.clone();
+            result = client.request(request).await;
+        }
+        result
+    };
+    let client_future = send
         .and_then(move |res| {
             // TODO(#21271) response_start: immediately after receiving first byte of response
             #[cfg(feature = "devtools")]
@@ -759,6 +792,25 @@ async fn obtain_response(
 }
 
 /// Setup the callback mechanism to forward chunks from the request received to the `chunk_requester`.
+/// Whether a request failed because the connection was reset or closed before a response head
+/// arrived (the server did not process it), so a safe request can be sent again.
+fn is_reset_before_response(error: &hyper_util::client::legacy::Error) -> bool {
+    let error: &(dyn std::error::Error + 'static) = error;
+    std::iter::successors(Some(error), |&error| error.source()).any(|error| {
+        if let Some(error) = error.downcast_ref::<std::io::Error>() {
+            return matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset |
+                    std::io::ErrorKind::ConnectionAborted |
+                    std::io::ErrorKind::BrokenPipe
+            );
+        }
+        error
+            .downcast_ref::<hyper::Error>()
+            .is_some_and(|error| error.is_canceled() || error.is_incomplete_message())
+    })
+}
+
 fn obtain_response_setup_router_callback(
     devtools_bytes: Option<StdArc<Mutex<Vec<u8>>>>,
     chunk_requester: StdArc<Mutex<Option<IpcSender<BodyChunkRequest>>>>,
