@@ -1515,10 +1515,9 @@ pub fn run_content_process(token: String) {
         UnprivilegedContent::ScriptEventLoop(mut new_event_loop_info) => {
             media_platform::init();
 
-            // Enter the sandbox if necessary, once the media backend has loaded its plugins:
-            // the sandbox does not allow opening them later.
+            // The media backend keeps initializing on its own thread: the sandbox lets it map
+            // the bundled GStreamer plugins and read (not write) the GStreamer registry.
             if opts::get().sandbox {
-                let _ = ServoMedia::get();
                 create_sandbox();
             }
 

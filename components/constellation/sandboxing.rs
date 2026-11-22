@@ -162,6 +162,13 @@ pub fn content_process_sandbox_profile() -> String {
     for dir in ["/Library/Fonts", "/Library/Application Support/Apple/Fonts"] {
         read_dirs.push(dir.into());
     }
+    // The GStreamer registry the main process keeps up to date (read only here).
+    read_dirs.push(
+        env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".cache"))
+            .join("gstreamer-1.0"),
+    );
     for dir in [
         "Library/Fonts",
         "Library/Colors",
