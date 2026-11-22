@@ -28,6 +28,7 @@ mod menubar;
 mod menubar_macos;
 mod protocols;
 mod tracing;
+mod update;
 mod webview_widget;
 #[cfg(feature = "webxr")]
 mod webxr;

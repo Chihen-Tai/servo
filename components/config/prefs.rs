@@ -462,6 +462,14 @@ pub struct Preferences {
     pub shell_unload_tabs_after_seconds: i64,
     /// Unload background tabs while the footprint exceeds this. -1: 1/8 of RAM, 0: off.
     pub shell_tab_memory_budget_mb: i64,
+    /// Signed update manifest to check (see `ports/servoshell/desktop/update.rs`). Empty: never
+    /// check for updates.
+    pub shell_update_url: String,
+    /// The ed25519 key (base64, 32 bytes) update manifests must be signed with. Empty: the key
+    /// built in from `FERRATE_UPDATE_PUBLIC_KEY` at compile time.
+    pub shell_update_public_key: String,
+    /// Hours between update checks.
+    pub shell_update_interval_hours: i64,
     pub webgl_testing_context_creation_error: bool,
     /// Maximum number of workers for the main thread pool
     pub thread_pool_workers_max: u64,
@@ -701,6 +709,9 @@ impl Preferences {
             shell_default_zoom_percent: 100,
             shell_unload_tabs_after_seconds: 30 * 60,
             shell_tab_memory_budget_mb: -1,
+            shell_update_url: String::new(),
+            shell_update_public_key: String::new(),
+            shell_update_interval_hours: 24,
             log_filter: String::new(),
             thread_pool_workers_max: 4,
             thread_pool_async_runtime_workers_max: 6,

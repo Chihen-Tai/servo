@@ -10032,6 +10032,7 @@ dependencies = [
  "crossbeam-channel",
  "dirs",
  "dpi",
+ "ed25519-dalek",
  "egui",
  "egui-winit",
  "egui_glow",
