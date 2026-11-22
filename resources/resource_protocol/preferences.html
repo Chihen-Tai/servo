@@ -58,6 +58,22 @@
   </div>
 
   <div class="group" data-category="general">
+    <h2>Import Browser Data</h2>
+    <div class="row">
+      <p class="description" style="flex: 1">Import bookmarks, history and cookies from Firefox or Chrome.</p>
+      <button id="importData">Import Data…</button>
+    </div>
+  </div>
+
+  <div class="group" data-category="general">
+    <h2>Sync</h2>
+    <div class="row">
+      <p class="description" style="flex: 1">Sync bookmarks and history with your own Firefox Sync server.</p>
+      <button id="syncSettings">Sync Settings…</button>
+    </div>
+  </div>
+
+  <div class="group" data-category="general">
     <h2>Fonts</h2>
     <div class="row">
       <label for="defaultFontSize">Size</label>
@@ -232,6 +248,8 @@
 "use strict";
 const S = navigator.servo;
 const $ = (id) => document.getElementById(id);
+$("importData").onclick = () => { location.href = "servo:import"; };
+$("syncSettings").onclick = () => { location.href = "servo:sync"; };
 
 function setPref(name, value) {
   const type = S.preferenceType(name);

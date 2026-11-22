@@ -104,6 +104,13 @@ impl ResourceProtocolHandler {
 }
 
 impl ProtocolHandler for ResourceProtocolHandler {
+    /// The PDF viewer runs at `resource:///` and loads its module scripts and the PDF with
+    /// CORS-mode fetches, which an opaque origin can only make to a fetchable scheme. Everything
+    /// here is a public resource of the browser, except `pdfjs-data/`, whose URLs hold a secret.
+    fn is_fetchable(&self) -> bool {
+        true
+    }
+
     fn load(
         &self,
         request: &mut Request,
@@ -115,6 +122,9 @@ impl ProtocolHandler for ResourceProtocolHandler {
         // TODO: Check referrer.
         //       We unexpectedly get `NoReferrer` for all requests from the newtab page.
 
+        if let Some(response) = crate::content::pdf::load(request, url.path()) {
+            return response;
+        }
         Self::response_for_path(request, done_chan, context, url.path())
     }
 }

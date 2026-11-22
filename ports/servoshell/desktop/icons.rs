@@ -48,6 +48,7 @@ icons! {
     find_next => "arrow-down",
     extensions => "extension",
     extension_generic => "extensionGeneric",
+    reader => "reader-mode",
 }
 
 /// Pixels per CSS pixel the icons are rendered at; sharp on 2x displays, filtered down on 1x.

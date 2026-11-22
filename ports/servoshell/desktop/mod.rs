@@ -21,6 +21,7 @@ pub(crate) mod containers;
 mod gui;
 mod icons;
 mod places_ui;
+mod reader_ui;
 pub(crate) mod headed_window;
 mod headless_window;
 mod keyutils;

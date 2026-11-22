@@ -321,6 +321,9 @@ pub struct DownloadInfo {
     pub suggested_filename: String,
     pub mime_type: Option<String>,
     pub expected_size: Option<u64>,
+    /// A navigation response the server meant to be shown (no `Content-Disposition:
+    /// attachment`, not `<a download>`), saved only because the engine cannot render its type.
+    pub inline: bool,
 }
 
 /// Progress and outcome of an accepted download.

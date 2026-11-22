@@ -27,6 +27,8 @@ mod running_app_state;
 mod downloads;
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 mod extensions;
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
+mod content;
 mod session;
 mod webdriver;
 mod window;
