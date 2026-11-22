@@ -365,7 +365,8 @@ fn read_zip(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, PackageError> {
         .rev()
         .find(|&i| {
             zip[i..].starts_with(b"PK\x05\x06")
-                && i + 22 + u16_at(zip, i + 20).unwrap() as usize <= zip.len()
+                && u16_at(zip, i + 20)
+                    .is_some_and(|comment| i + 22 + comment as usize <= zip.len())
         })
         .ok_or_else(|| zip_err("end of central directory not found"))?;
     if eocd >= 20 && zip[eocd - 20..].starts_with(b"PK\x06\x07") {
