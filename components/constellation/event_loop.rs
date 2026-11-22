@@ -44,6 +44,8 @@ pub struct EventLoop {
     background_hang_monitor_sender: Option<GenericSender<BackgroundHangMonitorControlMsg>>,
     /// Whether this event loop uses the private resource and storage threads.
     is_private: bool,
+    /// The container whose resource and storage threads this event loop uses; 0 is none.
+    user_context_id: u32,
     /// The WebGPU thread of this event loop, started on first use.
     #[cfg(feature = "webgpu")]
     webgpu: RefCell<Option<WebGPU>>,
@@ -74,6 +76,7 @@ impl EventLoop {
     pub(crate) fn spawn<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
         constellation: &mut Constellation<STF, SWF>,
         is_private: bool,
+        user_context_id: u32,
     ) -> Result<Rc<Self>, SendError> {
         let (script_chan, script_port) =
             servo_base::generic_channel::channel().expect("Pipeline script chan");
@@ -82,15 +85,18 @@ impl EventLoop {
         let eventloop_waker = constellation.embedder_proxy.event_loop_waker.clone();
         let script_to_embedder_sender = ScriptToEmbedderChan::new(embedder_chan, eventloop_waker);
 
-        let resource_threads = if is_private {
-            constellation.private_resource_threads.clone()
+        let (resource_threads, storage_threads) = if is_private {
+            (
+                constellation.private_resource_threads.clone(),
+                constellation.private_storage_threads.clone(),
+            )
+        } else if user_context_id != 0 {
+            constellation.container_threads(user_context_id)
         } else {
-            constellation.public_resource_threads.clone()
-        };
-        let storage_threads = if is_private {
-            constellation.private_storage_threads.clone()
-        } else {
-            constellation.public_storage_threads.clone()
+            (
+                constellation.public_resource_threads.clone(),
+                constellation.public_storage_threads.clone(),
+            )
         };
 
         let event_loop_id = ScriptEventLoopId::new();
@@ -134,6 +140,7 @@ impl EventLoop {
         let mut event_loop = Self::spawn_in_thread(constellation, initial_script_state);
 
         event_loop.is_private = is_private;
+        event_loop.user_context_id = user_context_id;
         let event_loop = Rc::new(event_loop);
         constellation.add_event_loop(&event_loop);
         Ok(event_loop)
@@ -162,6 +169,7 @@ impl EventLoop {
             id,
             background_hang_monitor_sender: None,
             is_private: false,
+            user_context_id: 0,
             #[cfg(feature = "webgpu")]
             webgpu: Default::default(),
             dont_send_or_sync: PhantomData,
@@ -203,6 +211,7 @@ impl EventLoop {
             id,
             background_hang_monitor_sender: Some(background_hand_monitor_sender),
             is_private: false,
+            user_context_id: 0,
             #[cfg(feature = "webgpu")]
             webgpu: Default::default(),
             dont_send_or_sync: PhantomData,
@@ -215,6 +224,10 @@ impl EventLoop {
 
     pub(crate) fn is_private(&self) -> bool {
         self.is_private
+    }
+
+    pub(crate) fn user_context_id(&self) -> u32 {
+        self.user_context_id
     }
 
     #[cfg(feature = "webgpu")]

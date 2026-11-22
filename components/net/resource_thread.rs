@@ -125,6 +125,40 @@ pub fn new_resource_threads(
     )
 }
 
+/// Resource threads of a container (contextual identity), keeping cookies, auth and HSTS in
+/// `config_dir` and an in-memory HTTP cache of their own. The async runtime must already run.
+#[expect(clippy::too_many_arguments)]
+pub fn new_container_resource_threads(
+    devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
+    time_profiler_chan: ProfilerChan,
+    mem_profiler_chan: MemProfilerChan,
+    embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
+    config_dir: Option<PathBuf>,
+    certificate_path: Option<String>,
+    ignore_certificate_errors: bool,
+    protocols: Arc<ProtocolRegistry>,
+) -> ResourceThreads {
+    let ca_certificates = certificate_path
+        .and_then(|path| {
+            Some(CACertificates::Override(
+                load_root_cert_store_from_file(path).ok()?,
+            ))
+        })
+        .unwrap_or_default();
+    let (core, _) = spawn_core_resource_thread(
+        devtools_sender,
+        time_profiler_chan,
+        mem_profiler_chan,
+        embedder_proxy,
+        config_dir,
+        ca_certificates,
+        ignore_certificate_errors,
+        protocols,
+        true,
+    );
+    ResourceThreads::new(core)
+}
+
 /// Create a CoreResourceThread
 #[expect(clippy::too_many_arguments)]
 pub fn new_core_resource_thread(
@@ -136,6 +170,31 @@ pub fn new_core_resource_thread(
     ca_certificates: CACertificates<'static>,
     ignore_certificate_errors: bool,
     protocols: Arc<ProtocolRegistry>,
+) -> (CoreResourceThread, CoreResourceThread) {
+    spawn_core_resource_thread(
+        devtools_sender,
+        time_profiler_chan,
+        mem_profiler_chan,
+        embedder_proxy,
+        config_dir,
+        ca_certificates,
+        ignore_certificate_errors,
+        protocols,
+        false,
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+fn spawn_core_resource_thread(
+    devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
+    time_profiler_chan: ProfilerChan,
+    mem_profiler_chan: MemProfilerChan,
+    embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
+    config_dir: Option<PathBuf>,
+    ca_certificates: CACertificates<'static>,
+    ignore_certificate_errors: bool,
+    protocols: Arc<ProtocolRegistry>,
+    container: bool,
 ) -> (CoreResourceThread, CoreResourceThread) {
     let (public_setup_chan, public_setup_port) = generic_channel::channel().unwrap();
     let (private_setup_chan, private_setup_port) = generic_channel::channel().unwrap();
@@ -161,6 +220,7 @@ pub fn new_core_resource_thread(
 
             let mut channel_manager = ResourceChannelManager {
                 resource_manager,
+                container,
                 config_dir,
                 ca_certificates,
                 ignore_certificate_errors,
@@ -190,6 +250,9 @@ pub fn new_core_resource_thread(
 
 struct ResourceChannelManager {
     resource_manager: CoreResourceManager,
+    /// Whether this serves a container: its HTTP cache stays in memory, and the content
+    /// blocker is already started.
+    container: bool,
     config_dir: Option<PathBuf>,
     ca_certificates: CACertificates<'static>,
     ignore_certificate_errors: bool,
@@ -202,6 +265,7 @@ fn create_http_states(
     ca_certificates: CACertificates<'static>,
     ignore_certificate_errors: bool,
     embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
+    container: bool,
 ) -> (Arc<HttpState>, Arc<HttpState>) {
     let auth_cache = config_dir
         .and_then(|config_dir| servo_base::read_json_from_file(config_dir, "auth_cache.json").ok())
@@ -221,7 +285,12 @@ fn create_http_states(
         auth_cache: RwLock::new(auth_cache),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
-        http_cache: HttpCache::new(HttpCacheAssignment::Public),
+        // The disk cache is one file, so containers keep theirs in memory.
+        http_cache: HttpCache::new(if container {
+            HttpCacheAssignment::Private
+        } else {
+            HttpCacheAssignment::Public
+        }),
         client: create_http_client(create_tls_config(
             ca_certificates.clone(),
             ignore_certificate_errors,
@@ -249,7 +318,9 @@ fn create_http_states(
         embedder_proxy,
     };
 
-    crate::content_blocker::start(config_dir, http_state.client.clone());
+    if !container {
+        crate::content_blocker::start(config_dir, http_state.client.clone());
+    }
 
     (Arc::new(http_state), Arc::new(private_http_state))
 }
@@ -271,6 +342,7 @@ impl ResourceChannelManager {
             self.ca_certificates.clone(),
             self.ignore_certificate_errors,
             embedder_proxy,
+            self.container,
         );
 
         let mut rx_set = GenericReceiverSet::new();

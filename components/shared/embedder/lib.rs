@@ -1261,6 +1261,9 @@ pub struct NewWebViewDetails {
     /// Whether the `WebView` uses private browsing: separate, non-persistent network and storage
     /// state. Ignored for auxiliary `WebView`s, which inherit this from their opener.
     pub is_private: bool,
+    /// The container (contextual identity) of the `WebView`: 0 is the default one, others have
+    /// their own cookies, storage and HTTP cache. Ignored for private and auxiliary `WebView`s.
+    pub user_context_id: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

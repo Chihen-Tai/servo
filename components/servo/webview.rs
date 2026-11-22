@@ -128,6 +128,7 @@ pub(crate) struct WebViewInner {
 
     rendering_context: Rc<dyn RenderingContext>,
     user_content_manager: Option<Rc<UserContentManager>>,
+    user_context_id: u32,
     hidpi_scale_factor: Scale<f32, DeviceIndependentPixel, DevicePixel>,
     load_status: LoadStatus,
     status_text: Option<String>,
@@ -196,6 +197,11 @@ impl WebView {
             back_forward_list_index: 0,
             last_find: None,
             user_content_manager: builder.user_content_manager.clone(),
+            user_context_id: if builder.is_private {
+                0
+            } else {
+                builder.user_context_id
+            },
         })));
 
         let viewport_details = webview.viewport_details();
@@ -221,6 +227,7 @@ impl WebView {
             viewport_details,
             user_content_manager_id,
             is_private: builder.is_private,
+            user_context_id: builder.user_context_id,
         };
 
         // There are two possibilities here. Either the WebView is a new toplevel
@@ -323,6 +330,11 @@ impl WebView {
     /// Get the unique identifier for this [`WebView`].
     pub fn id(&self) -> WebViewId {
         self.inner().id
+    }
+
+    /// The container (contextual identity) of this [`WebView`]; 0 is the default one.
+    pub fn user_context_id(&self) -> u32 {
+        self.inner().user_context_id
     }
 
     /// Get the [`RenderingContext`] associated with this [`WebView`].
@@ -1189,6 +1201,7 @@ pub struct WebViewBuilder {
     gamepad_delegate: Option<Rc<dyn GamepadDelegate>>,
     geolocation_delegate: Option<Rc<dyn GeolocationDelegate>>,
     is_private: bool,
+    user_context_id: u32,
 }
 
 impl WebViewBuilder {
@@ -1210,6 +1223,7 @@ impl WebViewBuilder {
             gamepad_delegate: None,
             geolocation_delegate: None,
             is_private: false,
+            user_context_id: 0,
         }
     }
 
@@ -1234,6 +1248,14 @@ impl WebViewBuilder {
     /// are kept apart from other `WebView`s and are never written to disk.
     pub fn private(mut self, is_private: bool) -> Self {
         self.is_private = is_private;
+        self
+    }
+
+    /// Open the [`WebView`] in a container (contextual identity): every id but 0 has its own
+    /// cookies, storage and HTTP cache, kept apart from the default ones and from each other.
+    /// Private `WebView`s ignore it, and popups always share their opener's container.
+    pub fn user_context_id(mut self, user_context_id: u32) -> Self {
+        self.user_context_id = user_context_id;
         self
     }
 
