@@ -14,6 +14,7 @@ pub mod cookie;
 pub mod cookie_storage;
 mod decoder;
 mod devtools;
+mod doh;
 mod disk_cache;
 pub mod download;
 pub mod embedder;

@@ -405,6 +405,11 @@ pub struct Preferences {
     /// Total Cookie Protection: cookies and storage of third-party contexts are keyed by the
     /// top-level site.
     pub network_cookie_partitioning_enabled: bool,
+    /// DNS over HTTPS (Firefox's `network.trr.mode`): 0 off, 2 DoH with fallback to the system
+    /// resolver, 3 DoH only.
+    pub network_trr_mode: i64,
+    /// The DoH resolver URL (RFC 8484 POST endpoint).
+    pub network_trr_uri: String,
     /// Realtime `AudioContext`s start only after user activation (Firefox/Chrome autoplay policy).
     pub media_autoplay_webaudio_requires_user_activation: bool,
     /// Audible media playback starts only after user activation (Firefox's default policy).
@@ -680,6 +685,8 @@ impl Preferences {
             network_global_privacy_control: false,
             network_https_only_enabled: false,
             network_cookie_partitioning_enabled: true,
+            network_trr_mode: 0,
+            network_trr_uri: String::new(),
             media_autoplay_webaudio_requires_user_activation: true,
             media_autoplay_audible_requires_user_activation: true,
             media_decoder_release_timeout_ms: 60_000,
@@ -744,6 +751,7 @@ impl Default for Preferences {
         preferences.shell_searchpage = "https://duckduckgo.com/html/?q=%s".into();
         preferences.shell_homepage = "servo:newtab".into();
         preferences.shell_newtab_page = "servo:newtab".into();
+        preferences.network_trr_uri = "https://cloudflare-dns.com/dns-query".into();
         if let Ok(proxy_uri) = std::env::var("http_proxy").or_else(|_| std::env::var("HTTP_PROXY"))
         {
             preferences.network_http_proxy_uri = proxy_uri;
