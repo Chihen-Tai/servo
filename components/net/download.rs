@@ -396,6 +396,10 @@ impl DownloadTarget {
                 .typed_get::<ContentLength>()
                 .filter(|_| !headers.contains_key(CONTENT_ENCODING))
                 .map(|length| length.0),
+            inline: self.navigation.is_some() &&
+                !headers
+                    .get(CONTENT_DISPOSITION)
+                    .is_some_and(|value| is_attachment(&lossy(value))),
             url: url.into_url(),
         };
         let (decision_sender, decision) = oneshot::channel();

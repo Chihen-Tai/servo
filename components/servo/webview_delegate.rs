@@ -282,6 +282,12 @@ impl DownloadRequest {
         self.info.mime_type.as_deref()
     }
 
+    /// Whether the server meant the response to be shown rather than saved (a navigation without
+    /// `Content-Disposition: attachment`), so the embedder may show it with its own viewer.
+    pub fn is_inline(&self) -> bool {
+        self.info.inline
+    }
+
     /// The size announced by the server, if any.
     pub fn expected_size(&self) -> Option<u64> {
         self.info.expected_size
