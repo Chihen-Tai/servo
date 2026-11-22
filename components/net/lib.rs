@@ -16,6 +16,7 @@ mod decoder;
 mod devtools;
 mod doh;
 mod disk_cache;
+pub mod content_disposition;
 pub mod download;
 pub mod embedder;
 pub mod filemanager_thread;

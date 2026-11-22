@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::process::Child;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Select};
 use log::{debug, warn};
@@ -19,6 +20,37 @@ impl Process {
         match self {
             Self::Unsandboxed(child) => child.id(),
             Self::Sandboxed(pid) => *pid,
+        }
+    }
+
+    /// Wait for the process to exit until `deadline`, then kill it and reap it.
+    #[allow(unsafe_code)]
+    fn reap(&mut self, deadline: Instant) {
+        loop {
+            let exited = match self {
+                Self::Unsandboxed(child) => !matches!(child.try_wait(), Ok(None)),
+                Self::Sandboxed(pid) => unsafe {
+                    libc::waitpid(*pid as i32, std::ptr::null_mut(), libc::WNOHANG) != 0
+                },
+            };
+            if exited {
+                return;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        warn!("Content process pid={} did not exit; killing it.", self.pid());
+        match self {
+            Self::Unsandboxed(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            },
+            Self::Sandboxed(pid) => unsafe {
+                libc::kill(*pid as i32, libc::SIGKILL);
+                libc::waitpid(*pid as i32, std::ptr::null_mut(), 0);
+            },
         }
     }
 
@@ -64,6 +96,15 @@ impl ProcessManager {
     pub fn receiver_at(&self, index: usize) -> &ProcessReceiver {
         let (_, receiver) = &self.processes[index];
         receiver
+    }
+
+    /// At shutdown: give every content process until `timeout` to exit on its own, then kill
+    /// and reap the rest, so that none outlives the main process.
+    pub fn shutdown(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        for (mut process, _) in self.processes.drain(..) {
+            process.reap(deadline);
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]

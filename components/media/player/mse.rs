@@ -100,14 +100,17 @@ fn be(data: &[u8], offset: usize, len: usize) -> Option<u64> {
     Some(bytes.iter().fold(0, |acc, byte| (acc << 8) | *byte as u64))
 }
 
-/// Calls `visitor` with the type and payload of each complete box in `data`.
+/// Calls `visitor` with the type and payload of each complete box in `data`. Boxes with an
+/// empty payload carry nothing and are skipped, so full boxes always have their version byte.
 fn boxes<'a>(data: &'a [u8], mut visitor: impl FnMut(&'a [u8], &'a [u8])) {
     let mut pos = 0;
     while let Some((header, size)) = box_header(&data[pos..]) {
         if size == 0 || pos + size > data.len() {
             return;
         }
-        visitor(&data[pos + 4..pos + 8], &data[pos + header..pos + size]);
+        if size > header {
+            visitor(&data[pos + 4..pos + 8], &data[pos + header..pos + size]);
+        }
         pos += size;
     }
 }
@@ -116,7 +119,12 @@ fn boxes<'a>(data: &'a [u8], mut visitor: impl FnMut(&'a [u8], &'a [u8])) {
 fn box_header(data: &[u8]) -> Option<(usize, usize)> {
     let size = be(data, 0, 4)? as usize;
     match size {
-        1 => Some((16, be(data, 8, 8)? as usize)),
+        // A 64-bit size must cover its own header. Sizes past 1 TiB are refused so that
+        // callers can add offsets to them without overflowing.
+        1 => match be(data, 8, 8)? {
+            large @ 16..=0xFF_FFFF_FFFF => Some((16, large as usize)),
+            _ => None,
+        },
         // A box that extends to the end of the file cannot be delimited in a byte stream.
         0 => None,
         size if size >= 8 => Some((8, size)),
@@ -309,7 +317,7 @@ impl Demuxer {
                     break;
                 }
                 let mut samples = Vec::new();
-                parse_moof(tracks, &data[header..size], &mut samples)?;
+                parse_moof(tracks, &data[header..size], size + mdat_size, &mut samples)?;
                 samples.sort_by_key(|(offset, _, _)| *offset);
                 self.segment = Some((size + mdat_size, samples.into()));
                 continue;
@@ -679,15 +687,17 @@ fn opus_head(dops: &[u8]) -> Option<Vec<u8>> {
 
 /// Lists the samples of a movie fragment as (offset from the moof, size, frame without
 /// data).
+/// `segment_len` is the size of the moof and its mdat: no sample may end past it.
 fn parse_moof(
     tracks: &BTreeMap<u32, Mp4Track>,
     moof: &[u8],
+    segment_len: usize,
     samples: &mut Vec<(usize, usize, CodedFrame)>,
 ) -> Result<(), ParseError> {
     let mut result = Ok(());
     boxes(moof, |kind, traf| {
         if kind == b"traf" && result.is_ok() {
-            result = parse_traf(tracks, traf, samples);
+            result = parse_traf(tracks, traf, segment_len, samples);
         }
     });
     result
@@ -696,6 +706,7 @@ fn parse_moof(
 fn parse_traf(
     tracks: &BTreeMap<u32, Mp4Track>,
     traf: &[u8],
+    segment_len: usize,
     samples: &mut Vec<(usize, usize, CodedFrame)>,
 ) -> Result<(), ParseError> {
     let tfhd = child(traf, b"tfhd").ok_or(ParseError)?;
@@ -736,6 +747,11 @@ fn parse_traf(
             let version = trun[0];
             let flags = be(trun, 0, 4)? as u32 & 0xff_ffff;
             let count = be(trun, 4, 4)? as usize;
+            // A segment cannot hold more samples than bytes; without this bound a 4-byte
+            // sample count makes a tiny append allocate gigabytes of frames.
+            if samples.len().saturating_add(count) > segment_len {
+                return None;
+            }
             let mut pos = 8;
             if flags & 0x1 != 0 {
                 data_pos = be(trun, pos, 4)? as i32 as usize;
@@ -770,7 +786,9 @@ fn parse_traf(
                     _ => sample_flags.unwrap_or(default_flags),
                 };
                 let sample_offset = data_pos;
-                data_pos += size;
+                data_pos = data_pos
+                    .checked_add(size)
+                    .filter(|end| *end <= segment_len)?;
                 let keyframe = config.codec == Codec::Aac
                     || config.codec == Codec::Opus
                     || sample_flags & 0x1_0000 == 0;

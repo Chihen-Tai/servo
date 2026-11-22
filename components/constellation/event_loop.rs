@@ -179,8 +179,13 @@ impl EventLoop {
     #[cfg(feature = "multiprocess")]
     fn spawn_in_process<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
         constellation: &mut Constellation<STF, SWF>,
-        initial_script_state: InitialScriptState,
+        mut initial_script_state: InitialScriptState,
     ) -> Result<Self, SendError> {
+        // The main process's GL context and display handles mean nothing in another process
+        // (GStreamer crashed dereferencing them on the first video); content processes decode
+        // video to CPU frames.
+        initial_script_state.player_context.context = media::GlContext::Unknown;
+        initial_script_state.player_context.display = media::NativeDisplay::Unknown;
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
 
@@ -197,6 +202,7 @@ impl EventLoop {
                 lifeline_sender,
                 opts: (*opts::get()).clone(),
                 prefs: Box::new(prefs::get().clone()),
+                extension_runtime: embedder_traits::extensions::extension_runtime(),
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
             }),
         )?;
@@ -274,6 +280,8 @@ pub struct NewScriptEventLoopProcessInfo {
     pub lifeline_sender: GenericSender<()>,
     pub opts: Opts,
     pub prefs: Box<Preferences>,
+    /// The extension registry of the main process (ADR-0015), installed before script starts.
+    pub extension_runtime: Option<std::sync::Arc<embedder_traits::extensions::ExtensionRuntime>>,
     /// The broken image icon data that is used to create an image to show in place of broken images.
     pub broken_image_icon_data: ResourceBytes,
 }

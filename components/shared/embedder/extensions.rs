@@ -5,7 +5,7 @@
 //! Types shared by the embedder's WebExtensions host and script: the content-script
 //! registry, and the messages between extension contexts and the embedder.
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 use servo_base::id::BrowsingContextId;
@@ -30,6 +30,7 @@ pub enum RunAt {
     DocumentIdle,
 }
 
+#[derive(Deserialize, Serialize)]
 pub struct ContentScript {
     pub filter: UrlFilter,
     /// (file name for error reports, source)
@@ -42,6 +43,7 @@ pub struct ContentScript {
     pub main_world: bool,
 }
 
+#[derive(Deserialize, Serialize)]
 pub struct ExtensionContent {
     pub id: String,
     /// The host of the extension's origin: the id for `chrome-extension:`, a UUID for
@@ -52,6 +54,7 @@ pub struct ExtensionContent {
     pub content_scripts: Vec<ContentScript>,
 }
 
+#[derive(Deserialize, Serialize)]
 pub struct ExtensionRuntime {
     /// A JS expression evaluating to `function (send, init, kind)` that installs the
     /// extension APIs on the current global and returns the function that receives
@@ -60,15 +63,25 @@ pub struct ExtensionRuntime {
     pub extensions: Vec<ExtensionContent>,
 }
 
-// ponytail: a process-wide registry set by the embedder; content processes in `-M` mode never
-// see it, so extensions only reach pages in single-process mode. Send it through the
-// constellation like `UserContents` when multiprocess matters.
+/// The registry of this process. The embedder sets it in the main process; with `-M` the
+/// constellation hands a copy to each content process when it starts and sends every later
+/// change to all of them (see [`set_extension_runtime_listener`]).
 static RUNTIME: RwLock<Option<Arc<ExtensionRuntime>>> = RwLock::new(None);
+static LISTENER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 /// Replace the extension registry. `None` when no extension is enabled, which keeps every
 /// extension hook in script a single pointer check.
 pub fn set_extension_runtime(runtime: Option<Arc<ExtensionRuntime>>) {
     *RUNTIME.write().unwrap() = runtime;
+    if let Some(listener) = LISTENER.get() {
+        listener();
+    }
+}
+
+/// Called after every [`set_extension_runtime`] in this process; set once, by the main
+/// process in multiprocess mode, to forward the registry to content processes.
+pub fn set_extension_runtime_listener(listener: Box<dyn Fn() + Send + Sync>) {
+    let _ = LISTENER.set(listener);
 }
 
 pub fn extension_runtime() -> Option<Arc<ExtensionRuntime>> {

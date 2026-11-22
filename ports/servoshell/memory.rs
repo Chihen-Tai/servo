@@ -4,9 +4,36 @@
 
 //! Process memory figures used to keep the browser under its memory budget.
 
-/// Physical footprint of this process in bytes (what Activity Monitor shows on macOS).
+/// Physical footprint in bytes (what Activity Monitor shows) of this process and its content
+/// processes, so that the memory budget also holds with site isolation.
 #[cfg(target_os = "macos")]
 pub(crate) fn footprint() -> Option<u64> {
+    let own = own_footprint()?;
+    let mut pids = [0 as libc::c_int; 512];
+    // SAFETY: the buffer is writable and its size in bytes is passed.
+    let count = unsafe {
+        libc::proc_listchildpids(
+            libc::getpid(),
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&pids) as libc::c_int,
+        )
+    };
+    let children = pids.get(..count.max(0) as usize).unwrap_or(&pids);
+    Some(own + children.iter().filter_map(|&pid| child_footprint(pid)).sum::<u64>())
+}
+
+#[cfg(target_os = "macos")]
+fn child_footprint(pid: libc::c_int) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: `info` is a writable rusage_info_v2, the flavor asked for.
+    let result =
+        unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast()) };
+    // SAFETY: zero-initialized and filled by the call on success.
+    (result == 0).then(|| unsafe { info.assume_init() }.ri_phys_footprint)
+}
+
+#[cfg(target_os = "macos")]
+fn own_footprint() -> Option<u64> {
     use mach2::kern_return::KERN_SUCCESS;
     use mach2::task::task_info;
     use mach2::task_info::{TASK_VM_INFO, task_vm_info};

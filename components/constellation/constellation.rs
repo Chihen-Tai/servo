@@ -912,19 +912,25 @@ where
         }
     }
 
-    /// When the maximum number of event loops is running in single-process mode, the least
-    /// loaded existing event loop, which a new site then joins. Multiprocess mode keeps site
-    /// isolation and never merges sites, so this is always `None` there.
+    /// When the maximum number of event loops is running, the least loaded existing event
+    /// loop, which a new site then joins. With multiprocess the limit is
+    /// `process_model_max_content_processes`, by default 0: strict site isolation, sites are
+    /// never merged.
     fn event_loop_to_join_at_capacity(
         &self,
         is_private: bool,
         user_context_id: u32,
     ) -> Option<Rc<EventLoop>> {
-        if opts::get().multiprocess {
-            return None;
-        }
+        let max = if opts::get().multiprocess {
+            match pref!(process_model_max_content_processes) {
+                0 => return None,
+                max => max as usize,
+            }
+        } else {
+            Self::max_event_loops()
+        };
         let event_loops = self.event_loops();
-        if event_loops.len() < Self::max_event_loops() {
+        if event_loops.len() < max {
             return None;
         }
         let mut pipeline_counts: HashMap<_, usize> = HashMap::new();
@@ -1496,6 +1502,14 @@ where
                             closed before the request could be fulfilled.",
                         pipeline_id
                     )
+                }
+            },
+            EmbedderToConstellationMessage::ExtensionRuntimeChanged => {
+                let runtime = embedder_traits::extensions::extension_runtime();
+                for event_loop in self.event_loops() {
+                    let _ = event_loop.send(ScriptThreadMessage::SetExtensionRuntime(
+                        runtime.clone(),
+                    ));
                 }
             },
             EmbedderToConstellationMessage::PreferencesUpdated(updates) => {
@@ -3159,6 +3173,10 @@ where
         if let Err(e) = private_web_storage_generic_receiver.recv() {
             warn!("Exit private web storage thread failed ({:?})", e);
         }
+
+        #[cfg(feature = "multiprocess")]
+        self.process_manager
+            .shutdown(std::time::Duration::from_secs(2));
 
         debug!("Shutting-down IPC router thread in constellation.");
         ROUTER.shutdown();
