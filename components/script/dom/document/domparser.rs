@@ -18,7 +18,8 @@ use crate::dom::bindings::codegen::UnionTypes::TrustedHTMLOrString;
 use crate::dom::bindings::error::Fallible;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::document::{Document, HasBrowsingContext, IsHTMLDocument};
-use crate::dom::servoparser::ServoParser;
+use crate::dom::bindings::str::DOMString;
+use crate::dom::servoparser::{ServoParser, fastpath};
 use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
 use crate::dom::window::Window;
 use crate::event_loop::document_loader::DocumentLoader;
@@ -113,14 +114,17 @@ impl DOMParserMethods<crate::DomTypeHolder> for DOMParser {
                     doc.image_cache(),
                 );
                 // Step switch-1. Parse HTML from a string given document and compliantString.
-                ServoParser::parse_html_document(
-                    cx,
-                    &document,
-                    Some(compliant_string),
-                    url,
-                    None,
-                    None,
-                );
+                let markup = String::from(compliant_string);
+                let fast = fastpath::parse_document_markup(&markup);
+                let input = if fast.is_some() {
+                    DOMString::new()
+                } else {
+                    DOMString::from(markup.clone())
+                };
+                ServoParser::parse_html_document(cx, &document, Some(input), url, None, None);
+                if let Some(parsed) = fast {
+                    fastpath::build_document_body(cx, parsed, &document);
+                }
                 document
             },
             Text_xml | Application_xml | Application_xhtml_xml | Image_svg_xml => {

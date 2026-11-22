@@ -52,6 +52,7 @@ impl SystemFontServiceProxySender {
         SystemFontServiceProxy {
             sender: self.0.clone(),
             templates: Default::default(),
+            instances: Default::default(),
         }
     }
 }
@@ -68,6 +69,20 @@ struct FontTemplateCacheKey {
 pub struct SystemFontServiceProxy {
     sender: GenericSender<SystemFontServiceMessage>,
     templates: RwLock<HashMap<FontTemplateCacheKey, Vec<FontTemplateRef>>>,
+    /// Font instance keys already answered by the service, which never removes an instance.
+    /// `FontContext`s (one per layout, so one per document) share this proxy, so a new
+    /// document of the same script thread does not wait for the service again.
+    instances: RwLock<HashMap<FontInstanceCacheKey, FontInstanceKey>>,
+}
+
+#[derive(Debug, Eq, Hash, MallocSizeOf, PartialEq)]
+struct FontInstanceCacheKey {
+    painter_id: PainterId,
+    identifier: FontIdentifier,
+    size: Au,
+    flags: FontInstanceFlags,
+    options: FontInstancePlatformOptions,
+    variations: Vec<FontVariation>,
 }
 
 impl SystemFontServiceProxy {
@@ -94,16 +109,35 @@ impl SystemFontServiceProxy {
         variations: Vec<FontVariation>,
         painter_id: PainterId,
     ) -> FontInstanceKey {
+        let cache_key = FontInstanceCacheKey {
+            painter_id,
+            identifier,
+            size,
+            flags,
+            options,
+            variations,
+        };
+        if let Some(key) = self.instances.read().get(&cache_key) {
+            return *key;
+        }
+        let FontInstanceCacheKey {
+            painter_id,
+            identifier,
+            size,
+            flags,
+            options,
+            variations,
+        } = &cache_key;
         let (response_chan, response_port) =
             generic_channel::channel().expect("failed to create IPC channel");
         self.sender
             .send(SystemFontServiceMessage::GetFontInstance(
-                painter_id,
-                identifier,
-                size,
-                flags,
-                options,
-                variations,
+                *painter_id,
+                identifier.clone(),
+                *size,
+                *flags,
+                *options,
+                variations.clone(),
                 response_chan,
             ))
             .expect("failed to send message to system font service");
@@ -117,7 +151,9 @@ impl SystemFontServiceProxy {
             );
             panic!("SystemFontService has already exited.");
         }
-        instance_key.unwrap()
+        let instance_key = instance_key.unwrap();
+        self.instances.write().insert(cache_key, instance_key);
+        instance_key
     }
 
     pub fn find_matching_font_templates(
