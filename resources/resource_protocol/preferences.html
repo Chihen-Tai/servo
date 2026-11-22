@@ -46,6 +46,18 @@
   </div>
 
   <div class="group" data-category="general">
+    <h2>Tabs</h2>
+    <label class="check"><input type="checkbox" id="containers" data-pref="shell_containers_enabled">Enable Container Tabs</label>
+    <p class="radio-description">Each container keeps its own cookies, site data and cache, so you can use several accounts on one site or keep shopping apart from work. Open one with “New Container Tab” in the tab menu or the ☰ menu, or by right-clicking or holding the + button.</p>
+    <p class="radio-description container-list">
+      <span style="--c:#37adff">Personal</span>
+      <span style="--c:#ff9f00">Work</span>
+      <span style="--c:#51cd00">Banking</span>
+      <span style="--c:#ff4bda">Shopping</span>
+    </p>
+  </div>
+
+  <div class="group" data-category="general">
     <h2>Fonts</h2>
     <div class="row">
       <label for="defaultFontSize">Size</label>
@@ -153,6 +165,8 @@
     <p class="radio-description">Also blocks ads and all known trackers in all windows. Some sites may break.</p>
     <label class="check"><input type="radio" name="etp" value="off">Off</label>
     <p class="radio-description">Trackers and ads are not blocked.</p>
+    <label class="check"><input type="checkbox" id="tcp" data-pref="network_cookie_partitioning_enabled">Total Cookie Protection</label>
+    <p class="radio-description">Keeps the cookies and site data of each website in a separate jar, so embedded content cannot follow you from site to site. A site can still ask for its own cookies when you use it in a frame.</p>
   </div>
 
   <div class="group" data-category="privacy">
@@ -188,6 +202,28 @@
     <p class="description">HTTPS provides a secure, encrypted connection between Ferrate and the websites you visit. With HTTPS-Only Mode, Ferrate upgrades all connections to HTTPS and asks before connecting insecurely.</p>
     <label class="check"><input type="radio" name="httpsOnly" data-pref="network_https_only_enabled" value="true">Enable HTTPS-Only Mode in all windows</label>
     <label class="check"><input type="radio" name="httpsOnly" data-pref="network_https_only_enabled" value="false">Don’t enable HTTPS-Only Mode</label>
+  </div>
+
+  <div class="group" data-category="privacy">
+    <h2>DNS over HTTPS</h2>
+    <p class="description">The Domain Name System (DNS) translates the names of websites into addresses. DNS over HTTPS encrypts these lookups, so your network cannot see or change them. This setting applies to all windows.</p>
+    <label class="check"><input type="radio" name="trrMode" data-pref="network_trr_mode" value="2">Increased Protection</label>
+    <p class="radio-description">Uses secure DNS, and your default resolver when secure DNS is unavailable.</p>
+    <label class="check"><input type="radio" name="trrMode" data-pref="network_trr_mode" value="3">Max Protection</label>
+    <p class="radio-description">Always uses secure DNS. A site that secure DNS cannot resolve does not load.</p>
+    <label class="check"><input type="radio" name="trrMode" data-pref="network_trr_mode" value="0">Off (default)</label>
+    <p class="radio-description">Uses your default resolver.</p>
+    <div class="row">
+      <label for="trrProvider">Choose provider</label>
+      <select id="trrProvider">
+        <option value="https://cloudflare-dns.com/dns-query">Cloudflare (default)</option>
+        <option value="https://dns.nextdns.io/">NextDNS</option>
+        <option value="custom">Custom</option>
+      </select>
+    </div>
+    <div class="row indent" id="trrCustomRow" hidden>
+      <input type="url" id="trrCustom" placeholder="https://…/dns-query" aria-label="Custom DNS over HTTPS URL">
+    </div>
   </div>
 </div>
 </div>
@@ -246,6 +282,37 @@ for (const radio of document.querySelectorAll("input[name=etp]")) {
     }
   };
 }
+
+// DNS over HTTPS provider: a known one or a custom https URL.
+const trrProvider = $("trrProvider");
+const trrCustom = $("trrCustom");
+function showTrr() {
+  const uri = S.getStringPreference("network_trr_uri");
+  const known = [...trrProvider.options].some((option) => option.value === uri);
+  trrProvider.value = known ? uri : "custom";
+  trrCustom.value = known ? "" : uri;
+  $("trrCustomRow").hidden = known;
+}
+trrProvider.onchange = () => {
+  if (trrProvider.value === "custom") {
+    $("trrCustomRow").hidden = false;
+    trrCustom.focus();
+  } else {
+    S.setStringPreference("network_trr_uri", trrProvider.value);
+    showTrr();
+  }
+};
+trrCustom.onchange = () => {
+  try {
+    const url = new URL(trrCustom.value.trim());
+    if (url.protocol !== "https:") return;
+    S.setStringPreference("network_trr_uri", url.href);
+  } catch (e) {
+    return;
+  }
+  showTrr();
+};
+showTrr();
 
 // Autoplay covers both media elements and Web Audio.
 const autoplay = $("autoplay");
