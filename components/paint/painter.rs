@@ -841,8 +841,13 @@ impl Painter {
     }
 
     pub(crate) fn report_memory(&self) -> MemoryReport {
-        self.webrender_api
-            .report_memory(MallocSizeOfOps::new(servo_allocator::usable_size, None))
+        let mut report = self
+            .webrender_api
+            .report_memory(MallocSizeOfOps::new(servo_allocator::usable_size, None));
+        if let Some(renderer) = self.webrender_renderer.as_ref() {
+            report += renderer.report_memory(std::ptr::null_mut());
+        }
+        report
     }
 
     pub(crate) fn change_running_animations_state(
