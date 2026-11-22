@@ -106,6 +106,7 @@ use crate::runtime::script_runtime::IntroductionType;
 
 mod async_html;
 pub(crate) mod encoding;
+pub(crate) mod fastpath;
 pub(crate) mod html;
 mod prefetch;
 mod xml;
@@ -2212,7 +2213,7 @@ impl TreeSink for Sink {
 
 /// <https://html.spec.whatwg.org/multipage/#create-an-element-for-the-token>
 #[expect(clippy::too_many_arguments)]
-fn create_element_for_token(
+pub(crate) fn create_element_for_token(
     cx: &mut JSContext,
     name: QualName,
     attrs: Vec<ElementAttribute>,

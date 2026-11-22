@@ -182,7 +182,7 @@ use crate::dom::nodelist::NodeList;
 use crate::dom::range::Range;
 use crate::dom::raredata::ElementRareData;
 use crate::dom::sanitizer::Sanitizer;
-use crate::dom::servoparser::ServoParser;
+use crate::dom::servoparser::{ServoParser, fastpath};
 use crate::dom::shadowroot::shadowroot::{IsUserAgentWidget, ShadowRoot};
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::text::Text;
@@ -2844,7 +2844,11 @@ impl Element {
     ) -> Fallible<DomRoot<DocumentFragment>> {
         // Steps 1-2.
         // TODO(#11995): XML case.
-        let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
+        let markup = String::from(markup);
+        if let Some(fragment) = fastpath::parse_fragment(cx, self, &markup) {
+            return Ok(fragment);
+        }
+        let new_children = ServoParser::parse_html_fragment(cx, self, markup.into(), false);
         // Step 3.
         // See https://github.com/w3c/DOM-Parsing/issues/61.
         let context_document = {
