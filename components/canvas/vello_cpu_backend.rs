@@ -220,28 +220,25 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
         source: Rect<i32>,
         destination: Point2D<i32>,
     ) {
-        self.ensure_drawing();
-        let destination: kurbo::Point = destination.cast::<f64>().into();
-        let rect = kurbo::Rect::from_origin_size(destination, source.size.cast());
-        self.ctx.set_transform(kurbo::Affine::IDENTITY);
-        self.ignore_clips(|self_| {
-            // Clipped blending does not work correctly:
-            // https://github.com/linebender/vello/issues/1119
-            // self_.push_layer(Some(rect.to_path(0.1)), Some(peniko::Compose::Copy.into()), None, None);
-
-            self_.ctx.set_paint(vello_cpu::Image {
-                image: vello_cpu::ImageSource::Pixmap(surface),
-                sampler: peniko::ImageSampler {
-                    x_extend: peniko::Extend::Pad,
-                    y_extend: peniko::Extend::Pad,
-                    quality: peniko::ImageQuality::Low,
-                    alpha: 1.0,
-                },
-            });
-            self_.ctx.fill_rect(&rect);
-
-            // self_.ctx.pop_layer();
-        });
+        // `putImageData` replaces pixels, ignoring compositing, clipping and the transform,
+        // so write them straight into the rendered bitmap. Drawing the data as an image
+        // through vello re-rendered the whole canvas and blended instead of copying.
+        self.pixmap();
+        let (width, height) = (self.pixmap.width() as i32, self.pixmap.height() as i32);
+        let Some(dest) = Rect::new(destination, source.size).intersection(&Rect::from_size(Size2D::new(width, height))) else {
+            return;
+        };
+        let src_width = surface.width() as usize;
+        let src = surface.data();
+        let dst = self.pixmap.data_mut();
+        let row_len = dest.size.width as usize;
+        for y in dest.min_y()..dest.max_y() {
+            let src_x = (source.origin.x + dest.min_x() - destination.x) as usize;
+            let src_y = (source.origin.y + y - destination.y) as usize;
+            let src_start = src_y * src_width + src_x;
+            let dst_start = y as usize * width as usize + dest.min_x() as usize;
+            dst[dst_start..dst_start + row_len].copy_from_slice(&src[src_start..src_start + row_len]);
+        }
     }
 
     fn create_similar_draw_target(&self, size: &Size2D<i32>) -> Self {
