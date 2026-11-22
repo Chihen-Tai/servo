@@ -300,6 +300,9 @@ pub(crate) struct HTMLMediaElement {
     /// Bumped to cancel a scheduled release of the decoders of a paused player.
     decoder_release_generation: Cell<u32>,
     decoder_release_pending: Cell<bool>,
+    /// Silent video paused at the player level because its document is hidden; its
+    /// decoders are released like those of a paused player.
+    background_suspended: Cell<bool>,
     /// The image key presented when the element was last marked for a new display list.
     #[no_trace]
     painted_frame_key: Cell<Option<ImageKey>>,
@@ -476,6 +479,7 @@ impl HTMLMediaElement {
             media_source_playing: Cell::new(false),
             decoder_release_generation: Cell::new(0),
             decoder_release_pending: Cell::new(false),
+            background_suspended: Cell::new(false),
             painted_frame_key: Cell::new(None),
         }
     }
@@ -555,7 +559,9 @@ impl HTMLMediaElement {
             delay,
             move |_cx, _global| {
                 let this = this.root();
-                if this.decoder_release_generation.get() != generation || !this.Paused() {
+                if this.decoder_release_generation.get() != generation ||
+                    !(this.Paused() || this.background_suspended.get())
+                {
                     return;
                 }
                 this.decoder_release_pending.set(false);
@@ -2626,19 +2632,31 @@ impl HTMLMediaElement {
             self.cancel_decoder_release();
             self.schedule_decoder_release();
         }
+        if !suspended && self.background_suspended.replace(false) {
+            self.cancel_decoder_release();
+        }
         let audible = !self.Muted() && self.volume.get() > 0.0 && self.has_audio_track();
         if !audible {
             if self.Paused() {
                 return;
             }
-            let player = player.lock().unwrap();
-            let result = if suspended {
-                player.pause()
-            } else {
-                player.play()
+            let result = {
+                let player = player.lock().unwrap();
+                if suspended {
+                    player.pause()
+                } else {
+                    player.play()
+                }
             };
             if let Err(error) = result {
                 warn!("Could not suspend background video: {error:?}");
+            }
+            if suspended {
+                // Like a paused player in a hidden document, give the decoders back; showing
+                // the document plays again, which rebuilds the pipeline at this position.
+                self.background_suspended.set(true);
+                self.cancel_decoder_release();
+                self.schedule_decoder_release();
             }
             return;
         }
