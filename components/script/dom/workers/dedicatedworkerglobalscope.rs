@@ -16,7 +16,7 @@ use devtools_traits::DevtoolScriptControlMsg;
 use dom_struct::dom_struct;
 use fonts::FontContext;
 use js::context::JSContext;
-use js::jsapi::JSObject;
+use js::jsapi::{GCOptions, GCReason, JSObject, NonIncrementalGC, PrepareForFullGC};
 use js::jsval::UndefinedValue;
 use js::rust::{CustomAutoRooterGuard, HandleValue};
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -113,6 +113,9 @@ pub(crate) enum DedicatedWorkerControlMsg {
     Exit,
     AnimationFrameProviderUnsupported,
     SetNetworkOnlineState(bool),
+    /// The owning document was hidden long enough, or the browser is low on memory: run a
+    /// shrinking garbage collection (and ask this worker's own workers to do the same).
+    ShrinkMemory,
 }
 
 #[derive(MallocSizeOf)]
@@ -984,6 +987,15 @@ impl DedicatedWorkerGlobalScope {
                 self.clear_animation_frame_callbacks_and_unregister();
                 self.upcast::<GlobalScope>()
                     .disable_owned_worker_animation_frame_providers();
+            },
+            MixedMessage::Control(DedicatedWorkerControlMsg::ShrinkMemory) => {
+                self.upcast::<GlobalScope>().shrink_dedicated_workers_memory();
+                #[expect(unsafe_code)]
+                unsafe {
+                    PrepareForFullGC(cx.raw_cx());
+                    NonIncrementalGC(cx.raw_cx(), GCOptions::Shrink, GCReason::MEM_PRESSURE);
+                }
+                servo_allocator::release_free_memory();
             },
             MixedMessage::Control(DedicatedWorkerControlMsg::SetNetworkOnlineState(online)) => {
                 if self
