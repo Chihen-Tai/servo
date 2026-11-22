@@ -547,6 +547,8 @@ pub(crate) struct Document {
     pending_restyles: DomRefCell<FxHashMap<Dom<Element>, NoTrace<PendingRestyle>>>,
     /// The number of elements connected to this document, shadow trees included.
     connected_element_count: Cell<usize>,
+    /// Elements connected since the last restyle (see `ReflowRequestRestyle::restyle_estimate`).
+    elements_connected_since_restyle: Cell<usize>,
     /// Inputs whose UA shadow tree is built at the next reflow.
     pending_ua_shadow_trees: DomRefCell<Vec<Dom<HTMLInputElement>>>,
     /// A collection of reasons that the [`Document`] needs to be restyled at the next
@@ -4410,6 +4412,7 @@ impl Document {
             pending_restyles: DomRefCell::new(FxHashMap::default()),
             pending_ua_shadow_trees: Default::default(),
             connected_element_count: Default::default(),
+            elements_connected_since_restyle: Default::default(),
             needs_restyle: Cell::new(RestyleReason::DOMChanged),
             origin: DomRefCell::new(origin),
             referrer,
@@ -5241,7 +5244,15 @@ impl Document {
         self.connected_element_count.get()
     }
 
+    pub(crate) fn take_elements_connected_since_restyle(&self) -> usize {
+        self.elements_connected_since_restyle.take()
+    }
+
     pub(crate) fn note_element_connected(&self, connected: bool) {
+        if connected {
+            self.elements_connected_since_restyle
+                .set(self.elements_connected_since_restyle.get() + 1);
+        }
         let count = self.connected_element_count.get();
         self.connected_element_count.set(if connected {
             count + 1

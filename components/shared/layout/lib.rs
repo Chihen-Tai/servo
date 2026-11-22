@@ -749,6 +749,10 @@ pub struct ReflowRequestRestyle {
     /// The number of elements connected to the document, which decides whether to use the
     /// style thread pool.
     pub element_count: usize,
+    /// An estimate of the number of elements this restyle visits: elements with pending
+    /// restyles plus elements connected since the last restyle. Small restyles of large
+    /// documents run on the script thread.
+    pub restyle_estimate: usize,
 }
 
 /// Information needed for a script-initiated reflow that requires the accessibility tree to be

@@ -2937,6 +2937,8 @@ impl Window {
                 reason: restyle_reason,
                 dirty_root,
                 stylesheets_changed,
+                restyle_estimate: pending_restyles.len() +
+                    document.take_elements_connected_since_restyle(),
                 pending_restyles,
                 element_count: document.connected_element_count(),
             })

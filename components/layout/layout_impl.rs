@@ -26,7 +26,7 @@ use layout_api::{
     ContainerTimingRecord, DangerousStyleNode, HitTestFlags, HitTestResult, IFrameSizes, Layout,
     LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode, NodeRenderingType,
     OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
-    ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult, ReflowStatistics,
+    ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult, ReflowStatistics, RestyleReason,
     ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity, TrustedNodeAddress,
     with_layout_state,
 };
@@ -901,6 +901,9 @@ impl Layout for LayoutThread {
     }
 }
 
+/// Restyles estimated to visit fewer elements than this run on the script thread.
+const SMALL_RESTYLE_ESTIMATE: usize = 256;
+
 impl LayoutThread {
     fn new(config: LayoutConfig) -> LayoutThread {
         // Let webrender know about this pipeline by sending an empty display list.
@@ -1383,9 +1386,21 @@ impl LayoutThread {
         let rayon_pool = pool.as_ref().filter(|_| {
             full_layout && element_count as u64 >= pref!(layout_parallel_layout_min_elements)
         });
-        let style_rayon_pool = pool
-            .as_ref()
-            .filter(|_| element_count as u64 >= pref!(layout_parallel_style_min_elements));
+        // Likewise, a restyle that starts from a few changed or inserted elements of a large
+        // document stays on the script thread (Gecko's main thread is the first thread of its
+        // style pool and only hands out work once there is enough of it).
+        let small_restyle = !full_layout &&
+            reflow_request.restyle.as_ref().is_some_and(|restyle| {
+                (restyle.reason -
+                    (RestyleReason::DOMChanged |
+                        RestyleReason::PendingRestyles |
+                        RestyleReason::HighlightedDOMNodeChanged))
+                    .is_empty() &&
+                    restyle.restyle_estimate < SMALL_RESTYLE_ESTIMATE
+            });
+        let style_rayon_pool = pool.as_ref().filter(|_| {
+            element_count as u64 >= pref!(layout_parallel_style_min_elements) && !small_restyle
+        });
 
         let device_has_changed = std::mem::replace(&mut self.device_has_changed, false);
         let dangerous_root_element = unsafe { root_element.dangerous_style_element() };
