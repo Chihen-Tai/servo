@@ -530,12 +530,11 @@ impl BlockFormattingContext {
         lazy_block_size: &LazySize,
         base: Option<&LayoutBoxBase>,
     ) -> IndependentFormattingContextLayoutResult {
-        let mut sequential_layout_state =
-            if self.contains_floats || !layout_context.allow_parallel_layout {
-                Some(SequentialLayoutState::new(containing_block.inline_size()))
-            } else {
-                None
-            };
+        // Without floats the non-sequential path is also the serial one when parallel layout
+        // is off, and unlike the sequential path it can reuse cached block fragments.
+        let mut sequential_layout_state = self
+            .contains_floats
+            .then(|| SequentialLayoutState::new(containing_block.inline_size()));
 
         // Since this is an independent formatting context, we don't ignore block margins when
         // resolving a stretch block size of the children.

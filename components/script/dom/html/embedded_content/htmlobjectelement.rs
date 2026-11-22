@@ -25,7 +25,7 @@ use crate::dom::html::htmlformelement::{FormControl, HTMLFormElement};
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::validation::Validatable;
-use crate::dom::validitystate::ValidityState;
+use crate::dom::validitystate::{ValidityData, ValidityHandle, ValidityState};
 
 #[dom_struct]
 pub(crate) struct HTMLObjectElement {
@@ -35,6 +35,7 @@ pub(crate) struct HTMLObjectElement {
     image: DomRefCell<Option<Arc<RasterImage>>>,
     form_owner: MutNullableDom<HTMLFormElement>,
     validity_state: MutNullableDom<ValidityState>,
+    validity: ValidityData,
 }
 
 impl HTMLObjectElement {
@@ -48,6 +49,7 @@ impl HTMLObjectElement {
             image: DomRefCell::new(None),
             form_owner: Default::default(),
             validity_state: Default::default(),
+            validity: Default::default(),
         }
     }
 
@@ -134,7 +136,8 @@ impl HTMLObjectElementMethods<crate::DomTypeHolder> for HTMLObjectElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-validity>
     fn Validity(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
-        self.validity_state(cx)
+        self.validity_state
+            .or_init(|| ValidityState::new(cx, &self.owner_window(), self.upcast()))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-checkvalidity>
@@ -154,7 +157,7 @@ impl HTMLObjectElementMethods<crate::DomTypeHolder> for HTMLObjectElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-setcustomvalidity>
     fn SetCustomValidity(&self, cx: &mut JSContext, error: DOMString) {
-        self.validity_state(cx).set_custom_error_message(cx, error);
+        self.validity_state().set_custom_error_message(cx, error);
     }
 }
 
@@ -163,16 +166,12 @@ impl Validatable for HTMLObjectElement {
         self.upcast()
     }
 
-    fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
-        self.validity_state
-            .or_init(|| ValidityState::new(cx, &self.owner_window(), self.upcast()))
+    fn validity_state(&self) -> ValidityHandle<'_> {
+        ValidityHandle::new(self.upcast(), &self.validity)
     }
 
     fn satisfies_constraints(&self) -> bool {
-        let Some(validity_state) = self.validity_state.get() else {
-            return true;
-        };
-        validity_state.invalid_flags().is_empty()
+        self.validity.invalid_flags().is_empty()
     }
 
     fn is_instance_validatable(&self, _no_gc: &NoGC) -> bool {

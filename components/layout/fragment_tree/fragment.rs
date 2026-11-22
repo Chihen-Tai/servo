@@ -83,7 +83,7 @@ pub(crate) struct CollapsedBlockMargins {
     pub end: CollapsedMargin,
 }
 
-#[derive(Clone, Copy, Debug, MallocSizeOf)]
+#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
 pub(crate) struct CollapsedMargin {
     max_positive: Au,
     min_negative: Au,

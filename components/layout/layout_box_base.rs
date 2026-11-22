@@ -24,9 +24,10 @@ use crate::containing_block::{
 use crate::context::LayoutContext;
 use crate::dom::{LayoutBox, WeakLayoutBox};
 use crate::flow::CollapsibleWithParentStartMargin;
+use crate::flow::float::SequentialLayoutState;
 use crate::formatting_contexts::Baselines;
 use crate::fragment_tree::{
-    BaseFragmentInfo, BoxFragment, CollapsedBlockMargins, Fragment, FragmentChildren,
+    BaseFragmentInfo, BoxFragment, CollapsedBlockMargins, CollapsedMargin, Fragment, FragmentChildren,
     FragmentStatus, SpecificLayoutInfo,
 };
 use crate::geom::LogicalSides1D;
@@ -294,6 +295,7 @@ impl LayoutBoxBase {
         collapsible_with_parent_start_margin: Option<CollapsibleWithParentStartMargin>,
         ignore_block_margins_for_stretch: LogicalSides1D<bool>,
         has_inline_parent: bool,
+        sequential_layout_state: Option<&mut SequentialLayoutState>,
     ) -> Option<Arc<BoxFragment>> {
         if self.cached_layout_result_dirty.load(Ordering::Relaxed) {
             return None;
@@ -317,6 +319,17 @@ impl LayoutBoxBase {
             return None;
         }
 
+        // Sequential and non-sequential block layout handle some margin collapsing
+        // differently, so a result is only reused in the mode that produced it.
+        match (sequential_layout_state, result.sequential_layout_effect) {
+            (None, None) => {},
+            (Some(state), Some(effect)) if effect.incoming_margin == state.current_margin => {
+                state.advance_block_position(effect.block_advance);
+                state.current_margin = effect.outgoing_margin;
+            },
+            _ => return None,
+        }
+
         let fragment = result.result.fragment.clone();
         {
             let mut origin = result.result.original_offset;
@@ -337,6 +350,7 @@ impl LayoutBoxBase {
         ignore_block_margins_for_stretch: LogicalSides1D<bool>,
         has_inline_parent: bool,
         fragment: Arc<BoxFragment>,
+        sequential_layout_effect: Option<SequentialLayoutEffect>,
     ) {
         let mut original_offset;
         {
@@ -367,6 +381,7 @@ impl LayoutBoxBase {
                     collapsible_with_parent_start_margin,
                     ignore_block_margins_for_stretch,
                     has_inline_parent,
+                    sequential_layout_effect,
                 },
             )));
     }
@@ -498,4 +513,19 @@ pub(crate) struct SameFormattingContextBlockLayoutResultAndInputs {
     ignore_block_margins_for_stretch: LogicalSides1D<bool>,
     /// Whether or not this block had an inline parent.
     has_inline_parent: bool,
+    /// How laying out this block moved the [`SequentialLayoutState`] of a block formatting
+    /// context with floats, if it was laid out in one.
+    sequential_layout_effect: Option<SequentialLayoutEffect>,
+}
+
+/// How laying out a block without floats inside, and without clearance, moved the
+/// [`SequentialLayoutState`] of a block formatting context in which no float had been placed
+/// yet. Without floats nothing in such a layout depends on the position in the formatting
+/// context, so the same effect applies wherever the block lands, given the same pending
+/// margin before it.
+#[derive(Clone, Copy, MallocSizeOf)]
+pub(crate) struct SequentialLayoutEffect {
+    pub incoming_margin: CollapsedMargin,
+    pub block_advance: Au,
+    pub outgoing_margin: CollapsedMargin,
 }

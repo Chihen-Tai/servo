@@ -67,7 +67,7 @@ impl HTMLOptGroupElement {
     fn update_select_validity(&self, cx: &mut JSContext) {
         if let Some(select) = self.owner_select_element() {
             select
-                .validity_state(cx)
+                .validity_state()
                 .perform_validation_and_update(cx, ValidationFlags::all());
         }
     }
@@ -149,7 +149,7 @@ impl VirtualMethods for HTMLOptGroupElement {
 
         if let Some(select) = context.parent.downcast::<HTMLSelectElement>() {
             select
-                .validity_state(cx)
+                .validity_state()
                 .perform_validation_and_update(cx, ValidationFlags::all());
         }
     }

@@ -30,7 +30,7 @@ use crate::dom::node::{Node, NodeTraits};
 use crate::dom::nodelist::NodeList;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::validation::{Validatable, is_barred_by_datalist_ancestor};
-use crate::dom::validitystate::{ValidationFlags, ValidityState};
+use crate::dom::validitystate::{ValidationFlags, ValidityData, ValidityHandle, ValidityState};
 
 #[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
@@ -71,6 +71,7 @@ pub(crate) struct ElementInternals {
     attached: Cell<bool>,
     target_element: Dom<HTMLElement>,
     validity_state: MutNullableDom<ValidityState>,
+    validity: ValidityData,
     validation_message: DomRefCell<TracedDOMString>,
     custom_validity_error_message: DomRefCell<TracedDOMString>,
     validation_anchor: MutNullableDom<HTMLElement>,
@@ -90,6 +91,7 @@ impl ElementInternals {
             attached: Cell::new(false),
             target_element: Dom::from_ref(target_element),
             validity_state: Default::default(),
+            validity: Default::default(),
             validation_message: DomRefCell::new(DOMString::new().traced()),
             custom_validity_error_message: DomRefCell::new(DOMString::new().traced()),
             validation_anchor: MutNullableDom::new(None),
@@ -270,8 +272,8 @@ impl ElementInternalsMethods<crate::DomTypeHolder> for ElementInternals {
 
         // Step 4: For each entry `flag` → `value` of `flags`, set element's validity flag with the name
         // `flag` to `value`.
-        self.validity_state(cx).update_invalid_flags(bits);
-        self.validity_state(cx).update_pseudo_classes(cx);
+        self.validity_state().update_invalid_flags(bits);
+        self.validity_state().update_pseudo_classes(cx);
 
         // Step 5: Set element's validation message to the empty string if message is not given
         // or all of element's validity flags are false, or to message otherwise.
@@ -334,7 +336,13 @@ impl ElementInternalsMethods<crate::DomTypeHolder> for ElementInternals {
                 "The target element is not a form-associated custom element".to_owned(),
             )));
         }
-        Ok(self.validity_state(cx))
+        Ok(self.validity_state.or_init(|| {
+            ValidityState::new(
+                cx,
+                &self.target_element.owner_window(),
+                self.target_element.upcast(),
+            )
+        }))
     }
 
     /// <https://html.spec.whatwg.org/multipage#dom-elementinternals-labels>
@@ -412,22 +420,13 @@ impl Validatable for ElementInternals {
         self.target_element.upcast::<Element>()
     }
 
-    fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
+    fn validity_state(&self) -> ValidityHandle<'_> {
         debug_assert!(self.is_target_form_associated());
-        self.validity_state.or_init(|| {
-            ValidityState::new(
-                cx,
-                &self.target_element.owner_window(),
-                self.target_element.upcast(),
-            )
-        })
+        ValidityHandle::new(self.target_element.upcast(), &self.validity)
     }
 
     fn satisfies_constraints(&self) -> bool {
-        let Some(validity_state) = self.validity_state.get() else {
-            return true;
-        };
-        validity_state.invalid_flags().is_empty()
+        self.validity.invalid_flags().is_empty()
     }
 
     /// <https://html.spec.whatwg.org/multipage#candidate-for-constraint-validation>

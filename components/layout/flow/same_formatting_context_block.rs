@@ -27,7 +27,7 @@ use crate::flow::{
 };
 use crate::fragment_tree::{BoxFragment, CollapsedBlockMargins, CollapsedMargin, FragmentFlags};
 use crate::geom::{LogicalRect, LogicalSides1D, LogicalVec2};
-use crate::layout_box_base::LayoutBoxBase;
+use crate::layout_box_base::{LayoutBoxBase, SequentialLayoutEffect};
 use crate::positioned::PositioningContext;
 use crate::sizing::InlineContentSizesResult;
 use crate::style_ext::LayoutStyle;
@@ -88,12 +88,21 @@ impl SameFormattingContextBlock {
         layout_context: &LayoutContext<'_>,
         positioning_context: &mut PositioningContext,
         containing_block: &ContainingBlock<'_>,
-        sequential_layout_state: Option<&mut SequentialLayoutState>,
+        mut sequential_layout_state: Option<&mut SequentialLayoutState>,
         collapsible_with_parent_start_margin: Option<CollapsibleWithParentStartMargin>,
         ignore_block_margins_for_stretch: LogicalSides1D<bool>,
         has_inline_parent: bool,
     ) -> Arc<BoxFragment> {
-        let mut allows_caching = sequential_layout_state.is_none();
+        // In a block formatting context with floats, a layout is only reusable while no
+        // float can interact with it: none placed yet, none inside, and no clearance.
+        let mut allows_caching = sequential_layout_state.as_ref().is_none_or(|state| {
+            !state.floats.has_floats &&
+                !self.contains_floats &&
+                Clear::from_style_and_container_writing_mode(
+                    &self.base.style,
+                    containing_block.style.writing_mode,
+                ) == Clear::None
+        });
 
         if allows_caching &&
             let Some(cached_result) = self
@@ -103,11 +112,15 @@ impl SameFormattingContextBlock {
                     collapsible_with_parent_start_margin,
                     ignore_block_margins_for_stretch,
                     has_inline_parent,
+                    sequential_layout_state.as_deref_mut(),
                 )
         {
             return cached_result;
         };
 
+        let state_before = sequential_layout_state
+            .as_ref()
+            .map(|state| (state.bfc_relative_block_position, state.current_margin));
         let positioning_context_length = positioning_context.len();
         let fragment = Arc::new(positioning_context.layout_maybe_position_relative_fragment(
             layout_context,
@@ -118,7 +131,7 @@ impl SameFormattingContextBlock {
                     layout_context,
                     positioning_context,
                     containing_block,
-                    sequential_layout_state,
+                    sequential_layout_state.as_deref_mut(),
                     collapsible_with_parent_start_margin,
                     ignore_block_margins_for_stretch,
                     has_inline_parent,
@@ -136,12 +149,20 @@ impl SameFormattingContextBlock {
         if !allows_caching {
             self.base.clear_fragments_and_dirty_fragment_cache();
         } else {
+            let sequential_layout_effect = state_before.zip(sequential_layout_state).map(
+                |((block_position, incoming_margin), state)| SequentialLayoutEffect {
+                    incoming_margin,
+                    block_advance: state.bfc_relative_block_position - block_position,
+                    outgoing_margin: state.current_margin,
+                },
+            );
             self.base.cache_same_formatting_context_block_layout(
                 containing_block,
                 collapsible_with_parent_start_margin,
                 ignore_block_margins_for_stretch,
                 has_inline_parent,
                 fragment.clone(),
+                sequential_layout_effect,
             );
         }
 

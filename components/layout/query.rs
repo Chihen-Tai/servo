@@ -11,14 +11,14 @@ use std::sync::Arc;
 
 use app_units::Au;
 use bitflags::bitflags;
-use embedder_traits::UntrustedNodeAddress;
+use embedder_traits::{UntrustedNodeAddress, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
 use layout_api::{
     AxesOverflow, BoxAreaType, CSSPixelRectVec, DangerousStyleElementOf, LayoutElement,
     LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse, ScrollContainerQueryFlags,
     ScrollContainerResponse,
 };
-use paint_api::display_list::ScrollTree;
+use paint_api::display_list::{ScrollTree, SpatialTreeNodeInfo};
 use script::layout_dom::ServoLayoutNode;
 use servo_arc::Arc as ServoArc;
 use servo_base::text::Utf32CodeUnits;
@@ -49,7 +49,7 @@ use style::values::generics::position::AspectRatio;
 use style::values::specified::GenericGridTemplateComponent;
 use style::values::specified::box_::DisplayInside;
 use style_traits::{CSSPixel, ParsingMode, ToCss};
-use webrender_api::units::LayoutPixel;
+use webrender_api::units::{LayoutPixel, LayoutVector2D};
 
 use crate::cell::RefOrAtomicRef;
 use crate::display_list::{ClosestFragmentSearch, StackingContextTree, au_rect_to_length_rect};
@@ -91,9 +91,43 @@ bitflags! {
     }
 }
 
+/// The transform from `node`'s first fragment to the root, if that fragment has a spatial node.
+pub(crate) fn root_transform_for_node(
+    stacking_context_tree: &StackingContextTree,
+    node: ServoLayoutNode<'_>,
+) -> Option<FastLayoutTransform> {
+    node.with_fragments(|fragments| {
+        root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, fragments)
+    })?
+}
+
+/// The transform of the viewport's scroll frame to the root in `stacking_context_tree`, if a
+/// tree built now for `fragment_tree` would give the same one: the viewport is not scrolled (a
+/// new tree can only clamp the offset towards zero), or the viewport, the scrolling area and
+/// the scroll sensitivity are unchanged, so that the offset is restored as it is.
+pub(crate) fn root_scroll_frame_transform_if_current(
+    stacking_context_tree: &StackingContextTree,
+    fragment_tree: &FragmentTree,
+    viewport_details: ViewportDetails,
+) -> Option<FastLayoutTransform> {
+    let paint_info = &stacking_context_tree.paint_info;
+    let scroll_tree = &paint_info.scroll_tree;
+    let root = paint_info.root_scroll_node_id;
+    let SpatialTreeNodeInfo::Scroll(scroll_info) = &scroll_tree.get_node(root).info else {
+        return None;
+    };
+    let current = scroll_info.offset == LayoutVector2D::zero() ||
+        (paint_info.viewport_details == viewport_details &&
+            scroll_info.scroll_sensitivity == fragment_tree.viewport_scroll_sensitivity &&
+            paint_info.content_size == fragment_tree.scroll_area_size());
+    current.then(|| scroll_tree.cumulative_node_to_root_transform(root))
+}
+
+/// `transform` maps the fragments of `node` to the root; it is only used with
+/// [`BoxAreaInclusion::Transforms`], and `None` then means a fragment without a spatial node.
 pub(crate) fn process_box_area_request(
     layout_thread: &LayoutThread,
-    stacking_context_tree: &StackingContextTree,
+    transform: Option<FastLayoutTransform>,
     node: ServoLayoutNode<'_>,
     area: BoxAreaType,
     inclusion: BoxAreaInclusion,
@@ -119,9 +153,7 @@ pub(crate) fn process_box_area_request(
             return Some(rect_union);
         }
 
-        let Some(transform) =
-            root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, fragments)
-        else {
+        let Some(transform) = transform else {
             return Some(Rect::new(rect_union.origin, Size2D::zero()));
         };
 
@@ -659,6 +691,32 @@ fn offset_parent_fragments(node: ServoLayoutNode<'_>) -> Option<OffsetParentFrag
 }
 
 /// Whether `node` or one of its flat tree ancestors is laid out as a sticky box.
+#[expect(unsafe_code)]
+/// Whether `node` or a flat tree ancestor has a spatial node of its own in the stacking
+/// context tree (reference frame, scroll frame or sticky frame), or is fixed-positioned and so
+/// outside the viewport's scroll frame.
+pub(crate) fn has_spatial_node_inclusive_ancestor(node: ServoLayoutNode<'_>) -> bool {
+    let mut maybe_node = Some(node);
+    while let Some(node) = maybe_node {
+        if node
+            .fragments_for_pseudo(None)
+            .first()
+            .and_then(Fragment::retrieve_box_fragment)
+            .is_some_and(|fragment| {
+                let style = fragment.style();
+                let flags = fragment.base.flags;
+                matches!(style.get_box().position, Position::Sticky | Position::Fixed) ||
+                    style.has_effective_transform_or_perspective(flags) ||
+                    style.establishes_scroll_container(flags)
+            })
+        {
+            return true;
+        }
+        maybe_node = unsafe { node.dangerous_flat_tree_parent() };
+    }
+    false
+}
+
 #[expect(unsafe_code)]
 pub(crate) fn has_sticky_inclusive_ancestor(node: ServoLayoutNode<'_>) -> bool {
     let mut maybe_node = Some(node);
