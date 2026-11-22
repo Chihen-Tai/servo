@@ -13,6 +13,7 @@ mod broadcastchannel;
 mod browsingcontext;
 mod constellation;
 mod constellation_webview;
+pub mod containers;
 mod embedder;
 mod event_loop;
 mod logging;
@@ -32,4 +33,8 @@ pub use crate::event_loop::EventLoop;
 pub use crate::event_loop::NewScriptEventLoopProcessInfo;
 pub use crate::logging::{FromEmbedderLogger, FromScriptLogger};
 #[cfg(feature = "multiprocess")]
-pub use crate::sandboxing::{UnprivilegedContent, content_process_sandbox_profile};
+pub use crate::sandboxing::{
+    UnprivilegedContent, content_process_sandbox_profile, exit_when_parent_dies,
+};
+#[cfg(all(feature = "multiprocess", target_os = "macos"))]
+pub use crate::sandboxing::activate_content_sandbox;

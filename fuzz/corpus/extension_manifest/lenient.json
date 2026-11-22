@@ -1,0 +1,2 @@
+// comment
+{"manifest_version": 2, /* c */ "name": "x", "version": "1", "background": {"scripts": ["a.js"], "persistent": false},}

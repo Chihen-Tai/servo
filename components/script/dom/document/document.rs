@@ -44,6 +44,7 @@ use layout_api::{
 use malloc_size_of::MallocSizeOfOps;
 use metrics::{InteractiveFlag, InteractiveWindow, ProgressiveWebMetrics};
 use net_traits::CookieSource::NonHTTP;
+use net_traits::CoreResourceMsg;
 use net_traits::CoreResourceMsg::{GetCookieStringForUrl, SetCookiesForUrl};
 use net_traits::image_cache::ImageCache;
 use net_traits::policy_container::PolicyContainer;
@@ -834,6 +835,10 @@ pub(crate) struct Document {
     /// <https://html.spec.whatwg.org/multipage/#concept-document-internal-ancestor-origin-objects-list>
     #[no_trace]
     internal_ancestor_origin_objects_list: RefCell<Option<Vec<ImmutableOrigin>>>,
+
+    /// Whether this third-party document has unpartitioned cookies and storage (Storage
+    /// Access API), asked from net on first use.
+    storage_access: Cell<Option<bool>>,
 
     /// A vector of weak references to Range instances that are live on
     /// this document.
@@ -4414,6 +4419,7 @@ impl Document {
             target_base_element: Default::default(),
             ancestor_origins_list: Default::default(),
             internal_ancestor_origin_objects_list: Default::default(),
+            storage_access: Default::default(),
             appropriate_template_contents_owner_document: Default::default(),
             pending_restyles: DomRefCell::new(FxHashMap::default()),
             pending_ua_shadow_trees: Default::default(),
@@ -5564,8 +5570,10 @@ impl Document {
         }
 
         // <https://www.w3.org/TR/gamepad/#handling-visibility-change>
+        // A page that never used the Gamepad API has no haptic actuators to stop (and asking
+        // for its gamepads here would start the embedder's gamepad service).
         #[cfg(feature = "gamepad")]
-        if visibility_state == DocumentVisibilityState::Hidden {
+        if visibility_state == DocumentVisibilityState::Hidden && self.window.gamepads_requested() {
             self.window
                 .Navigator(cx)
                 .GetGamepads(cx)
@@ -5615,6 +5623,59 @@ impl Document {
                 .and_then(|ancestors| ancestors.last().cloned())
         } else {
             None
+        }
+    }
+
+    /// (top-level site, own site) of a third-party document; `None` for first-party ones.
+    pub(crate) fn third_party_sites(&self) -> Option<(Site, Site)> {
+        if self.window().is_top_level() || !self.origin().is_tuple() {
+            return None;
+        }
+        let top = self.determine_the_network_partition_key()?;
+        let own = Site::from_origin(self.origin().immutable());
+        (top != own).then_some((top, own))
+    }
+
+    /// Route a cookie message of this document to its partition when it is third-party
+    /// (Total Cookie Protection); net picks the main jar if the pair has storage access.
+    pub(crate) fn cookie_message(&self, msg: CoreResourceMsg) -> CoreResourceMsg {
+        match self.third_party_sites() {
+            Some((top, own)) => CoreResourceMsg::InPartition(top, own, Box::new(msg)),
+            None => msg,
+        }
+    }
+
+    /// <https://privacycg.github.io/storage-access/#dom-document-hasstorageaccess>, answered
+    /// from net's grants and cached for the life of the document.
+    pub(crate) fn has_storage_access(&self) -> bool {
+        let Some((top, own)) = self.third_party_sites() else {
+            return true;
+        };
+        if let Some(access) = self.storage_access.get() {
+            return access;
+        }
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let _ = self
+            .window
+            .as_global_scope()
+            .resource_threads()
+            .send(CoreResourceMsg::HasStorageAccess(top, own, sender));
+        let access = receiver.recv().unwrap_or(false);
+        self.storage_access.set(Some(access));
+        access
+    }
+
+    pub(crate) fn set_storage_access(&self, access: bool) {
+        self.storage_access.set(Some(access));
+    }
+
+    /// The origin keying this document's Web Storage and Cache API data: its own origin, or a
+    /// partitioned one when it is third-party without storage access.
+    pub(crate) fn storage_origin(&self) -> ImmutableOrigin {
+        let origin = self.origin().immutable().clone();
+        match self.third_party_sites() {
+            Some((top, _)) if !self.has_storage_access() => top.partitioned_origin(&origin),
+            _ => origin,
         }
     }
 
@@ -7015,7 +7076,7 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
             .window
             .as_global_scope()
             .resource_threads()
-            .send(GetCookieStringForUrl(url, tx, NonHTTP));
+            .send(self.cookie_message(GetCookieStringForUrl(url, tx, NonHTTP)));
         let cookies = rx.recv().unwrap();
         Ok(cookies.map_or(DOMString::new(), DOMString::from))
     }
@@ -7044,7 +7105,7 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
             .window
             .as_global_scope()
             .resource_threads()
-            .send(SetCookiesForUrl(self.url(), cookies, NonHTTP));
+            .send(self.cookie_message(SetCookiesForUrl(self.url(), cookies, NonHTTP)));
         Ok(())
     }
 
@@ -7579,6 +7640,16 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     /// <https://fullscreen.spec.whatwg.org/#dom-document-exitfullscreen>
     fn ExitFullscreen(&self, cx: &mut CurrentRealm) -> RootedPromise {
         self.overlay_handler().exit_fullscreen(cx)
+    }
+
+    /// <https://privacycg.github.io/storage-access/#dom-document-hasstorageaccess>
+    fn HasStorageAccess(&self, cx: &mut CurrentRealm) -> RootedPromise {
+        self.has_storage_access_promise(cx)
+    }
+
+    /// <https://privacycg.github.io/storage-access/#dom-document-requeststorageaccess>
+    fn RequestStorageAccess(&self, cx: &mut CurrentRealm) -> RootedPromise {
+        self.request_storage_access(cx)
     }
 
     // check-tidy: no specs after this line

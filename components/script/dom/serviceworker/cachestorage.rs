@@ -233,7 +233,7 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
 
         // Step 2: Run the following substeps in parallel:
         let callback = self.get_or_setup_callback();
-        let origin = global.origin().immutable().clone();
+        let origin = global.storage_origin();
         let proxy_map = match relevant_name_to_cache_map(&global, origin.clone()) {
             Ok(proxy_map) => proxy_map,
             Err(err) => {
@@ -273,7 +273,7 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
 
         // Step 2: Run the following substeps in parallel:
         let callback = self.get_or_setup_callback();
-        let origin = global.origin().immutable().clone();
+        let origin = global.storage_origin();
         let proxy_map = match relevant_name_to_cache_map(&global, origin.clone()) {
             Ok(proxy_map) => proxy_map,
             Err(err) => {
@@ -321,7 +321,7 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
 
         // Step 3: Run the following substeps in parallel:
         let callback = self.get_or_setup_callback();
-        let origin = global.origin().immutable().clone();
+        let origin = global.storage_origin();
         let proxy_map = match relevant_name_to_cache_map(&global, origin.clone()) {
             Ok(proxy_map) => proxy_map,
             Err(err) => {

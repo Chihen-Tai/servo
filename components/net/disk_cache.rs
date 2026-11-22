@@ -13,7 +13,6 @@ use rusqlite::Row;
 use sea_query::{ColumnDef, Expr, ExprTrait, Iden, OnConflict, Query, SqliteQueryBuilder, Table};
 use sea_query_rusqlite::RusqliteBinder;
 use servo_config::pref;
-use servo_url::ServoUrl;
 use tokio::sync::{Mutex as TokioMutex, RwLock as TokioRwLock};
 
 use crate::http_cache::{
@@ -31,7 +30,7 @@ impl From<&Row<'_>> for DiskCacheMetadata {
     fn from(row: &Row) -> Self {
         let s: String = row.get_unwrap("key");
         Self {
-            key: CacheKey::from_url(ServoUrl::parse(&s).unwrap()),
+            key: CacheKey::from_serialized(&s).unwrap(),
             size: row.get_unwrap("size"),
         }
     }

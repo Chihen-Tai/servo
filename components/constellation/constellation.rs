@@ -184,6 +184,7 @@ use webgpu_traits::{WebGPU, WebGPURequest};
 
 use super::embedder::ConstellationToEmbedderMsg;
 use crate::broadcastchannel::BroadcastChannels;
+use crate::containers::Containers;
 use crate::browsingcontext::{
     AllBrowsingContextsIterator, BrowsingContext, FullyActiveBrowsingContextsIterator,
     NewBrowsingContextInfo,
@@ -297,7 +298,7 @@ pub struct Constellation<STF, SWF> {
     /// without a creator) and private mode. Scripts of the
     /// same site and group must share an event loop, since they can use `document.domain` to
     /// become same-origin, at which point they can share DOM objects.
-    site_event_loops: HashMap<(Option<WebViewId>, Option<Host>, bool), Weak<EventLoop>>,
+    site_event_loops: HashMap<(Option<WebViewId>, Option<Host>, bool, u32), Weak<EventLoop>>,
 
     /// An IPC channel for script threads to send messages to the constellation.
     /// This is the script threads' view of `script_receiver`.
@@ -384,6 +385,9 @@ pub struct Constellation<STF, SWF> {
     /// threads: one for public browsing, and one for private
     /// browsing.
     pub(crate) private_storage_threads: StorageThreads,
+
+    /// The containers (contextual identities) and their threads, started on first use.
+    containers: Option<Arc<Containers>>,
 
     /// A channel for the constellation to send messages to the font
     /// cache thread.
@@ -533,6 +537,7 @@ pub struct Constellation<STF, SWF> {
     online: bool,
 }
 
+
 /// State needed to construct a constellation.
 pub struct InitialConstellationState {
     /// A channel through which messages can be sent to the embedder. This is not used by the `Constellation`
@@ -568,6 +573,9 @@ pub struct InitialConstellationState {
 
     /// A channel to the storage thread.
     pub private_storage_threads: StorageThreads,
+
+    /// The containers (contextual identities), shared with the embedder API.
+    pub containers: Option<Arc<Containers>>,
 
     /// A channel to the time profiler thread.
     pub time_profiler_chan: time::ProfilerChan,
@@ -705,6 +713,7 @@ where
                     private_resource_threads: state.private_resource_threads,
                     public_storage_threads: state.public_storage_threads,
                     private_storage_threads: state.private_storage_threads,
+                    containers: state.containers,
                     system_font_service: state.system_font_service,
                     sw_managers: Default::default(),
                     message_ports: Default::default(),
@@ -859,13 +868,39 @@ where
         site: Option<Host>,
         webview_id: &WebViewId,
         is_private: bool,
-    ) -> Option<(Option<WebViewId>, Option<Host>, bool)> {
+    ) -> Option<(Option<WebViewId>, Option<Host>, bool, u32)> {
         let group = if pref!(process_model_share_same_site_event_loops) {
             None
         } else {
             Some(self.browsing_context_group_for_webview_id(webview_id)?.borrow().id)
         };
-        Some((group, site, is_private))
+        Some((
+            group,
+            site,
+            is_private,
+            self.user_context_id(webview_id, is_private),
+        ))
+    }
+
+    /// The container of a `WebView`'s documents; private browsing has none.
+    fn user_context_id(&self, webview_id: &WebViewId, is_private: bool) -> u32 {
+        if is_private {
+            return 0;
+        }
+        self.webviews
+            .get(webview_id)
+            .map_or(0, |webview| webview.user_context_id)
+    }
+
+    /// The resource and storage threads of a container, started on first use.
+    pub(crate) fn container_threads(&mut self, user_context_id: u32) -> (ResourceThreads, StorageThreads) {
+        match &self.containers {
+            Some(containers) => containers.threads(user_context_id),
+            None => (
+                self.public_resource_threads.clone(),
+                self.public_storage_threads.clone(),
+            ),
+        }
     }
 
     /// The maximum number of event loops: `process_model_max_event_loops`, or one per GiB of
@@ -877,15 +912,25 @@ where
         }
     }
 
-    /// When the maximum number of event loops is running in single-process mode, the least
-    /// loaded existing event loop, which a new site then joins. Multiprocess mode keeps site
-    /// isolation and never merges sites, so this is always `None` there.
-    fn event_loop_to_join_at_capacity(&self, is_private: bool) -> Option<Rc<EventLoop>> {
-        if opts::get().multiprocess {
-            return None;
-        }
+    /// When the maximum number of event loops is running, the least loaded existing event
+    /// loop, which a new site then joins. With multiprocess the limit is
+    /// `process_model_max_content_processes`, by default 0: strict site isolation, sites are
+    /// never merged.
+    fn event_loop_to_join_at_capacity(
+        &self,
+        is_private: bool,
+        user_context_id: u32,
+    ) -> Option<Rc<EventLoop>> {
+        let max = if opts::get().multiprocess {
+            match pref!(process_model_max_content_processes) {
+                0 => return None,
+                max => max as usize,
+            }
+        } else {
+            Self::max_event_loops()
+        };
         let event_loops = self.event_loops();
-        if event_loops.len() < Self::max_event_loops() {
+        if event_loops.len() < max {
             return None;
         }
         let mut pipeline_counts: HashMap<_, usize> = HashMap::new();
@@ -894,7 +939,10 @@ where
         }
         event_loops
             .into_iter()
-            .filter(|event_loop| event_loop.is_private() == is_private)
+            .filter(|event_loop| {
+                event_loop.is_private() == is_private &&
+                    event_loop.user_context_id() == user_context_id
+            })
             .min_by_key(|event_loop| pipeline_counts.get(&event_loop.id()).copied().unwrap_or(0))
     }
 
@@ -910,7 +958,8 @@ where
             .creation_sandboxing_flag_set
             .contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
         {
-            return EventLoop::spawn(self, is_private);
+            let user_context_id = self.user_context_id(&webview_id, is_private);
+            return EventLoop::spawn(self, is_private, user_context_id);
         }
 
         // If this is an about:blank or about:srcdoc load, it must share the creator's
@@ -952,9 +1001,10 @@ where
             return Ok(event_loop);
         }
 
-        let event_loop = match self.event_loop_to_join_at_capacity(is_private) {
+        let user_context_id = self.user_context_id(&webview_id, is_private);
+        let event_loop = match self.event_loop_to_join_at_capacity(is_private, user_context_id) {
             Some(event_loop) => event_loop,
-            None => EventLoop::spawn(self, is_private)?,
+            None => EventLoop::spawn(self, is_private, user_context_id)?,
         };
         if let Some(key) = key {
             self.site_event_loops
@@ -1452,6 +1502,14 @@ where
                             closed before the request could be fulfilled.",
                         pipeline_id
                     )
+                }
+            },
+            EmbedderToConstellationMessage::ExtensionRuntimeChanged => {
+                let runtime = embedder_traits::extensions::extension_runtime();
+                for event_loop in self.event_loops() {
+                    let _ = event_loop.send(ScriptThreadMessage::SetExtensionRuntime(
+                        runtime.clone(),
+                    ));
                 }
             },
             EmbedderToConstellationMessage::PreferencesUpdated(updates) => {
@@ -2043,6 +2101,7 @@ where
                 key,
                 old_value,
                 new_value,
+                storage_key,
             ) => {
                 self.handle_broadcast_storage_event(
                     source_pipeline_id,
@@ -2051,6 +2110,7 @@ where
                     key,
                     old_value,
                     new_value,
+                    storage_key,
                 );
             },
             ScriptToConstellationMessage::MediaSessionEvent(pipeline_id, event) => {
@@ -2127,6 +2187,16 @@ where
             ScriptToConstellationMessage::TriggerGarbageCollection => {
                 for event_loop in self.event_loops() {
                     let _ = event_loop.send(ScriptThreadMessage::TriggerGarbageCollection);
+                }
+            },
+            ScriptToConstellationMessage::ClearContainerData { site_data, cache } => {
+                if let Some(containers) = &self.containers {
+                    if site_data {
+                        containers.clear_site_data();
+                    }
+                    if cache {
+                        containers.clear_cache();
+                    }
                 }
             },
             ScriptToConstellationMessage::AcquireWakeLock(type_) => match type_ {
@@ -2728,6 +2798,7 @@ where
         key: Option<String>,
         old_value: Option<String>,
         new_value: Option<String>,
+        storage_key: ImmutableOrigin,
     ) {
         let origin = url.origin();
         let Some(source_pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -2755,6 +2826,13 @@ where
             if pipeline.id == pipeline_id || pipeline.url.origin() != origin {
                 continue;
             }
+            // Private browsing and each container have storage of their own.
+            if pipeline.event_loop.is_private() != source_pipeline.event_loop.is_private() ||
+                pipeline.event_loop.user_context_id() !=
+                    source_pipeline.event_loop.user_context_id()
+            {
+                continue;
+            }
 
             // https://html.spec.whatwg.org/multipage/#concept-storage-broadcast
             // "Step 3. Let remoteStorages be all Storage objects excluding storage whose:
@@ -2776,6 +2854,7 @@ where
                 key.clone(),
                 old_value.clone(),
                 new_value.clone(),
+                storage_key.clone(),
             );
             if let Err(err) = pipeline.event_loop.send(msg) {
                 warn!(
@@ -2905,6 +2984,31 @@ where
             .send(net_traits::CoreResourceMsg::Exit(core_ipc_sender))
         {
             warn!("Exit resource thread failed ({})", e);
+        }
+
+        // Containers persist their cookies on exit, like the default jar.
+        let containers = self
+            .containers
+            .as_ref()
+            .map(|containers| containers.started())
+            .unwrap_or_default();
+        for (resource_threads, storage_threads) in &containers {
+            if let Some((sender, receiver)) = generic_channel::oneshot() &&
+                resource_threads
+                    .send(net_traits::CoreResourceMsg::Exit(sender))
+                    .is_ok()
+            {
+                let _ = receiver.recv();
+            }
+            if let Some((sender, receiver)) = generic_channel::channel() &&
+                generic_channel::GenericSend::send(
+                    storage_threads,
+                    WebStorageThreadMsg::Exit(sender),
+                )
+                .is_ok()
+            {
+                let _ = receiver.recv();
+            }
         }
 
         #[cfg(feature = "devtools")]
@@ -3069,6 +3173,10 @@ where
         if let Err(e) = private_web_storage_generic_receiver.recv() {
             warn!("Exit private web storage thread failed ({:?})", e);
         }
+
+        #[cfg(feature = "multiprocess")]
+        self.process_manager
+            .shutdown(std::time::Duration::from_secs(2));
 
         debug!("Shutting-down IPC router thread in constellation.");
         ROUTER.shutdown();
@@ -3487,6 +3595,7 @@ where
             viewport_details,
             user_content_manager_id,
             is_private,
+            user_context_id,
         }: NewWebViewDetails,
     ) {
         let pipeline_id = PipelineId::new();
@@ -3502,6 +3611,7 @@ where
             browsing_context_id,
             user_content_manager_id,
         );
+        new_webview.user_context_id = user_context_id;
         new_webview.add_pending_change(SessionHistoryChange {
             webview_id,
             browsing_context_id,
@@ -3928,6 +4038,11 @@ where
             .get(&opener_webview_id)
             .map_or(Theme::Light, |webview| webview.theme());
         new_webview.set_theme(opener_theme);
+        // Popups stay in their opener's container, as in Firefox.
+        new_webview.user_context_id = self
+            .webviews
+            .get(&opener_webview_id)
+            .map_or(0, |webview| webview.user_context_id);
 
         new_webview.add_pending_change(SessionHistoryChange {
             webview_id: new_webview_id,

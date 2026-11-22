@@ -58,3 +58,18 @@ pub fn new_storage_threads(
 
     (private_storage_threads, public_storage_threads)
 }
+
+/// The storage threads of a container (contextual identity), persisted in `config_dir`.
+pub fn new_container_storage_threads(
+    mem_profiler_chan: MemProfilerChan,
+    config_dir: Option<PathBuf>,
+    temporary_storage: bool,
+    user_context_id: u32,
+) -> StorageThreads {
+    new_storage_thread_group(
+        mem_profiler_chan,
+        config_dir,
+        temporary_storage,
+        &format!("container-{user_context_id}"),
+    )
+}

@@ -114,6 +114,7 @@ fn create_http_state(fc: Option<GenericEmbedderProxy<NetToEmbedderMsg>>) -> Http
     HttpState {
         hsts_list: RwLock::new(net::hsts::HstsList::default()),
         cookie_jar: RwLock::new(net::cookie_storage::CookieStorage::new(150)),
+        partitions: Default::default(),
         auth_cache: RwLock::new(net::resource_thread::AuthCache::default()),
         cors_cache: RwLock::new(net::fetch::cors_cache::CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),

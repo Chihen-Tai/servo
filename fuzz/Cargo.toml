@@ -1,0 +1,66 @@
+# libFuzzer targets for the parsers Ferrate added. Run with a nightly toolchain:
+#   cargo +nightly fuzz run <target> corpus/<target>
+# The parser sources are compiled in directly (src/lib.rs) so that no Servo crate is built.
+[package]
+name = "ferrate-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MPL-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+adblock = { version = "0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+log = "0.4.32"
+aws-lc-rs = { version = "1.17", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.23.0"
+flate2 = "1.1"
+percent-encoding = "2.3"
+regex = "1.12"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0"
+url = "2.5"
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "mse_demux"
+path = "fuzz_targets/mse_demux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "extension_package"
+path = "fuzz_targets/extension_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "extension_manifest"
+path = "fuzz_targets/extension_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content_disposition"
+path = "fuzz_targets/content_disposition.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dnr_rules"
+path = "fuzz_targets/dnr_rules.rs"
+test = false
+doc = false
+bench = false

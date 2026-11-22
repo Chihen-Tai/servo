@@ -25,6 +25,13 @@ pub(crate) struct SessionWindow {
 pub(crate) struct SessionTab {
     pub url: String,
     pub title: Option<String>,
+    /// The container (contextual identity) of the tab; 0 is none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub container: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl SessionTab {
@@ -32,7 +39,13 @@ impl SessionTab {
         Self {
             url: url.to_string(),
             title,
+            container: 0,
         }
+    }
+
+    pub(crate) fn in_container(mut self, container: u32) -> Self {
+        self.container = container;
+        self
     }
 
     pub(crate) fn url(&self) -> Option<Url> {
@@ -81,6 +94,7 @@ mod tests {
         let tab = |url: &str| SessionTab {
             url: url.into(),
             title: Some(format!("title of {url}")),
+            container: 0,
         };
 
         let session = Session {

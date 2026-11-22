@@ -721,13 +721,15 @@ pub enum ScriptToConstellationMessage {
     /// Unregister this pipeline's interest in a category of notifications.
     UnregisterInterest(ConstellationInterest),
     /// Broadcast a storage event to every same-origin pipeline.
-    /// The strings are key, old value and new value.
+    /// The strings are key, old value and new value. The origin is the storage key of the
+    /// source document (partitioned for third-party documents).
     BroadcastStorageEvent(
         WebStorageType,
         ServoUrl,
         Option<String>,
         Option<String>,
         Option<String>,
+        ImmutableOrigin,
     ),
     /// Indicates whether this pipeline is currently running animations.
     ChangeRunningAnimationsState(AnimationState),
@@ -883,6 +885,9 @@ pub enum ScriptToConstellationMessage {
     /// aggregate lock count and notify the provider only when the count transitions from 0 to 1.
     /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-wake-lock>
     AcquireWakeLock(WakeLockType),
+    /// From the settings page: delete all cookies and site data (`site_data`) and/or the HTTP
+    /// cache (`cache`) of every container, running or not.
+    ClearContainerData { site_data: bool, cache: bool },
     /// Request to release a wake lock of the given type. The constellation will track the
     /// aggregate lock count and notify the provider only when the count transitions from N to 0.
     /// <https://w3c.github.io/screen-wake-lock/#dfn-release-wake-lock>

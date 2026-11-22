@@ -467,6 +467,10 @@ pub(crate) struct Window {
     /// no longer active or when the `WebView` that contains them is hidden.
     throttled: Cell<bool>,
 
+    /// Whether the embedder was told that this page uses the Gamepad API.
+    #[cfg(feature = "gamepad")]
+    gamepads_requested: Cell<bool>,
+
     /// When this [`Window`] was last throttled, while it is.
     throttled_since: Cell<Option<Instant>>,
 
@@ -3966,6 +3970,20 @@ impl Window {
         }
     }
 
+    /// Tell the embedder, once, that this page uses the Gamepad API, so that it starts
+    /// watching for gamepads (the platform gamepad service otherwise stays off).
+    #[cfg(feature = "gamepad")]
+    pub(crate) fn gamepads_requested(&self) -> bool {
+        self.gamepads_requested.get()
+    }
+
+    #[cfg(feature = "gamepad")]
+    pub(crate) fn note_gamepads_requested(&self) {
+        if !self.gamepads_requested.replace(true) {
+            self.send_to_embedder(EmbedderMsg::GamepadsRequested(self.webview_id()));
+        }
+    }
+
     pub(crate) fn throttled(&self) -> bool {
         self.throttled.get()
     }
@@ -4452,6 +4470,8 @@ impl Window {
             extension_state: Default::default(),
             player_context,
             throttled: Cell::new(false),
+            #[cfg(feature = "gamepad")]
+            gamepads_requested: Cell::new(false),
             throttled_since: Default::default(),
             client_window_cache: Default::default(),
             needs_hidden_shrink: Cell::new(false),

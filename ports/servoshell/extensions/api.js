@@ -465,8 +465,12 @@
       getAll: fn("cookies.getAll", (d) => [d || {}]),
       set: fn("cookies.set"),
       remove: fn("cookies.remove"),
-      getAllCookieStores: resolved([{ id: "0", tabIds: [] }]),
+      getAllCookieStores: fn("cookies.getAllCookieStores"),
       onChanged: event("cookies.onChanged"),
+    };
+    chrome.contextualIdentities = {
+      query: fn("contextualIdentities.query", (d) => [d || {}]),
+      get: fn("contextualIdentities.get"),
     };
     chrome.commands = { getAll: fn("commands.getAll"), onCommand: event("commands.onCommand") };
     chrome.webNavigation = {

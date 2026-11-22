@@ -548,6 +548,10 @@ pub(crate) fn app_menu_items(ui: &mut Ui, window: &ServoShellWindow) {
         ) {
             toggle_bookmark(window);
         }
+        if menu_item(ui, "Import browser data…", "") {
+            let url = Url::parse("servo:import").expect("valid URL");
+            window.queue_user_interface_command(UserInterfaceCommand::NewTabWithUrl(url));
+        }
         ui.separator();
         ui.label(egui::RichText::new("Recent bookmarks").weak());
         if bookmarks.is_empty() {
@@ -565,13 +569,13 @@ pub(crate) fn app_menu_items(ui: &mut Ui, window: &ServoShellWindow) {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_micros() as i64);
             if menu_item(ui, "Last hour", "") {
-                places.clear_history(now - 3_600_000_000);
+                window.queue_user_interface_command(UserInterfaceCommand::ClearRecentHistory(now - 3_600_000_000));
             }
             if menu_item(ui, "Today", "") {
-                places.clear_history(local_midnight().unwrap_or(now - 86_400_000_000));
+                window.queue_user_interface_command(UserInterfaceCommand::ClearRecentHistory(local_midnight().unwrap_or(now - 86_400_000_000)));
             }
             if menu_item(ui, "Everything", "") {
-                places.clear_history(0);
+                window.queue_user_interface_command(UserInterfaceCommand::ClearRecentHistory(0));
             }
         });
         ui.separator();

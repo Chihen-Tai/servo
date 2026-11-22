@@ -2,6 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::sync::Arc;
+
+use servo_constellation::containers::Containers;
 use std::collections::HashSet;
 
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -39,6 +42,7 @@ pub struct NetworkManager {
     public_resource_threads: ResourceThreads,
     private_resource_threads: ResourceThreads,
     constellation_proxy: ConstellationProxy,
+    containers: Arc<Containers>,
 }
 
 impl NetworkManager {
@@ -46,11 +50,13 @@ impl NetworkManager {
         public_resource_threads: ResourceThreads,
         private_resource_threads: ResourceThreads,
         constellation_proxy: ConstellationProxy,
+        containers: Arc<Containers>,
     ) -> Self {
         Self {
             public_resource_threads,
             private_resource_threads,
             constellation_proxy,
+            containers,
         }
     }
 
@@ -111,6 +117,7 @@ impl NetworkManager {
     pub fn clear_cache(&self) {
         self.public_resource_threads.clear_cache();
         self.private_resource_threads.clear_cache();
+        self.containers.clear_cache();
     }
 
     /// Set the network online state. This controls the value of [`navigator.onLine`]

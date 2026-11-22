@@ -48,12 +48,13 @@ icons! {
     find_next => "arrow-down",
     extensions => "extension",
     extension_generic => "extensionGeneric",
+    reader => "reader-mode",
 }
 
 /// Pixels per CSS pixel the icons are rendered at; sharp on 2x displays, filtered down on 1x.
 const RASTER_SCALE: f32 = 2.0;
 
-fn rasterize(ctx: &Context, name: &str, svg: &[u8]) -> TextureHandle {
+pub(crate) fn rasterize(ctx: &Context, name: &str, svg: &[u8]) -> TextureHandle {
     let svg = String::from_utf8_lossy(svg)
         .replace("context-fill-opacity", "1")
         .replace("context-fill", "#fff")

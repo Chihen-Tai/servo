@@ -107,6 +107,7 @@ impl MixedMessage {
                 ScriptThreadMessage::ExtensionCommand(id, _) => Some(*id),
                 ScriptThreadMessage::SendImageKeysBatch(..) => None,
                 ScriptThreadMessage::PreferencesUpdated(..) => None,
+                ScriptThreadMessage::SetExtensionRuntime(..) => None,
                 ScriptThreadMessage::NoLongerWaitingOnAsychronousImageUpdates(_) => None,
                 ScriptThreadMessage::ForwardKeyboardScroll(id, _) => Some(*id),
                 ScriptThreadMessage::RequestScreenshotReadiness(_, id) => Some(*id),

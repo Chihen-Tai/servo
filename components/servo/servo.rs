@@ -15,6 +15,7 @@ use env_logger::Builder as EnvLoggerBuilder;
 use fonts::SystemFontService;
 #[cfg(all(
     feature = "multiprocess",
+    not(target_os = "macos"),
     not(target_os = "windows"),
     not(target_os = "ios"),
     not(target_os = "android"),
@@ -68,6 +69,7 @@ use servo_config::{opts, pref, prefs};
 use servo_constellation::UnprivilegedContent;
 #[cfg(all(
     feature = "multiprocess",
+    not(target_os = "macos"),
     not(target_os = "windows"),
     not(target_os = "ios"),
     not(target_os = "android"),
@@ -796,6 +798,12 @@ impl ServoInner {
                 }
             },
             #[cfg(feature = "gamepad")]
+            EmbedderMsg::GamepadsRequested(webview_id) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.gamepad_delegate().gamepads_requested();
+                }
+            },
+            #[cfg(feature = "gamepad")]
             EmbedderMsg::StopGamepadHapticEffect(webview_id, gamepad_index, callback) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     let request = GamepadHapticEffectRequest::new(
@@ -1122,6 +1130,45 @@ impl Servo {
         });
 
         let protocols = Arc::new(protocols);
+        let containers = servo_constellation::containers::Containers::new(
+            opts.config_dir.as_ref().map(|dir| dir.join("containers")),
+            {
+            let devtools_sender = devtools_sender.clone();
+            let time_profiler_chan = time_profiler_chan.clone();
+            let mem_profiler_chan = mem_profiler_chan.clone();
+            let embedder_proxy = net_embedder_proxy.clone();
+            let protocols = protocols.clone();
+            let profile_dir = opts.config_dir.clone();
+            let certificate_path = opts.certificate_path.clone();
+            let ignore_certificate_errors = opts.ignore_certificate_errors;
+            let temporary_storage = opts.temporary_storage;
+            Box::new(move |user_context_id| {
+                let config_dir = profile_dir.as_ref().map(|dir| {
+                    let dir = dir.join("containers").join(user_context_id.to_string());
+                    let _ = std::fs::create_dir_all(&dir);
+                    dir
+                });
+                (
+                    net::resource_thread::new_container_resource_threads(
+                        devtools_sender.clone(),
+                        time_profiler_chan.clone(),
+                        mem_profiler_chan.clone(),
+                        embedder_proxy.clone(),
+                        config_dir.clone(),
+                        certificate_path.clone(),
+                        ignore_certificate_errors,
+                        protocols.clone(),
+                    ),
+                    storage::new_container_storage_threads(
+                        mem_profiler_chan.clone(),
+                        config_dir,
+                        temporary_storage,
+                        user_context_id,
+                    ),
+                )
+            })
+            },
+        );
         let (public_resource_threads, private_resource_threads, async_runtime) =
             new_resource_threads(
                 devtools_sender.clone(),
@@ -1156,6 +1203,7 @@ impl Servo {
             async_runtime,
             public_storage_threads.clone(),
             private_storage_threads.clone(),
+            containers.clone(),
         );
 
         net::connector::prewarm_tls();
@@ -1163,6 +1211,10 @@ impl Servo {
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
             prefs::add_observer(Box::new(constellation_proxy.clone()));
+            let proxy = constellation_proxy.clone();
+            embedder_traits::extensions::set_extension_runtime_listener(Box::new(move || {
+                proxy.send(EmbedderToConstellationMessage::ExtensionRuntimeChanged)
+            }));
         }
 
         Servo(Rc::new(ServoInner {
@@ -1172,12 +1224,14 @@ impl Servo {
                 public_resource_threads.clone(),
                 private_resource_threads.clone(),
                 constellation_proxy.clone(),
+                containers.clone(),
             ))),
             site_data_manager: SiteDataManager::new(
                 public_resource_threads,
                 private_resource_threads,
                 public_storage_threads,
                 private_storage_threads,
+                containers,
             ),
             javascript_evaluator: Rc::new(RefCell::new(JavaScriptEvaluator::new(
                 constellation_proxy.clone(),
@@ -1391,6 +1445,7 @@ fn create_constellation(
     async_runtime: Box<dyn net_traits::AsyncRuntime>,
     public_storage_threads: StorageThreads,
     private_storage_threads: StorageThreads,
+    containers: Arc<servo_constellation::containers::Containers>,
 ) {
     // Global configuration options, parsed from the command line.
     let opts = opts::get();
@@ -1422,6 +1477,7 @@ fn create_constellation(
         private_resource_threads,
         public_storage_threads,
         private_storage_threads,
+        containers: Some(containers),
         time_profiler_chan,
         mem_profiler_chan,
         #[cfg(feature = "webxr")]
@@ -1490,6 +1546,8 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 /// Content process entry point.
 #[cfg(feature = "multiprocess")]
 pub fn run_content_process(token: String) {
+    servo_constellation::exit_when_parent_dies();
+
     let (unprivileged_content_sender, unprivileged_content_receiver) =
         ipc::channel::<UnprivilegedContent>().unwrap();
     let connection_bootstrap: IpcSender<IpcSender<UnprivilegedContent>> =
@@ -1502,16 +1560,17 @@ pub fn run_content_process(token: String) {
     opts::initialize_options(unprivileged_content.opts());
     prefs::set(unprivileged_content.prefs().clone());
 
-    // Enter the sandbox if necessary.
-    if opts::get().sandbox {
-        create_sandbox();
-    }
-
     let _js_engine_setup = script::init();
 
     match unprivileged_content {
-        UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
+        UnprivilegedContent::ScriptEventLoop(mut new_event_loop_info) => {
             media_platform::init();
+
+            // The media backend keeps initializing on its own thread: the sandbox lets it map
+            // the bundled GStreamer plugins and read (not write) the GStreamer registry.
+            if opts::get().sandbox {
+                create_sandbox();
+            }
 
             set_logger(
                 new_event_loop_info
@@ -1520,6 +1579,9 @@ pub fn run_content_process(token: String) {
                     .clone(),
             );
 
+            embedder_traits::extensions::set_extension_runtime(
+                new_event_loop_info.extension_runtime.take(),
+            );
             register_system_memory_reporter_for_event_loop(&new_event_loop_info);
 
             let (background_hang_monitor_register, background_hang_monitor_join_handle) =
@@ -1552,6 +1614,9 @@ pub fn run_content_process(token: String) {
             FetchThread::exit();
         },
         UnprivilegedContent::ServiceWorker(content) => {
+            if opts::get().sandbox {
+                create_sandbox();
+            }
             content.start::<ServiceWorkerManager>();
         },
     }
@@ -1559,6 +1624,7 @@ pub fn run_content_process(token: String) {
 
 #[cfg(all(
     feature = "multiprocess",
+    not(target_os = "macos"),
     not(target_os = "windows"),
     not(target_os = "ios"),
     not(target_os = "android"),
@@ -1574,15 +1640,23 @@ fn create_sandbox() {
         .expect("Failed to activate sandbox!");
 }
 
-#[cfg(any(
-    target_os = "windows",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "arm",
-    target_arch = "aarch64",
-    target_arch = "riscv32",
-    target_arch = "riscv64",
-    target_env = "ohos",
+#[cfg(all(feature = "multiprocess", target_os = "macos"))]
+fn create_sandbox() {
+    servo_constellation::activate_content_sandbox();
+}
+
+#[cfg(all(
+    not(target_os = "macos"),
+    any(
+        target_os = "windows",
+        target_os = "ios",
+        target_os = "android",
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_env = "ohos",
+    )
 ))]
 fn create_sandbox() {
     panic!("Sandboxing is not supported on Windows, iOS, ARM, RISC-V targets and android.");

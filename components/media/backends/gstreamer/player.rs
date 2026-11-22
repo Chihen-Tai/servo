@@ -192,6 +192,11 @@ impl PlayerInner {
 
         self.muted.set(muted);
         self.player.set_mute(muted);
+        // ponytail: media source pipelines feed audio through their own source and fail
+        // with a decode error without an audio chain; they release the device on pause.
+        if self.stream_type != StreamType::MediaSource {
+            set_audio_output(&self.player.pipeline(), !muted);
+        }
         Ok(())
     }
 
@@ -1342,5 +1347,28 @@ impl Drop for GStreamerPlayer {
             });
         let _ = rx_ack.recv();
         self.dispose_inner();
+    }
+}
+
+/// Drop (or restore) playbin's audio chain. A muted player otherwise keeps the audio
+/// device running with silence: the CoreAudio IO thread woke ~100 times a second per
+/// muted autoplay video (CNN's loops), paused or not. Firefox stops its audio stream for
+/// muted media and Chromium suspends a silent sink the same way. playsink reconfigures
+/// when the `audio` flag changes, which releases the device.
+fn set_audio_output(pipeline: &gstreamer::Element, enabled: bool) {
+    let flags = pipeline.property_value("flags");
+    let Some(class) = glib::FlagsClass::with_type(flags.type_()) else {
+        return;
+    };
+    let Some(builder) = class.builder_with_value(flags) else {
+        return;
+    };
+    let builder = if enabled {
+        builder.set_by_nick("audio")
+    } else {
+        builder.unset_by_nick("audio")
+    };
+    if let Some(flags) = builder.build() {
+        pipeline.set_property_from_value("flags", &flags);
     }
 }

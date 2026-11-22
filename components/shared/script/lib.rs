@@ -301,6 +301,8 @@ pub enum ScriptThreadMessage {
         Option<String>,
         Option<String>,
         Option<String>,
+        /// The storage key of the source document; only documents with the same one get it.
+        ImmutableOrigin,
     ),
     /// Report an error from a CSS parser for the given pipeline
     #[cfg(feature = "devtools")]
@@ -326,6 +328,8 @@ pub enum ScriptThreadMessage {
     SendImageKeysBatch(PipelineId, Vec<ImageKey>),
     /// Preferences were updated in the parent process.
     PreferencesUpdated(Vec<(String, PrefValue)>),
+    /// The extension registry changed in the parent process.
+    SetExtensionRuntime(Option<std::sync::Arc<embedder_traits::extensions::ExtensionRuntime>>),
     /// Notify the `ScriptThread` that the Servo renderer is no longer waiting on
     /// asynchronous image uploads for the given `Pipeline`. These are mainly used
     /// by canvas to perform uploads while the display list is being built.

@@ -46,6 +46,9 @@ impl ProtocolHandler for ServoProtocolHandler {
     ) -> Pin<Box<dyn Future<Output = Response> + Send>> {
         let url = request.current_url();
 
+        if let Some(response) = crate::content::load(request, url.path()) {
+            return response;
+        }
         match url.path() {
             "config" => ResourceProtocolHandler::response_for_path(
                 request,

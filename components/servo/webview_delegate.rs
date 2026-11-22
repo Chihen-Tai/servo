@@ -82,7 +82,7 @@ pub struct PermissionRequest {
 impl PermissionRequest {
     /// Get the [`PermissionFeature`] for which permission is being requested by page content.
     pub fn feature(&self) -> PermissionFeature {
-        self.requested_feature
+        self.requested_feature.clone()
     }
 
     /// Grant permission to the web content to access the requested feature.
@@ -280,6 +280,12 @@ impl DownloadRequest {
 
     pub fn mime_type(&self) -> Option<&str> {
         self.info.mime_type.as_deref()
+    }
+
+    /// Whether the server meant the response to be shown rather than saved (a navigation without
+    /// `Content-Disposition: attachment`), so the embedder may show it with its own viewer.
+    pub fn is_inline(&self) -> bool {
+        self.info.inline
     }
 
     /// The size announced by the server, if any.

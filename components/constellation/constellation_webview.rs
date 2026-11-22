@@ -29,6 +29,9 @@ pub(crate) struct ConstellationWebView {
     /// The [`WebViewId`] of this [`ConstellationWebView`].
     webview_id: WebViewId,
 
+    /// The container (contextual identity) of this `WebView`; 0 is the default one.
+    pub user_context_id: u32,
+
     /// The [`PipelineId`] of the currently active pipeline at the top level of this WebView.
     pub active_top_level_pipeline_id: Option<PipelineId>,
 
@@ -114,6 +117,7 @@ impl ConstellationWebView {
     ) -> Self {
         Self {
             webview_id,
+            user_context_id: 0,
             user_content_manager_id,
             active_top_level_pipeline_id: None,
             active_top_level_pipeline_epoch: Epoch::default(),

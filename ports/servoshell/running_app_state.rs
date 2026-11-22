@@ -226,7 +226,10 @@ impl WebViewCollection {
             return Some(saved.clone());
         }
         let webview = self.webviews.get(&id)?;
-        Some(SessionTab::new(&webview.url()?, webview.page_title()))
+        Some(
+            SessionTab::new(&webview.url()?, webview.page_title())
+                .in_container(webview.user_context_id()),
+        )
     }
 
     pub fn get(&self, id: WebViewId) -> Option<&WebView> {
@@ -365,6 +368,12 @@ pub(crate) enum UserInterfaceCommand {
     ReopenClosedTab,
     NewWindow(TopLevelWebViewCreationRequest),
     NewPrivateWindow,
+    /// Open a tab in a container (contextual identity), with the new tab page when no URL.
+    NewContainerTab(u32, Option<Url>),
+    /// Clear history since a time (microseconds since the epoch; 0 for everything), with the
+    /// cookies set since then; everything also clears site data and the cache. Every
+    /// container is included, private windows are not.
+    ClearRecentHistory(i64),
 }
 
 pub(crate) struct RunningAppState {
@@ -539,12 +548,13 @@ impl RunningAppState {
         platform_window: Rc<dyn PlatformWindow>,
         saved: &SessionWindow,
     ) {
-        let url = saved.tabs[saved.active]
+        let active = &saved.tabs[saved.active];
+        let url = active
             .url()
             .expect("Session::load only keeps tabs with valid URLs");
         let window = self.open_window(
             platform_window,
-            TopLevelWebViewCreationRequest::WithUrl(url),
+            TopLevelWebViewCreationRequest::InContainer(url, active.container),
             false,
         );
         window.webview_collection_mut().restore_tabs(saved);
@@ -772,7 +782,10 @@ impl RunningAppState {
             if matches!(result, Ok(JSValue::Boolean(false))) {
                 let saved = target
                     .url()
-                    .map(|url| SessionTab::new(&url, target.page_title()));
+                    .map(|url| {
+                        SessionTab::new(&url, target.page_title())
+                            .in_container(target.user_context_id())
+                    });
                 let Some(saved) = saved else {
                     collection.unload_state.remove(&id);
                     return;
@@ -903,7 +916,12 @@ impl RunningAppState {
         self.servo.spin_event_loop();
         self.downloads.after_spin(&self.windows.borrow());
 
-        let places_changed = crate::places::get().is_some_and(|places| places.take_changed());
+        let mut places_changed = crate::places::get().is_some_and(|places| places.take_changed());
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        {
+            places_changed |= crate::content::take_changed();
+            crate::content::import::apply_cookies(&self.servo);
+        }
         for window in self.windows.borrow().iter() {
             if places_changed {
                 window.set_needs_repaint();
@@ -1238,6 +1256,10 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn request_download(&self, webview: WebView, request: DownloadRequest) {
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        let Some(request) = crate::content::pdf::intercept(&webview, request) else {
+            return;
+        };
         let private = self.window_for_webview(&webview).is_private();
         self.downloads.accept(request, private);
     }
@@ -1258,6 +1280,7 @@ impl WebViewDelegate for RunningAppState {
         let platform_window = window.platform_window();
         let webview = request
             .builder(platform_window.rendering_context())
+            .user_context_id(parent_webview.user_context_id())
             .hidpi_scale_factor(platform_window.hidpi_scale_factor())
             .delegate(parent_webview.delegate())
             .build();
@@ -1275,6 +1298,8 @@ impl WebViewDelegate for RunningAppState {
         let webview_id = webview.id();
         #[cfg(not(any(target_os = "android", target_env = "ohos")))]
         crate::extensions::host::tab_removed(webview_id);
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::content::reader::forget(webview_id);
         self.pending_webdriver_events
             .borrow_mut()
             .retain(|_, (pending_webview_id, _)| *pending_webview_id != webview_id);
@@ -1304,6 +1329,8 @@ impl WebViewDelegate for RunningAppState {
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         #[cfg(not(any(target_os = "android", target_env = "ohos")))]
         crate::extensions::host::tab_updated(&webview, Some(status), false);
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::content::reader::load_status_changed(&webview, status);
         let window = self.window_for_webview(&webview);
         window.set_needs_update();
 
@@ -1431,6 +1458,10 @@ impl WebViewDelegate for RunningAppState {
 struct ServoShellServoDelegate(Rc<Downloads>);
 impl ServoDelegate for ServoShellServoDelegate {
     fn notify_download_update(&self, id: DownloadId, update: DownloadUpdate) {
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        if crate::content::pdf::update(id, &update) {
+            return;
+        }
         self.0.update(id, update);
     }
 

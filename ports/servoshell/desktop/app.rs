@@ -85,6 +85,13 @@ impl App {
         if let Some(path) = &self.servoshell_preferences.places_file {
             crate::places::init(path.clone(), self.waker.clone());
         }
+        crate::content::init(
+            self.servoshell_preferences
+                .places_file
+                .as_deref()
+                .and_then(std::path::Path::parent),
+            self.waker.clone(),
+        );
         let mut protocol_registry = ProtocolRegistry::default();
         let _ = protocol_registry.register(
             "urlinfo",
@@ -235,6 +242,7 @@ impl App {
             if let Some(places) = crate::places::get() {
                 places.shutdown();
             }
+            crate::content::pdf::shutdown();
             self.state = AppState::Teardown(state.clone());
             return false;
         }

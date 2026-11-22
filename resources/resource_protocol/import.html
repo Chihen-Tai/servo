@@ -1,0 +1,83 @@
+<!doctype html>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<!-- "Import browser data…", following Firefox's migration wizard. The page gets a secret token
+   - only when the user navigates to it; the import requests must carry it. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Import Browser Data</title>
+<link rel="stylesheet" href="resource:///preferences.css">
+<style>
+  body { display: block; max-width: 640px; margin: var(--page-space-block-start) auto; padding: 0 var(--space-xlarge); }
+  #sources label { display: block; }
+  #result { margin-top: var(--space-large); }
+</style>
+<script type="application/json" id="import-data"><!-- import data --></script>
+</head>
+<body>
+<h1>Import Browser Data</h1>
+<p class="description">Bookmarks, history and cookies are copied from the other browser's profile into Ferrate. The other browser can stay open.</p>
+<div class="group">
+  <h2>Import from</h2>
+  <div id="sources"><p class="description">Looking for other browsers…</p></div>
+</div>
+<div class="group">
+  <h2>Items to import</h2>
+  <label class="check"><input type="checkbox" id="bookmarks" checked>Bookmarks</label>
+  <label class="check"><input type="checkbox" id="history" checked>Browsing history</label>
+  <label class="check"><input type="checkbox" id="cookies">Cookies (Firefox only; Chrome encrypts its cookies)</label>
+  <p class="description">Passwords are not imported: Firefox and Chrome keep them encrypted with keys Ferrate cannot read.</p>
+</div>
+<div class="row">
+  <button id="import" disabled>Import</button>
+  <span class="status" id="result" role="status"></span>
+</div>
+<script>
+"use strict";
+const token = JSON.parse(document.getElementById("import-data").textContent).token;
+const $ = (id) => document.getElementById(id);
+const call = (path, params = {}) =>
+  fetch(`servo:${path}?${new URLSearchParams({ token, ...params })}`).then((response) => response.json());
+
+call("import-sources").then(({ sources, places, error }) => {
+  const list = $("sources");
+  list.textContent = "";
+  if (error || !places) {
+    list.innerHTML = '<p class="description"></p>';
+    list.firstChild.textContent = error || "This profile keeps no history (temporary storage), so there is nothing to import into.";
+    return;
+  }
+  if (!sources.length) {
+    list.innerHTML = '<p class="description">No Firefox or Chrome profiles were found.</p>';
+    return;
+  }
+  sources.forEach((source, index) => {
+    const label = document.createElement("label");
+    label.className = "check";
+    const input = document.createElement("input");
+    Object.assign(input, { type: "radio", name: "source", value: source.path, checked: index === 0 });
+    input.dataset.browser = source.browser;
+    label.append(input, source.name);
+    list.append(label);
+  });
+  $("import").disabled = false;
+});
+
+$("import").onclick = async () => {
+  const source = document.querySelector('input[name="source"]:checked');
+  const flag = (id) => ($(id).checked ? "1" : "0");
+  $("import").disabled = true;
+  $("result").textContent = "Importing…";
+  const result = await call("import-run", {
+    path: source.value, bookmarks: flag("bookmarks"), history: flag("history"), cookies: flag("cookies"),
+  }).catch((error) => ({ error: String(error) }));
+  $("import").disabled = false;
+  $("result").dataset.result = JSON.stringify(result);
+  $("result").textContent = result.error ? `Import failed: ${result.error}` :
+    `Imported ${result.bookmarks} bookmarks, ${result.history} pages (${result.visits} visits) and ${result.cookies} cookies.`;
+};
+</script>
+</body>
+</html>

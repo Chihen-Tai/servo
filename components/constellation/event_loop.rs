@@ -44,6 +44,8 @@ pub struct EventLoop {
     background_hang_monitor_sender: Option<GenericSender<BackgroundHangMonitorControlMsg>>,
     /// Whether this event loop uses the private resource and storage threads.
     is_private: bool,
+    /// The container whose resource and storage threads this event loop uses; 0 is none.
+    user_context_id: u32,
     /// The WebGPU thread of this event loop, started on first use.
     #[cfg(feature = "webgpu")]
     webgpu: RefCell<Option<WebGPU>>,
@@ -74,6 +76,7 @@ impl EventLoop {
     pub(crate) fn spawn<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
         constellation: &mut Constellation<STF, SWF>,
         is_private: bool,
+        user_context_id: u32,
     ) -> Result<Rc<Self>, SendError> {
         let (script_chan, script_port) =
             servo_base::generic_channel::channel().expect("Pipeline script chan");
@@ -82,15 +85,18 @@ impl EventLoop {
         let eventloop_waker = constellation.embedder_proxy.event_loop_waker.clone();
         let script_to_embedder_sender = ScriptToEmbedderChan::new(embedder_chan, eventloop_waker);
 
-        let resource_threads = if is_private {
-            constellation.private_resource_threads.clone()
+        let (resource_threads, storage_threads) = if is_private {
+            (
+                constellation.private_resource_threads.clone(),
+                constellation.private_storage_threads.clone(),
+            )
+        } else if user_context_id != 0 {
+            constellation.container_threads(user_context_id)
         } else {
-            constellation.public_resource_threads.clone()
-        };
-        let storage_threads = if is_private {
-            constellation.private_storage_threads.clone()
-        } else {
-            constellation.public_storage_threads.clone()
+            (
+                constellation.public_resource_threads.clone(),
+                constellation.public_storage_threads.clone(),
+            )
         };
 
         let event_loop_id = ScriptEventLoopId::new();
@@ -134,6 +140,7 @@ impl EventLoop {
         let mut event_loop = Self::spawn_in_thread(constellation, initial_script_state);
 
         event_loop.is_private = is_private;
+        event_loop.user_context_id = user_context_id;
         let event_loop = Rc::new(event_loop);
         constellation.add_event_loop(&event_loop);
         Ok(event_loop)
@@ -162,6 +169,7 @@ impl EventLoop {
             id,
             background_hang_monitor_sender: None,
             is_private: false,
+            user_context_id: 0,
             #[cfg(feature = "webgpu")]
             webgpu: Default::default(),
             dont_send_or_sync: PhantomData,
@@ -171,8 +179,13 @@ impl EventLoop {
     #[cfg(feature = "multiprocess")]
     fn spawn_in_process<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
         constellation: &mut Constellation<STF, SWF>,
-        initial_script_state: InitialScriptState,
+        mut initial_script_state: InitialScriptState,
     ) -> Result<Self, SendError> {
+        // The main process's GL context and display handles mean nothing in another process
+        // (GStreamer crashed dereferencing them on the first video); content processes decode
+        // video to CPU frames.
+        initial_script_state.player_context.context = media::GlContext::Unknown;
+        initial_script_state.player_context.display = media::NativeDisplay::Unknown;
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
 
@@ -189,6 +202,7 @@ impl EventLoop {
                 lifeline_sender,
                 opts: (*opts::get()).clone(),
                 prefs: Box::new(prefs::get().clone()),
+                extension_runtime: embedder_traits::extensions::extension_runtime(),
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
             }),
         )?;
@@ -203,6 +217,7 @@ impl EventLoop {
             id,
             background_hang_monitor_sender: Some(background_hand_monitor_sender),
             is_private: false,
+            user_context_id: 0,
             #[cfg(feature = "webgpu")]
             webgpu: Default::default(),
             dont_send_or_sync: PhantomData,
@@ -215,6 +230,10 @@ impl EventLoop {
 
     pub(crate) fn is_private(&self) -> bool {
         self.is_private
+    }
+
+    pub(crate) fn user_context_id(&self) -> u32 {
+        self.user_context_id
     }
 
     #[cfg(feature = "webgpu")]
@@ -261,6 +280,8 @@ pub struct NewScriptEventLoopProcessInfo {
     pub lifeline_sender: GenericSender<()>,
     pub opts: Opts,
     pub prefs: Box<Preferences>,
+    /// The extension registry of the main process (ADR-0015), installed before script starts.
+    pub extension_runtime: Option<std::sync::Arc<embedder_traits::extensions::ExtensionRuntime>>,
     /// The broken image icon data that is used to create an image to show in place of broken images.
     pub broken_image_icon_data: ResourceBytes,
 }

@@ -1,0 +1,56 @@
+<!doctype html>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<!-- Sync with a self-hosted Firefox Sync server. The page gets a secret token only when the user
+   - navigates to it; the sync requests must carry it. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Sync</title>
+<link rel="stylesheet" href="resource:///preferences.css">
+<style>
+  body { display: block; max-width: 640px; margin: var(--page-space-block-start) auto; padding: 0 var(--space-xlarge); }
+</style>
+<script type="application/json" id="sync-data"><!-- sync data --></script>
+</head>
+<body>
+<h1>Sync</h1>
+<p class="description">Ferrate syncs bookmarks and history with a Firefox Sync server you run yourself (syncstorage-rs and its token server). It does not connect to Mozilla's servers.</p>
+<div class="group">
+  <h2>Status</h2>
+  <p id="status" class="description">…</p>
+  <div class="row">
+    <button id="syncNow" disabled>Sync Now</button>
+    <span class="status" id="result" role="status"></span>
+  </div>
+</div>
+<div class="group">
+  <h2>Setup</h2>
+  <p class="description">Signing in with an account server is not available yet. Put the token server URL, an OAuth access token for the sync scope and the account's sync key (kB) in <code>sync.json</code> in the profile folder.</p>
+</div>
+<script>
+"use strict";
+const token = JSON.parse(document.getElementById("sync-data").textContent).token;
+const $ = (id) => document.getElementById(id);
+const call = (path) => fetch(`servo:${path}?${new URLSearchParams({ token })}`).then((response) => response.json());
+
+function show(status) {
+  $("syncNow").disabled = !status.configured;
+  const last = status.last_sync ? new Date(status.last_sync).toLocaleString() : "never";
+  $("status").textContent = status.configured ? `Server: ${status.server}. Last sync: ${last}.` : "Sync is not set up.";
+}
+call("sync-status").then(show);
+
+$("syncNow").onclick = async () => {
+  $("syncNow").disabled = true;
+  $("result").textContent = "Syncing…";
+  const result = await call("sync-run").catch((error) => ({ error: String(error) }));
+  $("result").dataset.result = JSON.stringify(result);
+  $("result").textContent = result.error ? `Sync failed: ${result.error}` :
+    `Received ${result.history_received} pages and ${result.bookmarks_received} bookmarks; sent ${result.history_sent} pages and ${result.bookmarks_sent} bookmarks.`;
+  call("sync-status").then(show);
+};
+</script>
+</body>
+</html>

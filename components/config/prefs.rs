@@ -205,6 +205,10 @@ pub struct Preferences {
     // feature: Permissions API | #31235 | Web/API/Permissions_API
     pub dom_permissions_enabled: bool,
     pub dom_permissions_testing_allowed_in_nonsecure_contexts: bool,
+    /// `document.hasStorageAccess()` / `requestStorageAccess()`.
+    pub dom_storage_access_enabled: bool,
+    /// Testing only: answer storage access prompts with "allow" without asking.
+    pub dom_storage_access_testing_auto_allow: bool,
     // feature: ResizeObserver | #39790 | Web/API/ResizeObserver
     pub dom_resize_observer_enabled: bool,
     // feature: Sanitizer API | #43948 | Web/API/HTML_Sanitizer_API
@@ -398,6 +402,14 @@ pub struct Preferences {
     pub network_global_privacy_control: bool,
     /// Upgrade http navigations to https; a failed upgrade shows an interstitial.
     pub network_https_only_enabled: bool,
+    /// Total Cookie Protection: cookies and storage of third-party contexts are keyed by the
+    /// top-level site.
+    pub network_cookie_partitioning_enabled: bool,
+    /// DNS over HTTPS (Firefox's `network.trr.mode`): 0 off, 2 DoH with fallback to the system
+    /// resolver, 3 DoH only.
+    pub network_trr_mode: i64,
+    /// The DoH resolver URL (RFC 8484 POST endpoint).
+    pub network_trr_uri: String,
     /// Realtime `AudioContext`s start only after user activation (Firefox/Chrome autoplay policy).
     pub media_autoplay_webaudio_requires_user_activation: bool,
     /// Audible media playback starts only after user activation (Firefox's default policy).
@@ -436,6 +448,10 @@ pub struct Preferences {
     /// least loaded existing event loop at this limit; multiprocess mode never merges sites.
     /// 0 means one per GiB of physical memory, at least four.
     pub process_model_max_event_loops: u64,
+    /// With multiprocess, the number of content processes after which a new site joins the
+    /// least loaded existing one (as Chrome's renderer process limit). 0: one process per site,
+    /// never shared.
+    pub process_model_max_content_processes: u64,
     /// Whether `WebView`s in different browsing context groups share the event loop of a site,
     /// instead of each group running its own.
     pub process_model_share_same_site_event_loops: bool,
@@ -456,12 +472,26 @@ pub struct Preferences {
     pub shell_homepage: String,
     /// The page opened in new tabs.
     pub shell_newtab_page: String,
+    /// Container tabs (contextual identities) in the tab and app menus.
+    pub shell_containers_enabled: bool,
     /// The page zoom of new tabs, in percent.
     pub shell_default_zoom_percent: i64,
     /// Unload background tabs hidden for this long. 0 disables it.
     pub shell_unload_tabs_after_seconds: i64,
     /// Unload background tabs while the footprint exceeds this. -1: 1/8 of RAM, 0: off.
     pub shell_tab_memory_budget_mb: i64,
+    /// Signed update manifest to check (see `ports/servoshell/desktop/update.rs`). Empty: never
+    /// check for updates.
+    pub shell_update_url: String,
+    /// The ed25519 key (base64, 32 bytes) update manifests must be signed with. Empty: the key
+    /// built in from `FERRATE_UPDATE_PUBLIC_KEY` at compile time.
+    pub shell_update_public_key: String,
+    /// Hours between update checks.
+    pub shell_update_interval_hours: i64,
+    /// Where web content runs, read at startup: "off" (in the browser process), "shared"
+    /// (sandboxed content processes shared by sites, `process_model_max_content_processes`,
+    /// 4 if unset) or "strict" (one sandboxed process per site). `-M` forces multiprocess.
+    pub shell_site_isolation: String,
     pub webgl_testing_context_creation_error: bool,
     /// Maximum number of workers for the main thread pool
     pub thread_pool_workers_max: u64,
@@ -542,6 +572,8 @@ impl Preferences {
             dom_offscreen_canvas_enabled: false,
             dom_permissions_enabled: false,
             dom_permissions_testing_allowed_in_nonsecure_contexts: false,
+            dom_storage_access_enabled: true,
+            dom_storage_access_testing_auto_allow: false,
             dom_resize_observer_enabled: true,
             dom_sanitizer_enabled: false,
             dom_script_asynch: false,
@@ -670,6 +702,9 @@ impl Preferences {
             network_content_blocking_strict: true,
             network_global_privacy_control: false,
             network_https_only_enabled: false,
+            network_cookie_partitioning_enabled: true,
+            network_trr_mode: 0,
+            network_trr_uri: String::new(),
             media_autoplay_webaudio_requires_user_activation: true,
             media_autoplay_audible_requires_user_activation: true,
             media_decoder_release_timeout_ms: 60_000,
@@ -688,6 +723,7 @@ impl Preferences {
             network_max_content_length: 5 * 1024 * 1024,
             perf_thread_boost_enabled: true,
             process_model_max_event_loops: 0,
+            process_model_max_content_processes: 0,
             process_model_share_same_site_event_loops: true,
             // Documents kept alive per WebView for instant back/forward. Firefox and Chrome cap
             // this at a handful across all tabs; every live document costs a full page of memory.
@@ -698,9 +734,14 @@ impl Preferences {
             shell_restore_session: true,
             shell_homepage: String::new(),
             shell_newtab_page: String::new(),
+            shell_containers_enabled: true,
             shell_default_zoom_percent: 100,
             shell_unload_tabs_after_seconds: 30 * 60,
             shell_tab_memory_budget_mb: -1,
+            shell_update_url: String::new(),
+            shell_update_public_key: String::new(),
+            shell_update_interval_hours: 24,
+            shell_site_isolation: String::new(),
             log_filter: String::new(),
             thread_pool_workers_max: 4,
             thread_pool_async_runtime_workers_max: 6,
@@ -734,6 +775,8 @@ impl Default for Preferences {
         preferences.shell_searchpage = "https://duckduckgo.com/html/?q=%s".into();
         preferences.shell_homepage = "servo:newtab".into();
         preferences.shell_newtab_page = "servo:newtab".into();
+        preferences.network_trr_uri = "https://cloudflare-dns.com/dns-query".into();
+        preferences.shell_site_isolation = "off".into();
         if let Ok(proxy_uri) = std::env::var("http_proxy").or_else(|_| std::env::var("HTTP_PROXY"))
         {
             preferences.network_http_proxy_uri = proxy_uri;

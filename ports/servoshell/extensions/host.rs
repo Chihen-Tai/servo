@@ -23,6 +23,24 @@ use super::{Extension, Extensions};
 use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
 use crate::window::{ServoShellWindow, TopLevelWebViewCreationRequest};
 
+/// The cookie store id of a container: "0" is the default store (as Chrome names it).
+fn store_id(container: u32) -> String {
+    if container == 0 { "0".into() } else { format!("container-{container}") }
+}
+
+fn container_from_store_id(id: &str) -> Option<u32> {
+    if id == "0" { return Some(0) }
+    id.strip_prefix("container-")?.parse().ok()
+}
+
+fn identity_json(c: &crate::desktop::containers::Container) -> Value {
+    let [r, g, b, _] = c.color.to_array();
+    json!({
+        "cookieStoreId": store_id(c.id), "name": c.name, "colorCode": format!("#{r:02x}{g:02x}{b:02x}"),
+        "color": c.color_name, "icon": c.icon_name, "iconUrl": "",
+    })
+}
+
 /// Event pages and service workers are suspended after this long without activity, as in
 /// Chrome.
 const IDLE_SUSPEND: Duration = Duration::from_secs(30);
@@ -993,7 +1011,7 @@ impl Host {
                 let url = super::with(|e| e.get(ext).and_then(|x| Some(format!("{}{}", x.base_url(), x.manifest.options_page.as_ref()?.trim_start_matches('/'))))).flatten();
                 match url {
                     Some(url) => {
-                        self.open_tab(&url, true);
+                        self.open_tab(&url, true, 0);
                         ok(Value::Null)
                     },
                     None => Some(Err("Could not create an options page.".into())),
@@ -1090,7 +1108,8 @@ impl Host {
             "tabs.create" => {
                 let props = arg(0);
                 let url = props["url"].as_str().map(|u| self.resolve_url(ext, u)).unwrap_or_else(|| crate::prefs::newtab_url().to_string());
-                match self.open_tab(&url, props["active"].as_bool().unwrap_or(true)) {
+                let container = props["cookieStoreId"].as_str().and_then(container_from_store_id).unwrap_or(0);
+                match self.open_tab(&url, props["active"].as_bool().unwrap_or(true), container) {
                     Some(webview) => ok(self.tab_json_for(webview)),
                     None => Some(Err("Could not create the tab".into())),
                 }
@@ -1129,7 +1148,7 @@ impl Host {
             },
             "tabs.duplicate" => {
                 let url = self.webview_for_tab(arg(0).as_i64().unwrap_or(-1)).and_then(|(_, w)| w.url());
-                match url.and_then(|url| self.open_tab(url.as_str(), true)) {
+                match url.and_then(|url| self.open_tab(url.as_str(), true, 0)) {
                     Some(webview) => ok(self.tab_json_for(webview)),
                     None => Some(Err("No such tab".into())),
                 }
@@ -1313,6 +1332,20 @@ impl Host {
             "webNavigation.getFrame" => ok(json!({"errorOccurred": false, "url": self.webview_for_tab(arg(0)["tabId"].as_i64().unwrap_or(-1)).and_then(|(_, w)| w.url()).map(|u| u.to_string()), "parentFrameId": -1, "frameId": 0})),
             "webNavigation.getAllFrames" => ok(json!([{"errorOccurred": false, "url": self.webview_for_tab(arg(0)["tabId"].as_i64().unwrap_or(-1)).and_then(|(_, w)| w.url()).map(|u| u.to_string()), "parentFrameId": -1, "frameId": 0, "processId": 0}])),
             "cookies.get" | "cookies.getAll" | "cookies.set" | "cookies.remove" => Some(self.cookies_call(ext, api, &arg(0))),
+            "cookies.getAllCookieStores" => ok(Value::Array(
+                std::iter::once(0).chain(crate::desktop::containers::CONTAINERS.iter().map(|c| c.id))
+                    .map(|id| json!({"id": store_id(id), "tabIds": []})).collect(),
+            )),
+            // Containers, as Firefox's contextualIdentities API (the four built-in ones, read-only).
+            "contextualIdentities.query" => ok(Value::Array(
+                crate::desktop::containers::CONTAINERS.iter()
+                    .filter(|c| arg(0)["name"].as_str().is_none_or(|name| name == c.name))
+                    .map(identity_json).collect(),
+            )),
+            "contextualIdentities.get" => match arg(0).as_str().and_then(container_from_store_id).and_then(crate::desktop::containers::container) {
+                Some(c) => ok(identity_json(c)),
+                None => Some(Err("Invalid contextual identity".into())),
+            },
             "offscreen.createDocument" => {
                 let url = self.resolve_url(ext, arg(0)["url"].as_str().unwrap_or_default());
                 if self.offscreen.borrow().contains_key(ext) {
@@ -1600,11 +1633,11 @@ impl Host {
         Url::parse(&base).and_then(|b| b.join(url)).map(|u| u.to_string()).unwrap_or_else(|_| url.to_owned())
     }
 
-    fn open_tab(&self, url: &str, active: bool) -> Option<WebViewId> {
+    fn open_tab(&self, url: &str, active: bool, container: u32) -> Option<WebViewId> {
         let app = self.app()?;
         let window = app.focused_window().or_else(|| app.windows().first().cloned())?;
         let url = Url::parse(url).ok()?;
-        let webview = window.create_toplevel_webview(app.clone(), TopLevelWebViewCreationRequest::WithUrl(url));
+        let webview = window.create_toplevel_webview(app.clone(), TopLevelWebViewCreationRequest::InContainer(url, container));
         if active {
             window.activate_webview(webview.id());
         }
@@ -1648,6 +1681,7 @@ impl Host {
             "autoDiscardable": true, "incognito": window.is_private(), "url": url, "pendingUrl": Value::Null, "title": title,
             "status": status, "width": size.width, "height": size.height, "groupId": -1, "openerTabId": Value::Null,
             "mutedInfo": {"muted": false}, "frozen": false, "lastAccessed": now_ms(),
+            "cookieStoreId": store_id(webview.map_or(0, |w| w.user_context_id())),
         })
     }
 
@@ -2107,6 +2141,13 @@ impl Host {
         let app = self.app().ok_or("no browser")?;
         let manager = app.servo().site_data_manager();
         let name = details["name"].as_str();
+        // Every container is a cookie store ("container-N"); "0" is the default one.
+        let store = match details["storeId"].as_str() {
+            None => 0,
+            Some(id) => container_from_store_id(id)
+                .filter(|id| *id == 0 || crate::desktop::containers::container(*id).is_some())
+                .ok_or_else(|| format!("Invalid cookie store id: \"{id}\""))?,
+        };
         let to_json = |c: &cookie::Cookie<'static>| {
             json!({
                 "name": c.name(), "value": c.value(),
@@ -2116,10 +2157,10 @@ impl Host {
                 "sameSite": match c.same_site() { Some(cookie::SameSite::Strict) => "strict", Some(cookie::SameSite::Lax) => "lax", Some(cookie::SameSite::None) => "no_restriction", None => "unspecified" },
                 "session": c.expires_datetime().is_none(),
                 "expirationDate": c.expires_datetime().map(|t| t.unix_timestamp() as f64),
-                "storeId": "0",
+                "storeId": store_id(store),
             })
         };
-        let cookies = || manager.cookies_for_url(url.clone(), servo::CookieSource::HTTP);
+        let cookies = || manager.cookies_for_url_in(store, url.clone(), servo::CookieSource::HTTP);
         match api {
             "cookies.get" => Ok(cookies().iter().find(|c| Some(c.name()) == name).map(to_json).unwrap_or(Value::Null)),
             "cookies.getAll" => Ok(Value::Array(cookies().iter().filter(|c| name.is_none_or(|n| n == c.name())).map(to_json).collect())),
@@ -2139,8 +2180,8 @@ impl Host {
                     _ => None,
                 });
                 if api == "cookies.remove" {
-                    manager.delete_cookie(url.clone(), cookie.name().to_owned());
-                    return Ok(json!({"url": url.as_str(), "name": cookie.name(), "storeId": "0"}));
+                    manager.delete_cookie_in(store, url.clone(), cookie.name().to_owned());
+                    return Ok(json!({"url": url.as_str(), "name": cookie.name(), "storeId": store_id(store)}));
                 }
                 if let Some(seconds) = details["expirationDate"].as_f64() {
                     if let Ok(time) = cookie::time::OffsetDateTime::from_unix_timestamp(seconds as i64) {
@@ -2148,7 +2189,7 @@ impl Host {
                     }
                 }
                 let result = to_json(&cookie);
-                manager.set_cookie_for_url(url.clone(), cookie, None);
+                manager.set_cookie_for_url_in(store, url.clone(), cookie);
                 Ok(result)
             },
         }
@@ -2178,7 +2219,7 @@ impl Host {
             "options" => {
                 let url = super::with(|e| e.get(&arg_str(0)).and_then(|x| Some(format!("{}{}", x.base_url(), x.manifest.options_page.as_ref()?.trim_start_matches('/'))))).flatten();
                 if let Some(url) = url {
-                    self.open_tab(&url, true);
+                    self.open_tab(&url, true, 0);
                 }
                 Some(Ok(Value::Null))
             },

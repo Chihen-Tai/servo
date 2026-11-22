@@ -295,7 +295,9 @@ interface ImageData {
 
   readonly attribute unsigned long width;
   readonly attribute unsigned long height;
-  [Throws] readonly attribute ImageDataArray data;
+  // Constant and infallible, so SpiderMonkey can hoist the getter out of pixel loops
+  // (Gecko: [Constant, StoreInSlot]).
+  [Constant] readonly attribute ImageDataArray data;
   readonly attribute ImageDataPixelFormat pixelFormat;
   readonly attribute PredefinedColorSpace colorSpace;
 };

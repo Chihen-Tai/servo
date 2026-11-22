@@ -50,11 +50,14 @@ pub fn main() {
         false => ServoShellEventLoop::headed(),
     };
 
+    let config_dir = opts.config_dir.clone();
+    crate::desktop::update::start(config_dir.as_deref(), &preferences);
     {
         let mut app = App::new(opts, preferences, servoshell_preferences, &event_loop);
         event_loop.run_app(&mut app);
     }
 
+    crate::desktop::update::install_staged(config_dir.as_deref());
     crate::platform::deinit(clean_shutdown)
 }
 

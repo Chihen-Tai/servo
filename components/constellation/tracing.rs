@@ -74,6 +74,7 @@ mod from_embedder {
                 Self::CreateMemoryReport(..) => target!("CreateMemoryReport"),
                 Self::SendImageKeysForPipeline(..) => target!("SendImageKeysForPipeline"),
                 Self::PreferencesUpdated(..) => target!("PreferencesUpdated"),
+                Self::ExtensionRuntimeChanged => target!("ExtensionRuntimeChanged"),
                 Self::NoLongerWaitingOnAsynchronousImageUpdates(..) => {
                     target!("NoLongerWaitingOnCanvas")
                 },
@@ -210,6 +211,7 @@ mod from_script {
                 },
                 Self::TriggerGarbageCollection => target!("TriggerGarbageCollection"),
                 Self::AcquireWakeLock(..) => target!("AcquireWakeLock"),
+                Self::ClearContainerData { .. } => target!("ClearContainerData"),
                 Self::ReleaseWakeLock(..) => target!("ReleaseWakeLock"),
                 Self::AddTupleToUpgradeInsecureNavigationsSet(..) => {
                     target!("AddTupleToUpgradeInsecureNavigationsSet")

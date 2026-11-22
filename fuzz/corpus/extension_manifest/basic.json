@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "version": "1.0",
+  "default_locale": "en",
+  "description": "Ferrate extension test fixture",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjBEuTUspBkgNwCTW/jHUHQz4xdR4OBpr6pDR2U+keyJsl6lz7mvJ1nTHNINkEsk63vwhI+V4QTP4aGggUv2q220qQ8C91HTZKpO68H0CXIOGtoNfdIV/SmLFSStlFxple5pOQjJojvlu6oAlSuL7tJfZxqR6KUGaViQsOIi2/hXviVDkHGkm0SCa9/5g2KaW87Kx23oKKglSWNJVfPoaRJujHly4WPsGZSParaGxyms5O8jFG2HFP3jS7ALC0D5WnS5gjo/V9MgPNILS6flW1YR+Vhw01aHmeV1oIyyp6TnroFj1wj33v0m2OXq9Pigd/+X33eQUYC/nA1CQZBBqpQIDAQAB",
+  "background": {"service_worker": "background.js"},
+  "permissions": ["storage", "declarativeNetRequest", "scripting", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "action": {"default_popup": "popup.html", "default_title": "Fixture"},
+  "content_scripts": [
+    {"matches": ["http://127.0.0.1/*"], "exclude_matches": ["http://127.0.0.1/*wake*"], "js": ["content.js"], "css": ["content.css"], "run_at": "document_start"},
+    {"matches": ["http://127.0.0.1/*"], "exclude_matches": ["http://127.0.0.1/*wake*"], "js": ["content_end.js"], "run_at": "document_end"},
+    {"matches": ["http://127.0.0.1/*"], "exclude_matches": ["http://127.0.0.1/*excluded*", "http://127.0.0.1/*wake*"], "js": ["content_idle.js"]},
+    {"matches": ["http://127.0.0.1/*frame.html*"], "js": ["content_frame.js"], "all_frames": true, "run_at": "document_start"}
+  ],
+  "declarative_net_request": {"rule_resources": [{"id": "rules", "enabled": true, "path": "rules.json"}]},
+  "web_accessible_resources": [{"resources": ["war.txt"], "matches": ["<all_urls>"]}]
+}

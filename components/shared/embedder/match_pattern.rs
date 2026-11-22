@@ -8,6 +8,7 @@
 //! ports in simplified form: `*` scheme, file-host handling, subdomain matching, and path
 //! matching against "path?query" with only `*` as a wildcard.
 
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 const ALL_URLS_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "ftp", "data", "file"];
@@ -16,7 +17,7 @@ const HOST_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "ftp", "file"];
 /// Schemes whose patterns have no host part: "urn:*", "data:*".
 const PATH_ONLY_SCHEMES: &[&str] = &["urn", "data"];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct MatchPattern {
     all_urls: bool,
     /// "*" or a concrete scheme.
@@ -206,7 +207,7 @@ fn glob(pattern: &str, s: &str, question_is_wildcard: bool) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UrlFilter {
     matches: Vec<MatchPattern>,
     exclude_matches: Vec<MatchPattern>,

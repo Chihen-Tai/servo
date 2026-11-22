@@ -537,6 +537,20 @@ impl WindowProxy {
             // Step 3. Let urlRecord be null.
             None
         };
+        // Ferrate: Firefox's opener heuristic for Total Cookie Protection. A third-party frame
+        // that opens its own site in a window after a click (a login popup) gets storage
+        // access on this top-level site, without a prompt.
+        if let (Some((top, own)), Some(url)) = (source_document.third_party_sites(), &url_record) &&
+            source_document.window().has_transient_activation() &&
+            net_traits::pub_domains::Site::from_origin(&url.origin()) == own
+        {
+            let _ = source_document
+                .window()
+                .as_global_scope()
+                .resource_threads()
+                .send(net_traits::CoreResourceMsg::GrantStorageAccess(top, own));
+            source_document.set_storage_access(true);
+        }
         // Step 5. If target is the empty string, then set target to "_blank".
         let non_empty_target = if target.is_empty() {
             DOMString::from_static("_blank")

@@ -321,6 +321,9 @@ pub struct DownloadInfo {
     pub suggested_filename: String,
     pub mime_type: Option<String>,
     pub expected_size: Option<u64>,
+    /// A navigation response the server meant to be shown (no `Content-Disposition:
+    /// attachment`, not `<a download>`), saved only because the engine cannot render its type.
+    pub inline: bool,
 }
 
 /// Progress and outcome of an accepted download.
@@ -588,6 +591,10 @@ pub enum EmbedderMsg {
     /// Request to stop a haptic effect on a connected gamepad.
     #[cfg(feature = "gamepad")]
     StopGamepadHapticEffect(WebViewId, usize, GenericCallback<bool>),
+    /// A page used the Gamepad API for the first time (`navigator.getGamepads()` or a
+    /// gamepad event listener), so the embedder should start watching for gamepads.
+    #[cfg(feature = "gamepad")]
+    GamepadsRequested(WebViewId),
     /// Request to display a notification.
     ShowNotification(Option<WebViewId>, Notification),
     /// A message from an extension context (extension page or content script) to the
@@ -707,7 +714,7 @@ pub enum MediaSessionEvent {
 }
 
 /// Enum with variants that match the DOM PermissionName enum
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum PermissionFeature {
     Geolocation,
     Notifications,
@@ -722,6 +729,12 @@ pub enum PermissionFeature {
     PersistentStorage,
     ScreenWakeLock(WakeLockType),
     Gamepad,
+    /// Storage Access API: the embedded site asking for its unpartitioned cookies and storage
+    /// on the page's top-level site.
+    StorageAccess {
+        embedded_site: String,
+        top_level_site: String,
+    },
 }
 
 /// Used to specify the kind of input method editor appropriate to edit a field.
@@ -1255,6 +1268,9 @@ pub struct NewWebViewDetails {
     /// Whether the `WebView` uses private browsing: separate, non-persistent network and storage
     /// state. Ignored for auxiliary `WebView`s, which inherit this from their opener.
     pub is_private: bool,
+    /// The container (contextual identity) of the `WebView`: 0 is the default one, others have
+    /// their own cookies, storage and HTTP cache. Ignored for private and auxiliary `WebView`s.
+    pub user_context_id: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

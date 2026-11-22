@@ -60,6 +60,9 @@ impl Drop for GamepadHapticEffectRequest {
 pub trait GamepadDelegate {
     /// Handle a request to play or stop a haptic effect on a connected gamepad.
     fn handle_haptic_effect_request(&self, _request: GamepadHapticEffectRequest) {}
+    /// A page used the Gamepad API for the first time. Embedders can start watching for
+    /// gamepads only now, as Gecko and Chromium do, instead of at startup.
+    fn gamepads_requested(&self) {}
 }
 
 pub(crate) struct DefaultGamepadDelegate;

@@ -351,8 +351,11 @@ impl ImageDataMethods<crate::DomTypeHolder> for ImageData {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-imagedata-data>
-    fn GetData(&self) -> Fallible<RootedTraceableBox<HeapUint8ClampedArray>> {
-        self.data.get_typed_array().map_err(|_| Error::JSFailed)
+    fn Data(&self) -> RootedTraceableBox<HeapUint8ClampedArray> {
+        // The stored object is always a Uint8ClampedArray (detaching its buffer keeps it one).
+        self.data
+            .get_typed_array()
+            .expect("ImageData holds a Uint8ClampedArray")
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-imagedata-pixelformat>

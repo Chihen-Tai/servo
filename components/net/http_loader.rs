@@ -126,6 +126,8 @@ pub enum HttpCacheEntryState {
 pub struct HttpState {
     pub hsts_list: RwLock<HstsList>,
     pub cookie_jar: RwLock<CookieStorage>,
+    /// Third-party cookie jars and storage access grants (Total Cookie Protection).
+    pub partitions: crate::partitioning::Partitions,
     pub http_cache: HttpCache,
     pub auth_cache: RwLock<AuthCache>,
     pub cors_cache: RwLock<CorsCache>,
@@ -157,6 +159,11 @@ impl HttpState {
                 path: path!["cookie storage", suffix],
                 kind: ReportKind::ExplicitJemallocHeapSize,
                 size: self.cookie_jar.read().size_of(ops),
+            },
+            Report {
+                path: path!["partitioned cookie storage", suffix],
+                kind: ReportKind::ExplicitJemallocHeapSize,
+                size: self.partitions.size_of(ops),
             },
         ]
     }
@@ -1587,10 +1594,11 @@ async fn http_network_or_cache_fetch(
         // Substep 1
         // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
         // XXXManishearth http_loader has block_cookies: support content blocking here too
+        let partitioned_jar = context.state.partitions.jar_for_request(&http_request);
         set_request_cookies(
             &current_url,
             &mut http_request.headers,
-            &context.state.cookie_jar,
+            partitioned_jar.as_deref().unwrap_or(&context.state.cookie_jar),
         );
         // Substep 2
         if !http_request.headers.contains_key(header::AUTHORIZATION) {
@@ -2537,7 +2545,12 @@ async fn http_network_fetch(
     // TODO this step isn't possible yet
     // Step 15
     if credentials_flag {
-        set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
+        let partitioned_jar = context.state.partitions.jar_for_request(request);
+        set_cookies_from_headers(
+            &url,
+            &response.headers,
+            partitioned_jar.as_deref().unwrap_or(&context.state.cookie_jar),
+        );
     }
     context
         .state

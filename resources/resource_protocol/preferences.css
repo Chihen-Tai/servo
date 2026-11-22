@@ -319,3 +319,16 @@ input[type="url"] {
     margin-inline-end: var(--space-xxlarge);
   }
 }
+
+.container-list span {
+  margin-inline-end: 12px;
+}
+.container-list span::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-inline-end: 4px;
+  border-radius: 50%;
+  background: var(--c);
+}

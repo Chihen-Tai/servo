@@ -652,7 +652,7 @@ impl Gui {
 
         let current_url_string = window
             .active_webview()
-            .and_then(|webview| Some(webview.url()?.to_string()));
+            .and_then(|webview| Some(crate::content::display_url(webview.url()?).to_string()));
         match current_url_string {
             Some(location) if location != self.location => {
                 self.location = location;
