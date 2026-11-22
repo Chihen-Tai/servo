@@ -300,7 +300,7 @@ impl HTMLImageElement {
             ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable {
                 image,
                 url,
-            }) => self.process_image_response(cx, ImageResponse::Loaded(image, url)),
+            }) => self.queue_cached_image_response(ImageResponse::Loaded(image, url)),
             ImageCacheResult::Available(ImageOrMetadataAvailable::MetadataAvailable(
                 metadata,
                 id,
@@ -316,9 +316,30 @@ impl HTMLImageElement {
                 self.register_image_cache_callback(id, ChangeType::Element);
             },
             ImageCacheResult::FailedToLoadOrDecode => {
-                self.process_image_response(cx, ImageResponse::FailedToLoadOrDecode)
+                self.queue_cached_image_response(ImageResponse::FailedToLoadOrDecode)
             },
         };
+    }
+
+    /// Process a response the image cache already holds (a decoded image or a failed load)
+    /// in a networking task, as for a fetched image. Firing load or error synchronously from
+    /// the microtask that runs "update the image data" let an error handler that points `src`
+    /// at another broken image loop inside one microtask checkpoint forever, so the page never
+    /// ran another task (stackoverflow.com, when rate-limited with 429s, froze this way).
+    fn queue_cached_image_response(&self, response: ImageResponse) {
+        let trusted_node = Trusted::new(self);
+        let generation = self.generation_id();
+        self.owner_global()
+            .task_manager()
+            .networking_task_source()
+            .queue(task!(process_cached_image_response: move |cx| {
+                let element = trusted_node.root();
+                // Ignore a response for a request that has since been replaced.
+                if generation != element.generation_id() {
+                    return;
+                }
+                element.process_image_response(cx, response);
+            }));
     }
 
     fn register_image_cache_callback(&self, id: PendingImageId, change_type: ChangeType) {
