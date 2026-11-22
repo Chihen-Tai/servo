@@ -32,4 +32,6 @@ pub use crate::event_loop::EventLoop;
 pub use crate::event_loop::NewScriptEventLoopProcessInfo;
 pub use crate::logging::{FromEmbedderLogger, FromScriptLogger};
 #[cfg(feature = "multiprocess")]
-pub use crate::sandboxing::{UnprivilegedContent, content_process_sandbox_profile};
+pub use crate::sandboxing::{
+    UnprivilegedContent, content_process_sandbox_profile, exit_when_parent_dies,
+};

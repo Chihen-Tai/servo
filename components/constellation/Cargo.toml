@@ -40,6 +40,7 @@ fonts = { workspace = true }
 ipc-channel = { workspace = true }
 keyboard-types = { workspace = true }
 layout_api = { workspace = true }
+libc = { workspace = true }
 log = { workspace = true }
 media = { workspace = true }
 net = { workspace = true }

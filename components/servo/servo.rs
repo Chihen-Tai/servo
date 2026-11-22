@@ -1489,6 +1489,8 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 /// Content process entry point.
 #[cfg(feature = "multiprocess")]
 pub fn run_content_process(token: String) {
+    servo_constellation::exit_when_parent_dies();
+
     let (unprivileged_content_sender, unprivileged_content_receiver) =
         ipc::channel::<UnprivilegedContent>().unwrap();
     let connection_bootstrap: IpcSender<IpcSender<UnprivilegedContent>> =

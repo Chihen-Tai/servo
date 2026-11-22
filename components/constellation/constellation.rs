@@ -3070,6 +3070,10 @@ where
             warn!("Exit private web storage thread failed ({:?})", e);
         }
 
+        #[cfg(feature = "multiprocess")]
+        self.process_manager
+            .shutdown(std::time::Duration::from_secs(2));
+
         debug!("Shutting-down IPC router thread in constellation.");
         ROUTER.shutdown();
 

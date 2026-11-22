@@ -49,6 +49,63 @@ impl UnprivilegedContent {
     }
 }
 
+/// Make this content process exit as soon as its parent (the main process) dies, even when the
+/// parent is SIGKILLed and never closes its IPC channels. Call before anything else.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn exit_when_parent_dies() {
+    let parent = unsafe { libc::getppid() };
+    if parent == 1 {
+        unsafe { libc::_exit(0) };
+    }
+    let kq = unsafe { libc::kqueue() };
+    if kq < 0 {
+        return log::error!("kqueue failed; content process will not notice parent death");
+    }
+    let change = libc::kevent {
+        ident: parent as usize,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    // Register before spawning the thread so that a parent dying in between is not missed:
+    // registering on an already-dead pid fails with ESRCH.
+    if unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+        unsafe { libc::_exit(0) };
+    }
+    let _ = std::thread::Builder::new()
+        .name("ParentWatch".into())
+        .spawn(move || {
+            let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+            loop {
+                let n = unsafe {
+                    libc::kevent(kq, std::ptr::null(), 0, &mut event, 1, std::ptr::null())
+                };
+                if n > 0 ||
+                    (n < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR))
+                {
+                    // _exit: the parent is gone, so there is nothing to flush or tell anyone.
+                    unsafe { libc::_exit(0) };
+                }
+            }
+        });
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn exit_when_parent_dies() {
+    let parent = unsafe { libc::getppid() };
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+    if unsafe { libc::getppid() } != parent || parent == 1 {
+        unsafe { libc::_exit(0) };
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn exit_when_parent_dies() {}
+
 /// Our content process sandbox profile on Mac. As restrictive as possible.
 #[cfg(target_os = "macos")]
 pub fn content_process_sandbox_profile() -> Profile {

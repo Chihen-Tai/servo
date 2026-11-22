@@ -8549,6 +8549,7 @@ dependencies = [
  "gaol",
  "ipc-channel",
  "keyboard-types",
+ "libc",
  "log",
  "parking_lot",
  "rand 0.10.3",
