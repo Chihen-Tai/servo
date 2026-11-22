@@ -465,7 +465,7 @@
       getAll: fn("cookies.getAll", (d) => [d || {}]),
       set: fn("cookies.set"),
       remove: fn("cookies.remove"),
-      getAllCookieStores: resolved([{ id: "0", tabIds: [] }]),
+      getAllCookieStores: fn("cookies.getAllCookieStores"),
       onChanged: event("cookies.onChanged"),
     };
     chrome.contextualIdentities = {

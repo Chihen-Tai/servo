@@ -524,11 +524,7 @@ pub(crate) fn perform(state: &Rc<RunningAppState>, action: Action) {
             Url::parse(url).expect("valid URL"),
         ))
     };
-    let clear_history = |since| {
-        if let Some(places) = places::get() {
-            places.clear_history(since);
-        }
-    };
+    let clear_history = |since| queue(UserInterfaceCommand::ClearRecentHistory(since));
     let now = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

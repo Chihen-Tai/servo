@@ -557,6 +557,20 @@ impl ServoShellWindow {
                         TopLevelWebViewCreationRequest::InContainer(url, container),
                     );
                 },
+                UserInterfaceCommand::ClearRecentHistory(since) => {
+                    if let Some(places) = crate::places::get() {
+                        places.clear_history(since);
+                    }
+                    let servo = state.servo();
+                    if since == 0 {
+                        servo.site_data_manager().clear_all_site_data();
+                        servo.network_manager().clear_cache();
+                    } else {
+                        servo.site_data_manager().clear_cookies_since(
+                            std::time::UNIX_EPOCH + std::time::Duration::from_micros(since as u64),
+                        );
+                    }
+                },
                 UserInterfaceCommand::NewPrivateWindow => {
                     let Some(create_platform_window) = create_platform_window else {
                         continue;

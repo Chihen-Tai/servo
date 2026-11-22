@@ -1122,7 +1122,9 @@ impl Servo {
         });
 
         let protocols = Arc::new(protocols);
-        let container_threads_factory: servo_constellation::ContainerThreadsFactory = {
+        let containers = servo_constellation::containers::Containers::new(
+            opts.config_dir.as_ref().map(|dir| dir.join("containers")),
+            {
             let devtools_sender = devtools_sender.clone();
             let time_profiler_chan = time_profiler_chan.clone();
             let mem_profiler_chan = mem_profiler_chan.clone();
@@ -1157,7 +1159,8 @@ impl Servo {
                     ),
                 )
             })
-        };
+            },
+        );
         let (public_resource_threads, private_resource_threads, async_runtime) =
             new_resource_threads(
                 devtools_sender.clone(),
@@ -1192,7 +1195,7 @@ impl Servo {
             async_runtime,
             public_storage_threads.clone(),
             private_storage_threads.clone(),
-            container_threads_factory,
+            containers.clone(),
         );
 
         net::connector::prewarm_tls();
@@ -1209,12 +1212,14 @@ impl Servo {
                 public_resource_threads.clone(),
                 private_resource_threads.clone(),
                 constellation_proxy.clone(),
+                containers.clone(),
             ))),
             site_data_manager: SiteDataManager::new(
                 public_resource_threads,
                 private_resource_threads,
                 public_storage_threads,
                 private_storage_threads,
+                containers,
             ),
             javascript_evaluator: Rc::new(RefCell::new(JavaScriptEvaluator::new(
                 constellation_proxy.clone(),
@@ -1427,7 +1432,7 @@ fn create_constellation(
     async_runtime: Box<dyn net_traits::AsyncRuntime>,
     public_storage_threads: StorageThreads,
     private_storage_threads: StorageThreads,
-    container_threads_factory: servo_constellation::ContainerThreadsFactory,
+    containers: Arc<servo_constellation::containers::Containers>,
 ) {
     // Global configuration options, parsed from the command line.
     let opts = opts::get();
@@ -1459,7 +1464,7 @@ fn create_constellation(
         private_resource_threads,
         public_storage_threads,
         private_storage_threads,
-        container_threads_factory: Some(container_threads_factory),
+        containers: Some(containers),
         time_profiler_chan,
         mem_profiler_chan,
         #[cfg(feature = "webxr")]

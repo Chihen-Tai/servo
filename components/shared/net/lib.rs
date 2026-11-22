@@ -642,6 +642,14 @@ impl ResourceThreads {
         let _ = receiver.recv();
     }
 
+    pub fn clear_cookies_since(&self, since: std::time::SystemTime) {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let _ = self
+            .core_thread
+            .send(CoreResourceMsg::DeleteCookiesSince(since, sender));
+        let _ = receiver.recv();
+    }
+
     pub fn delete_cookie(&self, url: ServoUrl, name: String) {
         let _ = self.core_thread.send(CoreResourceMsg::DeleteCookie(url, name));
     }
@@ -855,6 +863,8 @@ pub enum CoreResourceMsg {
     DeleteCookies(Option<ServoUrl>, Option<GenericSender<()>>),
     /// Delete all session cookies (cookies without an expiry or max-age).
     DeleteSessionCookies(GenericSender<()>),
+    /// Delete the cookies created since the given time, partitioned ones included.
+    DeleteCookiesSince(std::time::SystemTime, GenericSender<()>),
     DeleteCookie(ServoUrl, String),
     NewCookieListener(
         CookieStoreId,

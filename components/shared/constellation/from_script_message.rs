@@ -883,6 +883,9 @@ pub enum ScriptToConstellationMessage {
     /// aggregate lock count and notify the provider only when the count transitions from 0 to 1.
     /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-wake-lock>
     AcquireWakeLock(WakeLockType),
+    /// From the settings page: delete all cookies and site data (`site_data`) and/or the HTTP
+    /// cache (`cache`) of every container, running or not.
+    ClearContainerData { site_data: bool, cache: bool },
     /// Request to release a wake lock of the given type. The constellation will track the
     /// aggregate lock count and notify the provider only when the count transitions from N to 0.
     /// <https://w3c.github.io/screen-wake-lock/#dfn-release-wake-lock>
