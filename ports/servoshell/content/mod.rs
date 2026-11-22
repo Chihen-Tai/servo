@@ -9,6 +9,7 @@
 pub(crate) mod import;
 pub(crate) mod pdf;
 pub(crate) mod reader;
+pub(crate) mod sync;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -118,7 +119,11 @@ pub(crate) fn load(request: &Request, path: &str) -> Option<ResponseFuture> {
             "<!-- import data -->",
             script_json(&json!({"token": if navigation { token() } else { "" }})),
         )]),
-        "import-sources" | "import-run" if !authorized => {
+        "sync" => page(request, "sync.html", &[(
+            "<!-- sync data -->",
+            script_json(&json!({"token": if navigation { token() } else { "" }})),
+        )]),
+        "import-sources" | "import-run" | "sync-status" | "sync-run" if !authorized => {
             respond(request, ContentType::json(), br#"{"error":"forbidden"}"#.to_vec())
         },
         "import-sources" => json_response(request, async { import::sources() }),
@@ -126,6 +131,8 @@ pub(crate) fn load(request: &Request, path: &str) -> Option<ResponseFuture> {
             let options = import::Options::from_url(&url);
             json_response(request, import::run(options))
         },
+        "sync-status" => json_response(request, async { sync::status() }),
+        "sync-run" => json_response(request, sync::run()),
         _ => return None,
     })
 }

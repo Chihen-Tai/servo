@@ -79,6 +79,7 @@ pub(crate) fn location_bar_input_to_url(request: &str, searchpage: &str) -> Opti
         _ if request == "about:addons" => "servo:addons".into(),
         _ if request.starts_with("about:reader?") => request.replacen("about:", "servo:", 1),
         _ if request == "about:import" => "servo:import".into(),
+        _ if request == "about:sync" => "servo:sync".into(),
         _ => request.into(),
     };
     let request = mapped.as_str();
