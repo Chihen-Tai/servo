@@ -71,7 +71,7 @@ enum LCPCandidateType<'a> {
 /// One link in the chain of Container Timing roots that marks a point in the fragment
 /// tree, nearest first. The chain is passed down the stacking context tree build and the
 /// paint traversal,
-#[derive(Debug, MallocSizeOf)]
+#[derive(Debug, MallocSizeOf, PartialEq)]
 pub(crate) struct ContainerTimingRootChain {
     root: OpaqueNode,
     #[conditional_malloc_size_of]

@@ -82,6 +82,8 @@ mod paint_timing_handler;
 mod paint_traversal;
 mod painted_region;
 mod stacking_context;
+mod stacking_context_reuse;
+pub(crate) use stacking_context_reuse::{FragmentDataSnapshot, cached_paint_bounds, canonical_form};
 
 pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
 pub(crate) use paint_timing_handler::{
@@ -349,7 +351,7 @@ impl DisplayListBuilder<'_> {
 
         builder.add_all_spatial_nodes();
 
-        for clip in stacking_context_tree.clip_store.0.iter() {
+        for clip in stacking_context_tree.clip_store.clips.iter() {
             builder.add_clip_to_display_list(clip);
         }
 

@@ -74,6 +74,18 @@ pub(crate) struct BlockLevelLayoutInfo {
     pub block_margins_collapsed_with_children: CollapsedBlockMargins,
 }
 
+/// See [`BoxFragment::stacking_context_tree_data`].
+pub(crate) struct BoxFragmentStackingContextTreeData {
+    cumulative_parent_content_rect: PhysicalRect<Au>,
+    spatial_tree_node: Option<ScrollTreeNodeId>,
+    rare_data: Option<(
+        Option<ClipId>,
+        Option<ScrollTreeNodeId>,
+        Option<Box<PhysicalSides<AuOrAuto>>>,
+    )>,
+    paint_bounds: (u32, PhysicalRect<Au>),
+}
+
 #[derive(Clone, Default, MallocSizeOf)]
 pub(crate) struct BoxFragmentRareData {
     /// The resolved box insets if this box is `position: sticky`. These are calculated
@@ -297,6 +309,7 @@ impl BoxFragment {
     }
 
     pub(crate) fn clear_stacking_context_tree_traversal_data(&self) {
+        self.paint_bounds_generation.store(0, Ordering::Relaxed);
         if let Some(rare_data) = self.rare_data.get() {
             let mut rare_data = rare_data.borrow_mut();
             rare_data.generated_clip_id = None;
@@ -409,8 +422,9 @@ impl BoxFragment {
     /// A rectangle in the coordinates of [`Self::border_rect`] that contains everything
     /// this box and its descendants can paint, ink overflow included, as long as they share
     /// its coordinate space. The contents of a scroll container are clipped to it and not
-    /// included. Fragment geometry only changes in layout, after which a new stacking context
-    /// tree with a new `generation` is built, so the value is cached per generation.
+    /// included. The value is cached per stacking context tree `generation`, and dropped when
+    /// the stacking context tree is built for this fragment again: a fragment that is reused
+    /// without being visited has an unchanged subtree.
     pub(crate) fn paint_bounds(&self, generation: u32) -> PhysicalRect<Au> {
         if self.paint_bounds_generation.load(Ordering::Relaxed) == generation {
             return self.paint_bounds.get();
@@ -428,6 +442,51 @@ impl BoxFragment {
         self.paint_bounds_generation
             .store(generation, Ordering::Relaxed);
         bounds
+    }
+
+    /// The stacking context tree data stored on this fragment, to be put back with
+    /// [`Self::restore_stacking_context_tree_data`].
+    pub(crate) fn stacking_context_tree_data(&self) -> BoxFragmentStackingContextTreeData {
+        BoxFragmentStackingContextTreeData {
+            cumulative_parent_content_rect: self.cumulative_parent_content_rect.get(),
+            spatial_tree_node: self.spatial_tree_node.get(),
+            rare_data: self.rare_data.get().map(|rare_data| {
+                let rare_data = rare_data.borrow();
+                (
+                    rare_data.generated_clip_id,
+                    rare_data.generated_scroll_tree_node_id,
+                    rare_data.resolved_sticky_insets.clone(),
+                )
+            }),
+            paint_bounds: (
+                self.paint_bounds_generation.load(Ordering::Relaxed),
+                self.paint_bounds.get(),
+            ),
+        }
+    }
+
+    pub(crate) fn restore_stacking_context_tree_data(
+        &self,
+        data: BoxFragmentStackingContextTreeData,
+    ) {
+        self.cumulative_parent_content_rect
+            .set(data.cumulative_parent_content_rect);
+        self.spatial_tree_node.set(data.spatial_tree_node);
+        if data.rare_data.is_some() || self.rare_data.get().is_some() {
+            let (clip, node, sticky) = data.rare_data.unwrap_or_default();
+            let mut rare_data = self.ensure_rare_data();
+            rare_data.generated_clip_id = clip;
+            rare_data.generated_scroll_tree_node_id = node;
+            rare_data.resolved_sticky_insets = sticky;
+        }
+        self.paint_bounds.set(data.paint_bounds.1);
+        self.paint_bounds_generation
+            .store(data.paint_bounds.0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn cached_paint_bounds(&self, generation: u32) -> Option<PhysicalRect<Au>> {
+        (self.paint_bounds_generation.load(Ordering::Relaxed) == generation)
+            .then(|| self.paint_bounds.get())
     }
 
     pub(crate) fn padding_rect(&self) -> PhysicalRect<Au> {

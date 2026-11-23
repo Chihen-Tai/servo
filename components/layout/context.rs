@@ -68,6 +68,10 @@ pub(crate) struct LayoutContext<'a> {
     /// The largest ink overflow (in app units) of a style given to boxes that were kept,
     /// see `DisplayListCulling::slack`.
     pub restyled_ink_overflow: AtomicI32,
+
+    /// Elements whose damage was processed, with their flat tree ancestors: the fragments of
+    /// their boxes may have changed in place. See `StackingContextTree::rebuild`.
+    pub changed_nodes: Mutex<Vec<OpaqueNode>>,
 }
 
 impl LayoutContext<'_> {

@@ -106,6 +106,19 @@ pub(crate) fn compute_damage_and_rebuild_box_tree<'dom>(
         layout_roots,
     );
 
+    if !layout_context.changed_nodes.lock().is_empty() {
+        let mut changed_nodes = layout_context.changed_nodes.lock();
+        #[expect(unsafe_code)]
+        let mut maybe_parent_node = unsafe { dirty_root.dangerous_flat_tree_parent() };
+        while let Some(parent_node) = maybe_parent_node {
+            changed_nodes.push(parent_node.opaque());
+            #[expect(unsafe_code)]
+            {
+                maybe_parent_node = unsafe { parent_node.dangerous_flat_tree_parent() };
+            }
+        }
+    }
+
     // If there was no box tree at all at this point, a full box tree / fragment
     // tree layout is necessary and there is no point processing any other damage.
     if box_tree.is_none() {
@@ -206,7 +219,11 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
         dangerous_style_element.unset_dirty_descendants();
     };
 
+    let changed_nodes_before = layout_context.changed_nodes.lock().len();
     if is_display_none {
+        if !element_damage.is_empty() {
+            layout_context.changed_nodes.lock().push(node.opaque());
+        }
         node.unset_all_boxes();
         return element_damage | damage_from_parent;
     }
@@ -230,6 +247,13 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
         damage_for_children,
         layout_roots,
     );
+
+    {
+        let mut changed_nodes = layout_context.changed_nodes.lock();
+        if !element_damage.is_empty() || changed_nodes.len() > changed_nodes_before {
+            changed_nodes.push(node.opaque());
+        }
+    }
 
     // Apply the calculated damage to this element (perhaps triggering box tree layout),
     // and propagate resulting damage to ancestors.

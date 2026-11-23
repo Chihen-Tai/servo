@@ -1,0 +1,55 @@
+<!doctype html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>Stacking context tree parts are reused across layouts only while they are valid</title>
+<link rel="match" href="stacking-context-tree-reuse-ref.html">
+<style>
+body { margin: 0; }
+#cb { position: relative; width: 200px; height: 120px; background: #eee; }
+#static { padding: 10px; }
+.abs { position: absolute; right: 10px; bottom: 10px; width: 40px; height: 40px; background: green; }
+.clip { overflow: hidden; width: 100px; height: 30px; border-radius: 8px; background: teal; }
+.pos { position: relative; width: 60px; height: 40px; }
+#a { background: blue; z-index: 0; margin-top: -20px; left: 20px; }
+#b { background: orange; z-index: 1; }
+.moved { width: 40px; height: 20px; background: purple; }
+.sticky { position: sticky; top: 0; height: 20px; background: gold; }
+#tall { height: 10px; }
+</style>
+<div id="cb">
+  <div id="static">
+    <div class="clip"><div style="height: 60px; background: navy; width: 50px"></div></div>
+    <div class="abs"></div>
+  </div>
+</div>
+<div class="pos" id="b"></div>
+<div class="pos" id="a"></div>
+<div class="moved" id="moved"></div>
+<div style="height: 100px; overflow: auto">
+  <div class="sticky"></div>
+  <div id="tall"></div>
+  <div style="height: 200px"></div>
+</div>
+<script>
+// Each change below lays out again or rebuilds the stacking context tree while the
+// subtree of #static and the scroll container stay unchanged.
+function frame() { return new Promise(resolve => requestAnimationFrame(() => resolve())); }
+onload = async () => {
+  await frame();
+  await frame();
+  // The containing block of the hoisted .abs grows: #static is reused, .abs moves.
+  document.getElementById("cb").style.width = "300px";
+  await frame();
+  // A z-index change reorders stacking contexts outside any changed subtree.
+  document.getElementById("a").style.zIndex = "2";
+  await frame();
+  // A new transform reference frame.
+  document.getElementById("moved").style.transform = "translateX(30px)";
+  await frame();
+  // The scroll container's content grows below an unchanged sticky element.
+  document.getElementById("tall").style.height = "50px";
+  await frame();
+  document.documentElement.classList.remove("reftest-wait");
+};
+</script>
+</html>

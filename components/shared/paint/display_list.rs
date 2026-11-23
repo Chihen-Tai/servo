@@ -518,6 +518,39 @@ impl ScrollTree {
         }
     }
 
+    /// Turn a node into an inert identity reference frame, keeping its index, because the
+    /// content that created it is gone from a tree that is updated in place. Returns the
+    /// external id and offset of a scroll node, so that a replacement can take the offset over.
+    pub fn retire_node(&mut self, id: ScrollTreeNodeId) -> Option<(ExternalScrollId, LayoutVector2D)> {
+        let node = self.get_node_mut(id);
+        let offset = match &node.info {
+            SpatialTreeNodeInfo::Scroll(info) => Some((info.external_id, info.offset)),
+            _ => None,
+        };
+        node.info = SpatialTreeNodeInfo::ReferenceFrame(ReferenceFrameNodeInfo {
+            origin: Default::default(),
+            frame_origin_for_query: Default::default(),
+            transform_style: TransformStyle::Flat,
+            transform: FastLayoutTransform::identity(),
+            kind: ReferenceFrameKind::default(),
+        });
+        node.transformation_cache.set(None);
+        offset
+    }
+
+    /// Scroll the scroll node with the given id to `offset`, clamped to its scroll range.
+    pub fn restore_scroll_offset(&mut self, id: ScrollTreeNodeId, offset: LayoutVector2D) {
+        if let SpatialTreeNodeInfo::Scroll(info) = &mut self.get_node_mut(id).info {
+            info.scroll_to_offset(offset, ScrollType::Script);
+        }
+    }
+
+    /// Drop the cached transforms of nodes whose scroll offset changed and of their
+    /// descendants.
+    pub fn invalidate_changed_transforms(&self) {
+        self.invalidate_cached_transforms();
+    }
+
     /// Get a mutable reference to the node with the given index.
     pub fn get_node_mut(&mut self, id: ScrollTreeNodeId) -> &mut ScrollTreeNode {
         &mut self.nodes[id.index]

@@ -43,7 +43,7 @@ use profile_traits::time::{
     self as profile_time, TimerMetadata, TimerMetadataFrameType, TimerMetadataReflowType,
 };
 use profile_traits::{path, time_profile};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use script::HTML_INPUT_TYPE_SUBMIT_DEFAULT_VALUE;
 use script::layout_dom::{
     ServoDangerousStyleDocument, ServoDangerousStyleElement, ServoLayoutElement, ServoLayoutNode,
@@ -270,6 +270,10 @@ pub struct LayoutThread {
     /// The largest ink overflow of the styles given to kept boxes since the stacking context
     /// tree was built. See [`DisplayListCulling::slack`].
     restyled_ink_overflow: Cell<Au>,
+
+    /// Nodes whose fragments may have changed in place since the stacking context tree was
+    /// last built, with their flat tree ancestors. See [`StackingContextTree::rebuild`].
+    stacking_context_tree_dirty_nodes: RefCell<FxHashSet<OpaqueNode>>,
 
     /// If the last display list left out content, the scroll offsets it was built with and
     /// how far, in total, they may move before a new display list is needed.
@@ -921,6 +925,50 @@ impl Layout for LayoutThread {
 /// Restyles estimated to visit fewer elements than this run on the script thread.
 const SMALL_RESTYLE_ESTIMATE: usize = 256;
 
+/// Compare a stacking context tree built in place with a new one built from scratch and
+/// panic if they differ.
+fn verify_stacking_context_tree(
+    tree: &StackingContextTree,
+    fragment_tree: &FragmentTree,
+    viewport_details: ViewportDetails,
+    pipeline_id: webrender_api::PipelineId,
+    first_reflow: bool,
+    debug: &DiagnosticsLogging,
+) {
+    let rebuilt = crate::display_list::canonical_form(tree, fragment_tree);
+    let snapshot = crate::display_list::FragmentDataSnapshot::take(fragment_tree);
+    let paint_bounds = crate::display_list::cached_paint_bounds(fragment_tree, tree.paint_bounds_generation);
+    let mut fresh =
+        StackingContextTree::new(fragment_tree, viewport_details, pipeline_id, first_reflow, true, debug);
+    fresh
+        .paint_info
+        .scroll_tree
+        .set_all_scroll_offsets(&tree.paint_info.scroll_tree.scroll_offsets());
+    let built = crate::display_list::canonical_form(&fresh, fragment_tree);
+    if let Some(index) = (0..rebuilt.len().max(built.len()))
+        .find(|index| rebuilt.get(*index) != built.get(*index))
+    {
+        panic!(
+            "Stacking context tree built in place differs at line {index} of {}/{}:\n  in place: {:?}\n  new:      {:?}\nreuse: {:?}",
+            rebuilt.len(),
+            built.len(),
+            rebuilt.get(index),
+            built.get(index),
+            tree.reuse.statistics,
+        );
+    }
+    log::info!(
+        "Stacking context tree built in place matches a new one ({} lines, {:?})",
+        built.len(),
+        tree.reuse.statistics
+    );
+    for (fragment, cached) in paint_bounds {
+        let bounds = fragment.paint_bounds(fresh.paint_bounds_generation);
+        assert_eq!(cached, bounds, "Stale paint bounds for {:?}", fragment.base.tag);
+    }
+    snapshot.restore();
+}
+
 impl LayoutThread {
     fn new(config: LayoutConfig) -> LayoutThread {
         // Let webrender know about this pipeline by sending an empty display list.
@@ -1000,6 +1048,7 @@ impl LayoutThread {
             web_font_finished_loading_callback: Arc::new(web_font_finished_loading_callback)
                 as StylesheetWebFontLoadFinishedCallback,
             restyled_ink_overflow: Cell::new(Au::zero()),
+            stacking_context_tree_dirty_nodes: Default::default(),
             culled_display_list_scroll_offsets: Default::default(),
         }
     }
@@ -1526,6 +1575,7 @@ impl LayoutThread {
             parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
             restyled_ink_overflow: Default::default(),
+            changed_nodes: Default::default(),
         };
 
         let recalc_style_traversal = RecalcStyle::new(&layout_context);
@@ -1590,6 +1640,9 @@ impl LayoutThread {
             },
             None => damage_from_environment,
         };
+        self.stacking_context_tree_dirty_nodes
+            .borrow_mut()
+            .extend(layout_context.changed_nodes.lock().drain(..));
         self.restyled_ink_overflow.set(
             self.restyled_ink_overflow.get().max(Au(layout_context
                 .restyled_ink_overflow
@@ -1753,12 +1806,45 @@ impl LayoutThread {
         };
 
         let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
-        let old_scroll_offsets = stacking_context_tree
-            .as_ref()
-            .map(|tree| tree.paint_info.scroll_tree.scroll_offsets());
+        let dirty_nodes = std::mem::take(&mut *self.stacking_context_tree_dirty_nodes.borrow_mut());
 
         // This will be done during `StackingContextTree::new` below
         self.need_containing_block_calculation.set(false);
+
+        let first_reflow = !self.have_ever_generated_display_list.get();
+        if let Some(tree) = stacking_context_tree.as_mut() &&
+            pref!(layout_incremental_stacking_context_tree_enabled) &&
+            tree.rebuild(
+                fragment_tree,
+                viewport_details,
+                first_reflow,
+                dirty_nodes,
+                &self.debug,
+            )
+        {
+            if self.debug.is_enabled(DiagnosticsLoggingOption::ScrollTree) {
+                tree.paint_info.scroll_tree.debug_print();
+            }
+            log::debug!("Stacking context tree built in place: {:?}", tree.reuse.statistics);
+            if pref!(layout_incremental_stacking_context_tree_verify) {
+                verify_stacking_context_tree(
+                    tree,
+                    fragment_tree,
+                    viewport_details,
+                    self.id.into(),
+                    first_reflow,
+                    &self.debug,
+                );
+            }
+            self.restyled_ink_overflow.set(Au::zero());
+            self.need_new_stacking_context_tree.set(false);
+            assert!(self.need_new_display_list.get());
+            return true;
+        }
+
+        let old_scroll_offsets = stacking_context_tree
+            .as_ref()
+            .map(|tree| tree.paint_info.scroll_tree.scroll_offsets());
 
         // Build the StackingContextTree. This turns the `FragmentTree` into a
         // tree of fragments in CSS painting order and also creates all
@@ -1767,7 +1853,8 @@ impl LayoutThread {
             fragment_tree,
             viewport_details,
             self.id.into(),
-            !self.have_ever_generated_display_list.get(),
+            first_reflow,
+            pref!(layout_incremental_stacking_context_tree_enabled),
             &self.debug,
         );
 

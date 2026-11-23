@@ -352,6 +352,11 @@ pub struct Preferences {
     /// Leave content that is far outside the viewport (and the visible area of scroll
     /// containers) out of the display list, rebuilding it when scrolling moves too far.
     pub layout_display_list_culling_enabled: bool,
+    /// Build the stacking context tree again in place after a relayout, reusing the parts
+    /// of fragment subtrees that did not change.
+    pub layout_incremental_stacking_context_tree_enabled: bool,
+    /// Check every stacking context tree built in place against a new one (slow, for tests).
+    pub layout_incremental_stacking_context_tree_verify: bool,
     pub layout_threads: u64,
     /// The minimum number of parallelizable jobs required before turning on parallelism
     /// for a set of jobs.
@@ -689,6 +694,8 @@ impl Preferences {
             layout_css_writing_mode_enabled: false,
             layout_style_sharing_cache_enabled: true,
             layout_display_list_culling_enabled: true,
+            layout_incremental_stacking_context_tree_enabled: true,
+            layout_incremental_stacking_context_tree_verify: false,
             // TODO(mrobinson): This should likely be based on the number of processors.
             layout_threads: 3,
             layout_parallelism_job_count_minimum: 4,
