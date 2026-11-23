@@ -986,12 +986,18 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             return false;
         };
         let cull_rect = *cull_rect;
+        // Edges count, so that empty fragments next to visible ones are kept: they paint
+        // nothing, but are still visited (for instance for reflow statistics).
         let visible = |rect: PhysicalRect<Au>| {
-            rect.translate(state.origin.to_vector())
+            let rect = rect
+                .translate(state.origin.to_vector())
                 .inflate(self.cull_slack, self.cull_slack)
-                .to_webrender()
-                .intersection(&cull_rect)
-                .is_some()
+                .to_webrender();
+            !cull_rect.is_empty() &&
+                rect.min.x <= cull_rect.max.x &&
+                rect.max.x >= cull_rect.min.x &&
+                rect.min.y <= cull_rect.max.y &&
+                rect.max.y >= cull_rect.min.y
         };
         if visible(rect) || visible(paint_bounds(self.paint_bounds_generation)) {
             return false;
