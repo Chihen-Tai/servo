@@ -478,7 +478,7 @@ pub struct Preferences {
     pub shell_default_zoom_percent: i64,
     /// Unload background tabs hidden for this long. 0 disables it.
     pub shell_unload_tabs_after_seconds: i64,
-    /// Unload background tabs while the footprint exceeds this. -1: 1/8 of RAM, 0: off.
+    /// Unload background tabs while the footprint exceeds this. -1: 1/10 of RAM, 0: off.
     pub shell_tab_memory_budget_mb: i64,
     /// Signed update manifest to check (see `ports/servoshell/desktop/update.rs`). Empty: never
     /// check for updates.
