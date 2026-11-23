@@ -103,6 +103,11 @@ impl BaseRefreshDriver {
     pub(crate) fn wait_to_paint(&self) -> bool {
         !self.observers.borrow().is_empty() && self.waiting_for_frame.load(Ordering::Relaxed)
     }
+
+    /// Whether observers are waiting for a frame that has started but has not been painted.
+    pub(crate) fn frame_started(&self) -> bool {
+        !self.observers.borrow().is_empty() && !self.waiting_for_frame.load(Ordering::Relaxed)
+    }
 }
 
 /// A [`RefreshDriverObserver`] is an internal subscriber to frame start signals from the

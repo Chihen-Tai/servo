@@ -335,6 +335,20 @@ impl Painter {
             dynamic_properties_updated,
             scroll_offset_updates,
         );
+
+        // A display frame started while WebRender is still building the last animation frame,
+        // so there is nothing new to paint. Start the next animation frame anyway: script then
+        // works on frame N + 1 while WebRender builds frame N, instead of every frame costing
+        // script time plus WebRender time. As Gecko's refresh driver, which keeps ticking with
+        // up to two transactions pending, at most two frames are in flight.
+        if self.needs_repaint.get().is_empty() &&
+            self.has_pending_frames() &&
+            self.pending_frames.get() < 2 &&
+            self.refresh_driver.frame_started()
+        {
+            let refresh_driver = self.refresh_driver.clone();
+            refresh_driver.notify_will_paint(self);
+        }
     }
 
     #[track_caller]
