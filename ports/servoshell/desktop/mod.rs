@@ -8,6 +8,8 @@ mod accelerated_gl_media;
 pub(crate) mod app;
 pub(crate) mod cli;
 pub(crate) mod dialog;
+#[cfg(target_os = "macos")]
+mod display_link;
 mod downloads;
 pub(crate) mod event_loop;
 mod exit_signals;
