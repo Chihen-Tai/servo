@@ -92,6 +92,10 @@ pub(crate) struct Painter {
     /// The number of frames pending to receive from WebRender.
     pub(crate) pending_frames: Cell<usize>,
 
+    /// Whether a transaction was sent to WebRender since the scene builder was last flushed, so
+    /// that its hit tester may not reflect the latest display lists yet.
+    scene_may_be_stale: Cell<bool>,
+
     /// The [`BaseRefreshDriver`] which manages the painting of `WebView`s during animations.
     refresh_driver: Rc<BaseRefreshDriver>,
 
@@ -283,6 +287,7 @@ impl Painter {
             rendering_context,
             needs_repaint: Cell::default(),
             pending_frames: Default::default(),
+            scene_may_be_stale: Cell::default(),
             screenshot_taker: Default::default(),
             refresh_driver,
             animation_refresh_driver_observer,
@@ -640,6 +645,7 @@ impl Painter {
         let _ = self.rendering_context.make_current();
         self.webrender_api
             .send_transaction(self.webrender_document, transaction);
+        self.scene_may_be_stale.set(true);
     }
 
     /// Adds a reset operation that resets all dynamic properties in this WebRender instance,
@@ -1441,6 +1447,17 @@ impl Painter {
         webview_id: WebViewId,
         event: InputEventAndId,
     ) -> bool {
+        // Input is hit tested against WebRender's last built scene, and scene building is
+        // asynchronous: a display list sent a moment ago may not be in it yet. A press right
+        // after an iframe's first display list then hit the parent document's <iframe> box
+        // (a WebDriver click 3 ms after the frame loaded). Presses and releases are rare, so
+        // for them wait until the scene builder has caught up; moves and wheel events keep
+        // using the last scene, as in other browsers' compositors.
+        if self.scene_may_be_stale.get() && matches!(event.event, InputEvent::MouseButton(_)) {
+            self.webrender_api.flush_scene_builder();
+            self.scene_may_be_stale.set(false);
+        }
+
         self.webview_renderers
             .get_mut(&webview_id)
             .is_some_and(|webview_renderer| {

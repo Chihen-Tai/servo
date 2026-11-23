@@ -254,6 +254,9 @@ pub enum WebDriverScriptCommand {
         GenericSender<Result<BrowsingContextId, ErrorStatus>>,
     ),
     GetParentFrameId(GenericSender<Result<BrowsingContextId, ErrorStatus>>),
+    /// Reply once this document's pending rendering update (if any) has run and its display
+    /// list has been sent to Paint, so that input dispatched next is hit tested against it.
+    WaitForRenderingUpdate(GenericSender<()>),
     GetUrl(GenericSender<String>),
     GetPageSource(GenericSender<Result<String, ErrorStatus>>),
     IsEnabled(String, GenericSender<Result<bool, ErrorStatus>>),

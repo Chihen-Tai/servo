@@ -1032,9 +1032,53 @@ impl Handler {
         };
 
         // Step 3. Let x element and y element be the result of calculating the in-view center point of element.
-        match response? {
-            Some(point) => Ok(point),
-            None => Err(ErrorStatus::UnknownError),
+        let point = match response? {
+            Some(point) => point,
+            None => return Err(ErrorStatus::UnknownError),
+        };
+        self.wait_for_rendering_of_current_browsing_contexts();
+        Ok(point)
+    }
+
+    /// The point is computed from script's current layout, but the input is dispatched in the
+    /// top-level viewport and hit tested by Paint against the display lists it has. Wait until
+    /// the current browsing context and its ancestors have rendered their current layout: an
+    /// iframe that has just navigated is only reachable once its parent's display list names
+    /// its new pipeline (until then a click right after load went to the parent document).
+    fn wait_for_rendering_of_current_browsing_contexts(&self) {
+        const WAIT: Duration = Duration::from_millis(500);
+        let Ok(mut browsing_context_id) = self.browsing_context_id() else {
+            return;
+        };
+        loop {
+            let (sender, receiver) = generic_channel::channel().unwrap();
+            let command = WebDriverScriptCommand::WaitForRenderingUpdate(sender);
+            if self
+                .send_message_to_embedder(WebDriverCommandMsg::ScriptCommand(
+                    browsing_context_id,
+                    command,
+                ))
+                .is_err()
+            {
+                return;
+            }
+            let _ = receiver.try_recv_timeout(WAIT);
+
+            let (sender, receiver) = generic_channel::channel().unwrap();
+            let command = WebDriverScriptCommand::GetParentFrameId(sender);
+            if self
+                .send_message_to_embedder(WebDriverCommandMsg::ScriptCommand(
+                    browsing_context_id,
+                    command,
+                ))
+                .is_err()
+            {
+                return;
+            }
+            match receiver.try_recv_timeout(WAIT) {
+                Ok(Ok(parent)) => browsing_context_id = parent,
+                _ => return,
+            }
         }
     }
 

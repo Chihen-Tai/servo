@@ -294,6 +294,11 @@ pub struct ScriptThread {
     /// waits for its canvas images, so that the renderer will send the next animation tick.
     rendering_frame_in_flight: Cell<bool>,
 
+    /// WebDriver requests waiting for the next rendering update of a document
+    /// (`WebDriverScriptCommand::WaitForRenderingUpdate`).
+    #[no_trace]
+    webdriver_rendering_waiters: RefCell<Vec<(PipelineId, GenericSender<()>)>>,
+
     /// State that is common to `WebView`s to be shared with all of their `Pipeline`s. Each
     /// is stored as a `Weak` and pruned lazily so that there does not need to be any
     /// management when `WebView`s are closed.
@@ -995,6 +1000,7 @@ impl ScriptThread {
                     documents: DomRefCell::new(DocumentCollection::default()),
                     last_render_opportunity_time: Default::default(),
                     rendering_frame_in_flight: Default::default(),
+                    webdriver_rendering_waiters: Default::default(),
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
@@ -1301,6 +1307,15 @@ impl ScriptThread {
             if document.update_the_rendering(cx).0.needs_frame() {
                 painters_generating_frames.insert(document.webview_id().into());
             }
+            self.webdriver_rendering_waiters
+                .borrow_mut()
+                .retain(|(waiting_pipeline, reply)| {
+                    if waiting_pipeline != pipeline_id {
+                        return true;
+                    }
+                    let _ = reply.send(());
+                    false
+                });
 
             // > 23. For each doc of docs, process top layer removals given doc.
             document.overlay_handler().process_top_layer_removals(cx);
@@ -2764,6 +2779,22 @@ impl ScriptThread {
             },
             WebDriverScriptCommand::GetParentFrameId(reply) => {
                 webdriver_handlers::handle_get_parent_frame_id(&documents, pipeline_id, reply)
+            },
+            WebDriverScriptCommand::WaitForRenderingUpdate(reply) => {
+                // Documents that will not render soon (inactive, hidden, render-blocked) or
+                // have nothing to render answer at once; WebDriver also bounds the wait.
+                let waits = documents.find_document(pipeline_id).is_some_and(|document| {
+                    document.needs_rendering_update(cx.no_gc()) &&
+                        !document.is_render_blocked() &&
+                        !document.window().throttled()
+                });
+                if waits {
+                    self.webdriver_rendering_waiters
+                        .borrow_mut()
+                        .push((pipeline_id, reply));
+                } else {
+                    let _ = reply.send(());
+                }
             },
             WebDriverScriptCommand::GetBrowsingContextId(webdriver_frame_id, reply) => {
                 webdriver_handlers::handle_get_browsing_context_id(

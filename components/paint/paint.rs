@@ -15,7 +15,7 @@ use bitflags::bitflags;
 use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
 use embedder_traits::{
-    EventLoopWaker, InputEventAndId, InputEventId, InputEventResult, PipelineRect,
+    EventLoopWaker, InputEvent, InputEventAndId, InputEventId, InputEventResult, PipelineRect,
     ScreenshotCaptureError, Scroll, ShutdownState, ViewportDetails, WebViewPoint, WebViewRect,
 };
 use euclid::{Scale, Size2D};
@@ -870,6 +870,20 @@ impl Paint {
     pub fn notify_input_event(&self, webview_id: WebViewId, event: InputEventAndId) -> bool {
         if self.shutdown_state() != ShutdownState::NotShuttingDown {
             return false;
+        }
+        // A press is hit tested against the display lists Paint has handed to WebRender, but
+        // display lists that layout sent before the press may still be queued here: input
+        // reaches Paint directly from the embedder, ahead of the queue. Hand them over first
+        // (Painter::notify_input_event then waits for WebRender to build them).
+        if matches!(event.event, InputEvent::MouseButton(_)) {
+            let mut messages = Vec::new();
+            while let Ok(message) = self.paint_receiver.try_recv() {
+                match message {
+                    Ok(message) => messages.push(message),
+                    Err(error) => warn!("Router deserialization error: {error}. Ignoring this PaintMessage."),
+                }
+            }
+            self.handle_messages(messages);
         }
         self.painter_mut(webview_id.into())
             .notify_input_event(webview_id, event)
