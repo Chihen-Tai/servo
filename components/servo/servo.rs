@@ -1299,9 +1299,10 @@ impl Servo {
     }
 
     /// Tell Servo that the system is low on memory. Every script thread runs a shrinking
-    /// garbage collection, discarding JIT code, and free memory is returned to the operating
-    /// system.
+    /// garbage collection, discarding JIT code, WebRender drops its caches and render target
+    /// pools, and free memory is returned to the operating system.
     pub fn notify_memory_pressure(&self) {
+        self.0.paint.borrow().notify_memory_pressure();
         self.0
             .constellation_proxy
             .send(EmbedderToConstellationMessage::MemoryPressure);

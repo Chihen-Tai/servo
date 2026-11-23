@@ -615,29 +615,48 @@ impl Paint {
         self.remove_painter(painter_id);
     }
 
+    /// Make every WebRender instance drop its resource caches (rasterized glyphs, images,
+    /// cached render tasks and picture tiles) and its pooled render targets and upload buffers.
+    /// The next frame rebuilds what it needs.
+    pub fn notify_memory_pressure(&self) {
+        for painter in &self.painters {
+            painter.borrow().webrender_api.notify_memory_pressure();
+        }
+    }
+
     fn collect_memory_report(&self, sender: profile_traits::mem::ReportsChan) {
         let mut memory_report = MemoryReport::default();
         for painter in &self.painters {
             memory_report += painter.borrow().report_memory();
         }
 
-        let mut reports = vec![
-            Report {
-                path: path!["webrender", "fonts"],
-                kind: ReportKind::ExplicitJemallocHeapSize,
-                size: memory_report.fonts,
-            },
-            Report {
-                path: path!["webrender", "images"],
-                kind: ReportKind::ExplicitJemallocHeapSize,
-                size: memory_report.images,
-            },
-            Report {
-                path: path!["webrender", "display-list"],
-                kind: ReportKind::ExplicitJemallocHeapSize,
-                size: memory_report.display_list,
-            },
-        ];
+        let r = &memory_report;
+        let mut reports: Vec<_> = [
+            ("fonts", r.fonts + r.weak_fonts),
+            ("images", r.images),
+            ("display-list", r.display_list),
+            ("clip-stores", r.clip_stores),
+            ("hit-testers", r.hit_testers),
+            ("rasterized-blobs", r.rasterized_blobs),
+            ("shader-cache", r.shader_cache),
+            ("upload-staging", r.upload_staging_memory),
+            ("frame-allocator", r.frame_allocator + r.render_tasks),
+            ("gpu-vertex-data-textures", r.vertex_data_textures),
+            ("gpu-render-target-textures", r.render_target_textures + r.depth_target_textures),
+            ("gpu-picture-tile-textures", r.picture_tile_textures),
+            ("gpu-atlas-textures", r.atlas_textures),
+            ("gpu-standalone-textures", r.standalone_textures),
+            ("gpu-texture-cache-structures", r.texture_cache_structures),
+            ("gpu-upload-pbos-and-staging", r.texture_upload_pbos + r.upload_staging_textures),
+            ("gpu-swap-chain", r.swap_chain + r.render_texture_hosts),
+        ]
+        .into_iter()
+        .map(|(name, size)| Report {
+            path: path!["webrender", name],
+            kind: ReportKind::ExplicitJemallocHeapSize,
+            size,
+        })
+        .collect();
 
         perform_memory_report(|ops| {
             let scroll_trees_memory_usage = self

@@ -224,7 +224,7 @@ pub(crate) fn tab_memory_budget() -> Option<u64> {
     match servo::pref!(shell_tab_memory_budget_mb) {
         0 => None,
         megabytes if megabytes > 0 => Some(megabytes as u64 * 1024 * 1024),
-        _ => servo_allocator::physical_memory().map(|bytes| bytes / 8),
+        _ => servo_allocator::physical_memory().map(|bytes| bytes / 10),
     }
 }
 
@@ -570,7 +570,7 @@ struct CmdArgs {
     unload_tabs_after: Option<u64>,
 
     /// Unload least recently used background tabs while memory use exceeds this many MB
-    /// (default: 1/8 of physical memory, 0 disables).
+    /// (default: 1/10 of physical memory, 0 disables).
     #[bpaf(long, argument("MB"))]
     tab_memory_budget_mb: Option<u64>,
 

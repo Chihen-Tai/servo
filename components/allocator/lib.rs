@@ -42,12 +42,15 @@ pub use crate::platform::*;
 
 /// jemalloc options on macOS. jemalloc purges with MADV_FREE there, which does not lower the
 /// process footprint; with `retain:false` unused extents are unmapped instead, so freed memory
-/// (e.g. from a discarded page) actually leaves the footprint. Overridable with
-/// `_RJEM_MALLOC_CONF`.
+/// (e.g. from a discarded page) actually leaves the footprint. `narenas:4` instead of the
+/// default 4 per CPU (40 here): with ~200 threads spread over 40 arenas, every arena kept its
+/// own partly used slabs, about 300 MB in the 20-site run (heap active minus allocated);
+/// thread caches still serve most small allocations without touching an arena. Overridable
+/// with `_RJEM_MALLOC_CONF`.
 #[cfg(all(jemalloc_enabled, target_os = "macos"))]
 #[used]
 #[unsafe(export_name = "_rjem_malloc_conf")]
-pub static JEMALLOC_CONF: &u8 = &b"retain:false,muzzy_decay_ms:0\0"[0];
+pub static JEMALLOC_CONF: &u8 = &b"retain:false,muzzy_decay_ms:0,narenas:4\0"[0];
 
 /// Return free pages held by the allocators to the operating system.
 ///

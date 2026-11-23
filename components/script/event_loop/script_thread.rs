@@ -2095,6 +2095,7 @@ impl ScriptThread {
                     if document.window().throttled() {
                         document.window().image_cache().discard_decoded_images();
                     }
+                    document.window().as_global_scope().shrink_dedicated_workers_memory();
                 }
                 self.shrink_memory(cx)
             },
@@ -3038,8 +3039,12 @@ impl ScriptThread {
             if !discard_delay.is_zero() && hidden_for >= discard_delay {
                 window.image_cache().discard_decoded_images();
             }
-            if !shrink_delay.is_zero() && hidden_for >= shrink_delay {
-                shrink |= window.take_needs_hidden_shrink();
+            if !shrink_delay.is_zero() &&
+                hidden_for >= shrink_delay &&
+                window.take_needs_hidden_shrink()
+            {
+                window.as_global_scope().shrink_dedicated_workers_memory();
+                shrink = true;
             }
             if !freeze_delay.is_zero() && hidden_for >= freeze_delay {
                 window.freeze();

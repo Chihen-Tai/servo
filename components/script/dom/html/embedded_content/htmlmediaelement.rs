@@ -40,6 +40,7 @@ use servo_media::{ClientContextId, ServoMedia, SupportsMediaType};
 use servo_url::ServoUrl;
 use stylo_atoms::Atom;
 use uuid::Uuid;
+use webrender_api::ImageKey;
 
 use crate::dom::audio::audiotrack::AudioTrack;
 use crate::dom::audio::audiotracklist::AudioTrackList;
@@ -299,6 +300,12 @@ pub(crate) struct HTMLMediaElement {
     /// Bumped to cancel a scheduled release of the decoders of a paused player.
     decoder_release_generation: Cell<u32>,
     decoder_release_pending: Cell<bool>,
+    /// Silent video paused at the player level because its document is hidden; its
+    /// decoders are released like those of a paused player.
+    background_suspended: Cell<bool>,
+    /// The image key presented when the element was last marked for a new display list.
+    #[no_trace]
+    painted_frame_key: Cell<Option<ImageKey>>,
 }
 
 /// <https://html.spec.whatwg.org/multipage/#dom-media-networkstate>
@@ -472,6 +479,8 @@ impl HTMLMediaElement {
             media_source_playing: Cell::new(false),
             decoder_release_generation: Cell::new(0),
             decoder_release_pending: Cell::new(false),
+            background_suspended: Cell::new(false),
+            painted_frame_key: Cell::new(None),
         }
     }
 
@@ -550,7 +559,9 @@ impl HTMLMediaElement {
             delay,
             move |_cx, _global| {
                 let this = this.root();
-                if this.decoder_release_generation.get() != generation || !this.Paused() {
+                if this.decoder_release_generation.get() != generation ||
+                    !(this.Paused() || this.background_suspended.get())
+                {
                     return;
                 }
                 this.decoder_release_pending.set(false);
@@ -2621,19 +2632,31 @@ impl HTMLMediaElement {
             self.cancel_decoder_release();
             self.schedule_decoder_release();
         }
+        if !suspended && self.background_suspended.replace(false) {
+            self.cancel_decoder_release();
+        }
         let audible = !self.Muted() && self.volume.get() > 0.0 && self.has_audio_track();
         if !audible {
             if self.Paused() {
                 return;
             }
-            let player = player.lock().unwrap();
-            let result = if suspended {
-                player.pause()
-            } else {
-                player.play()
+            let result = {
+                let player = player.lock().unwrap();
+                if suspended {
+                    player.pause()
+                } else {
+                    player.play()
+                }
             };
             if let Err(error) = result {
                 warn!("Could not suspend background video: {error:?}");
+            }
+            if suspended {
+                // Like a paused player in a hidden document, give the decoders back; showing
+                // the document plays again, which rebuilds the pipeline at this position.
+                self.background_suspended.set(true);
+                self.cancel_decoder_release();
+                self.schedule_decoder_release();
             }
             return;
         }
@@ -3091,18 +3114,29 @@ impl HTMLMediaElement {
             return;
         }
 
-        if let Some(frame) = self.video_renderer.lock().unwrap().current_frame() {
+        let current_frame = self.video_renderer.lock().unwrap().current_frame();
+        if let Some(frame) = current_frame {
             if video_element.set_natural_dimensions(
                 no_gc,
                 Some(frame.width as u32),
                 Some(frame.height as u32),
             ) {
                 self.queue_media_element_task_to_fire_event(atom!("resize"));
-            } else {
-                // If the natural dimensions have not been changed, the node should be marked as
-                // damaged to force a repaint with the new frame contents.
+            } else if self.painted_frame_key.get() !=
+                self.get_current_frame_to_present()
+                    .map(|frame| frame.image_key)
+            {
+                // A new image key (or a poster/video switch) needs a new display list.
                 self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+            } else {
+                // New contents under the image key the display list already shows only need
+                // a new WebRender frame, not a reflow (like Gecko's ImageContainer).
+                self.owner_document().set_has_pending_video_frame_update();
             }
+            self.painted_frame_key.set(
+                self.get_current_frame_to_present()
+                    .map(|frame| frame.image_key),
+            );
         }
     }
 
