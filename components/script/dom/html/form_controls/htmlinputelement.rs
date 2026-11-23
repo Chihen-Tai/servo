@@ -147,6 +147,9 @@ pub(crate) struct HTMLInputElement {
 
     /// <https://w3c.github.io/selection-api/#dfn-has-scheduled-selectionchange-event>
     has_scheduled_selectionchange_event: Cell<bool>,
+
+    /// The parser is appending this new input's attributes (see [`Self::set_parser_creating`]).
+    parser_creating: Cell<bool>,
 }
 
 #[derive(JSTraceable)]
@@ -189,6 +192,7 @@ impl HTMLInputElement {
             checkedness: Cell::new(false),
             checked_changed: Cell::new(false),
             indeterminateness: Cell::new(false),
+            parser_creating: Cell::new(false),
             maxlength: Cell::new(DEFAULT_MAX_LENGTH),
             minlength: Cell::new(DEFAULT_MIN_LENGTH),
             size: Cell::new(DEFAULT_INPUT_SIZE),
@@ -2138,6 +2142,41 @@ impl HTMLInputElement {
     /// > content attribute and false if it does not, empty the list of selected files, and
     /// > then invoke the value sanitization algorithm, if the type attribute's current
     /// > state defines one.
+    /// Called by the parser before it appends the attributes of a new input, which it resets
+    /// afterwards: until [`Self::done_creating`], changes of `type` and `value` only record
+    /// the new type, and leave the value, the length limits and the element states to
+    /// `done_creating` and the reset (Gecko's `HTMLInputElement::DoneCreatingElement`).
+    pub(crate) fn set_parser_creating(&self) {
+        self.parser_creating.set(true);
+    }
+
+    /// See [`Self::set_parser_creating`]. The caller resets the input next, which validates
+    /// the value.
+    pub(crate) fn done_creating(&self, cx: &mut JSContext) {
+        if !self.parser_creating.replace(false) {
+            return;
+        }
+        {
+            let mut value = self.DefaultValue();
+            self.sanitize_value(&mut value);
+            let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
+            text_input.set_content(value);
+            if self.does_minmaxlength_apply() {
+                text_input.set_min_length(self.MinLength().to_u32().map(Utf16CodeUnits));
+                text_input.set_max_length(self.MaxLength().to_u32().map(Utf16CodeUnits));
+            } else {
+                text_input.set_min_length(None);
+                text_input.set_max_length(None);
+            }
+        }
+        self.update_placeholder_shown_state(cx.no_gc());
+        self.update_placeholder_contents(cx);
+        self.update_checked_state(cx.no_gc());
+        self.update_indeterminate_state(cx.no_gc());
+        self.update_default_state_indirectly(cx.no_gc());
+        self.update_required_and_optional_state(cx.no_gc());
+    }
+
     pub(crate) fn reset(&self, cx: &mut JSContext) {
         self.set_user_validity(cx.no_gc(), false);
         self.value_dirty.set(false);
@@ -2579,6 +2618,34 @@ impl VirtualMethods for HTMLInputElement {
                             return;
                         }
 
+                        if self.parser_creating.get() &&
+                            element.has_attribute(&local_name!("value"))
+                        {
+                            // Step 1 may copy the value to the `value` attribute: give the input
+                            // the value it would have had, and take the full path from here on.
+                            self.parser_creating.set(false);
+                            let mut value = self.DefaultValue();
+                            self.sanitize_value(&mut value);
+                            self.text_input
+                                .safe_borrow_mut(cx.no_gc())
+                                .set_content(value);
+                        }
+                        if self.parser_creating.get() {
+                            // A new input without a `value` attribute has an empty, clean value,
+                            // so steps 1 to 4 and 6 have nothing to do before the parser resets
+                            // it; `done_creating` updates the states below once all attributes
+                            // are set.
+                            *self.input_type.safe_borrow_mut(cx.no_gc()) =
+                                InputType::new_from_atom(attr.value().as_atom());
+                            self.is_textual_or_password
+                                .set(self.input_type().is_textual_or_password());
+                            let read_write = self.input_type().is_textual() &&
+                                !(self.ReadOnly() || element.disabled_state());
+                            element.set_read_write_state(cx.no_gc(), read_write);
+                            self.input_type().as_specific().signal_type_change(cx, self);
+                            return;
+                        }
+
                         let (old_value_mode, old_idl_value) = (self.value_mode(), self.Value());
                         let previously_selectable = self.selection_api_applies();
 
@@ -2679,6 +2746,9 @@ impl VirtualMethods for HTMLInputElement {
                 }
                 self.update_required_and_optional_state(cx.no_gc());
             },
+            // The parser resets a new input right after setting its attributes, which sets the
+            // value from this attribute.
+            local_name!("value") if self.parser_creating.get() => {},
             local_name!("value") if !self.value_dirty.get() => {
                 // This is only run when the `value` or `defaultValue` attribute is set. It
                 // has a different behavior than `SetValue` which is triggered by setting the

@@ -82,6 +82,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::document_metadata::processingoptions::{
     LinkHeader, LinkProcessingPhase, extract_links_from_headers, process_link_headers,
 };
+use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::dom::html::htmlformelement::{FormControlElementHelpers, HTMLFormElement};
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult};
@@ -2286,9 +2287,20 @@ pub(crate) fn create_element_for_token(
     let element = Element::create(cx, name, is, document, creator, creation_mode, None);
 
     // Step 11. Append each attribute in the given token to element.
+    // An input is reset in step 14, so it can skip the value updates of its attribute changes;
+    // not when custom element reactions could run script in between.
+    let input = element
+        .downcast::<HTMLInputElement>()
+        .filter(|_| !will_execute_script);
+    if let Some(input) = input {
+        input.set_parser_creating();
+    }
     element.attrs().reserve_exact(attrs.len());
     for attr in attrs {
         element.set_attribute_from_parser(cx, attr.name, attr.value);
+    }
+    if let Some(input) = input {
+        input.done_creating(cx);
     }
 
     // Record if the tokenizer saw duplicate attributes on this element,
