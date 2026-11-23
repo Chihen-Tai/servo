@@ -441,11 +441,11 @@ details[open]::details-content {
 }
 
 /*
- * Until servo supports svg properly, make sure to at least prevent svg
- * children from being layed out and rendered like usual html.
- * https://github.com/servo/servo/issues/10646
+ * The children of <svg> are not laid out: <svg> is a replaced element, painted from a
+ * serialization of its subtree that carries their computed style. They are styled, so
+ * that CSS applies to them; the never-rendered containers are not.
  */
-svg > * {
+clipPath, defs, linearGradient, marker, mask, pattern, radialGradient, symbol {
   display: none;
 }
 
