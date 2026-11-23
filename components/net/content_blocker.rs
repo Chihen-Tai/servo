@@ -24,8 +24,8 @@ use crate::async_runtime::spawn_task;
 use crate::connector::ServoClient;
 
 /// Bump when list selection or conversion changes, to invalidate cached engines.
-const ENGINE_FILE: &str = "engine-v2.dat";
-const STANDARD_ENGINE_FILE: &str = "engine-standard-v1.dat";
+const ENGINE_FILE: &str = "engine-v3.dat";
+const STANDARD_ENGINE_FILE: &str = "engine-standard-v2.dat";
 const MAX_LIST_AGE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 
 /// (file name, url). Disconnect is converted to ABP syntax by [`disconnect_to_abp`].
@@ -279,7 +279,17 @@ fn disconnect_to_abp(json: &str, categories_to_block: &[&str]) -> Option<String>
                     .flatten()
                     .filter_map(|d| d.as_str())
                     .collect();
-                let exempt = domains
+                // The entity's own site (the key, e.g. "https://bilibili.com") is often not among
+                // its tracker domains (["s1.hdslb.com"]); without it the site's own CDN is blocked.
+                let mut exempt_domains: Vec<String> = domains.iter().map(|d| d.to_string()).collect();
+                for site in sites.keys().filter_map(|site| url::Url::parse(site).ok()) {
+                    let Some(host) = site.host_str() else { continue };
+                    let host = host.strip_prefix("www.").unwrap_or(host).to_owned();
+                    if !exempt_domains.contains(&host) {
+                        exempt_domains.push(host);
+                    }
+                }
+                let exempt = exempt_domains
                     .iter()
                     .map(|d| format!("~{d}"))
                     .collect::<Vec<_>>()
@@ -389,5 +399,12 @@ mod tests {
             "https://ad.doubleclick.net/x.js",
             "https://www.google.com/"
         ));
+    }
+
+    #[test]
+    fn disconnect_conversion_exempts_entity_site() {
+        let json = r#"{"categories":{"FingerprintingInvasive":[{"Bilibili":{"https://bilibili.com":["s1.hdslb.com"]}}]}}"#;
+        let rules = disconnect_to_abp(json, DISCONNECT_CATEGORIES).unwrap();
+        assert!(rules.contains("||s1.hdslb.com^$third-party,domain=~s1.hdslb.com|~bilibili.com"));
     }
 }
