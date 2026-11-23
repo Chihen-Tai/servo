@@ -147,10 +147,11 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
             "Media Source Extensions are not supported".into(),
         ))
     }
-    /// Frees the decoders and the audio device of a paused player. Playback resumes
-    /// from the same position on the next `play()`.
-    fn release_decoders(&self) -> Result<(), PlayerError> {
-        Ok(())
+    /// Frees the decoders and the audio device of a paused player and returns whether it
+    /// did. Playback resumes from the same position on the next `play()` or `seek()`; a
+    /// fetched stream must then be pushed again from its start.
+    fn release_decoders(&self) -> Result<bool, PlayerError> {
+        Ok(false)
     }
     /// Video frames presented and dropped (late) by the video sink, for
     /// `getVideoPlaybackQuality()`.
