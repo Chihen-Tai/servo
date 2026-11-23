@@ -545,6 +545,15 @@ impl HeadedWindow {
         }
     }
 
+    /// egui and the page share winit's IME switch. When focus moves from the location bar to a
+    /// page field, egui turns IME off on its next frame, after the page turned it on, and keys then
+    /// bypass the input method (Zhuyin, Pinyin, ...). Re-assert it while a page field owns the IME.
+    fn keep_page_ime_allowed(&self, gui: &Gui) {
+        if self.visible_input_method.get().is_some() && !gui.text_edit_focused() {
+            self.winit_window.set_ime_allowed(true);
+        }
+    }
+
     fn show_ime(&self, control_id: EmbedderControlId, input_method: InputMethodControl) {
         self.visible_input_method.set(Some(control_id));
 
@@ -634,6 +643,7 @@ impl HeadedWindow {
             let mut gui = self.gui.borrow_mut();
             gui.update(&state, &window, self);
             gui.paint(&self.winit_window);
+            self.keep_page_ime_allowed(&gui);
         }
 
         if let WindowEvent::CursorMoved { position, .. } = event {
@@ -748,7 +758,10 @@ impl HeadedWindow {
                 window.queue_user_interface_command(UserInterfaceCommand::Back);
                 consumed = true;
             },
-            WindowEvent::KeyboardInput { .. } if self.gui.borrow().webview_widget_focused() => {
+            // IME events (Zhuyin, Pinyin, ...) follow keyboard focus too: egui reports any focused
+            // widget, including the webview widget, as wanting keyboard input and swallows them.
+            WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_)
+                if self.gui.borrow().webview_widget_focused() => {
                 // Keyboard events should go to the WebView unless some other GUI
                 // component has keyboard focus.
                 //
@@ -766,7 +779,9 @@ impl HeadedWindow {
                         //
                         // If the window gained focus, we still need to wait a tick before
                         // requesting focus on the webview widget, so skip it here.
-                        self.gui.borrow_mut().update(&state, &window, self);
+                        let mut gui = self.gui.borrow_mut();
+                        gui.update(&state, &window, self);
+                        self.keep_page_ime_allowed(&gui);
                     }
                 }
 
