@@ -320,6 +320,9 @@ impl VirtualMethods for SVGSVGElement {
         self.super_type()
             .unwrap()
             .attribute_mutated(cx, attr, mutation);
+        // `subtree_mutated` dirties only once per serialization, but this element's own
+        // attributes (width, height, viewBox) also change its box.
+        self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
     }
 
     fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {
