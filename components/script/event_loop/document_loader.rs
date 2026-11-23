@@ -144,7 +144,12 @@ impl DocumentLoader {
         );
 
         let Some(entry) = self.blocking_loads.get_mut(load) else {
-            warn!("unknown completed load {load:?}");
+            // Documents parsed from a string (`DOMParser`, XHR) finish a page source load that
+            // they never started; a warning would be formatted and sent to the constellation
+            // for each of them.
+            if !matches!(load, LoadType::PageSource(_)) {
+                warn!("unknown completed load {load:?}");
+            }
             return;
         };
 
