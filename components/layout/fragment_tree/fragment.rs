@@ -28,6 +28,7 @@ use webrender_api::{FontInstanceKey, ImageKey};
 use super::{BaseFragment, BoxFragment, HoistedSharedFragment, PositioningFragment, Tag};
 use crate::SharedStyle;
 use crate::cell::{ArcRefCell, RefOrAtomicRef};
+use crate::display_list::text_ink_overflow;
 use crate::flow::inline::text_run::SharedTextRunData;
 use crate::fragment_tree::FragmentStatus;
 use crate::geom::{LogicalRect, LogicalSides, LogicalVec2, PhysicalPoint, PhysicalRect};
@@ -243,6 +244,24 @@ impl Fragment {
             },
             Fragment::Positioning(fragment) => fragment.clear_scrollable_overflow(),
             _ => {},
+        }
+    }
+
+    /// See [`BoxFragment::paint_bounds`]. Relative to the parent's content rectangle.
+    pub(crate) fn paint_bounds(&self, generation: u32) -> PhysicalRect<Au> {
+        match self {
+            Fragment::LayoutRoot(fragment) => fragment.inner().paint_bounds(generation),
+            Fragment::Box(fragment) | Fragment::Float(fragment) => {
+                fragment.paint_bounds(generation)
+            },
+            Fragment::Positioning(fragment) => fragment.paint_bounds(generation),
+            Fragment::Text(fragment) => {
+                let ink = text_ink_overflow(&fragment.style(), &fragment.font_metrics);
+                fragment.base.rect().inflate(ink, ink)
+            },
+            Fragment::Image(fragment) => fragment.base.rect(),
+            Fragment::IFrame(fragment) => fragment.base.rect(),
+            Fragment::AbsoluteOrFixedPositionedPlaceholder(_) => PhysicalRect::zero(),
         }
     }
 

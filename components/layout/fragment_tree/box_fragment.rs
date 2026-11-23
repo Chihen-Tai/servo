@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use app_units::{Au, MAX_AU, MIN_AU};
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
@@ -22,7 +22,7 @@ use style::properties::ComputedValues;
 
 use super::{BaseFragment, BaseFragmentInfo, CollapsedBlockMargins, Fragment, FragmentFlags};
 use crate::SharedStyle;
-use crate::display_list::{ClipId, ToWebRender};
+use crate::display_list::{ClipId, ToWebRender, box_ink_overflow};
 use crate::formatting_contexts::Baselines;
 use crate::fragment_tree::{CumulativeContentRectCalculation, FragmentChildren};
 use crate::geom::{
@@ -140,6 +140,10 @@ pub(crate) struct BoxFragment {
     scrollable_overflow: SyncPhysicalRectAu,
     scrollable_overflow_is_up_to_date: AtomicBool,
 
+    /// See [`Self::paint_bounds`].
+    paint_bounds: SyncPhysicalRectAu,
+    paint_bounds_generation: AtomicU32,
+
     pub background_mode: BackgroundMode,
 
     /// Rare data that not all kinds of [`BoxFragment`] would have.
@@ -210,6 +214,8 @@ impl BoxFragment {
             baselines: Baselines::default(),
             scrollable_overflow: Default::default(),
             scrollable_overflow_is_up_to_date: AtomicBool::new(false),
+            paint_bounds: Default::default(),
+            paint_bounds_generation: AtomicU32::new(0),
             background_mode: BackgroundMode::Normal,
             rare_data,
             block_level_layout_info: None,
@@ -398,6 +404,30 @@ impl BoxFragment {
 
     pub(crate) fn content_rect(&self) -> PhysicalRect<Au> {
         self.base.rect()
+    }
+
+    /// A rectangle in the coordinates of [`Self::border_rect`] that contains everything
+    /// this box and its descendants can paint, ink overflow included, as long as they share
+    /// its coordinate space. The contents of a scroll container are clipped to it and not
+    /// included. Fragment geometry only changes in layout, after which a new stacking context
+    /// tree with a new `generation` is built, so the value is cached per generation.
+    pub(crate) fn paint_bounds(&self, generation: u32) -> PhysicalRect<Au> {
+        if self.paint_bounds_generation.load(Ordering::Relaxed) == generation {
+            return self.paint_bounds.get();
+        }
+        let style = self.style();
+        let ink = box_ink_overflow(&style);
+        let mut bounds = self.border_rect().inflate(ink, ink);
+        if !style.establishes_scroll_container(self.base.flags) {
+            let origin = self.content_rect().origin.to_vector();
+            for child in &self.children {
+                bounds = bounds.union(&child.paint_bounds(generation).translate(origin));
+            }
+        }
+        self.paint_bounds.set(bounds);
+        self.paint_bounds_generation
+            .store(generation, Ordering::Relaxed);
+        bounds
     }
 
     pub(crate) fn padding_rect(&self) -> PhysicalRect<Au> {

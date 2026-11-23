@@ -14,13 +14,14 @@ use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Ve
 use fonts::{FontMetrics, ShapedTextSlice};
 use gradient::WebRenderGradient;
 use layout_api::ReflowStatistics;
-use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo};
+use paint_api::display_list::{PaintDisplayListInfo, ScrollTree, SpatialTreeNodeInfo};
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, ScrollTreeNodeId};
 use servo_base::text::{RangeAny, Utf32CodeUnits};
 use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_config::{pref, prefs};
+use servo_geometry::FastLayoutTransform;
 use servo_url::ServoUrl;
 use style::Zero;
 use style::color::{AbsoluteColor, ColorSpace};
@@ -36,7 +37,7 @@ use style::properties::longhands::visibility::computed_value::T as Visibility;
 use style::properties::style_structs::Border;
 use style::values::computed::basic_shape::ClipPath as ComputedClipPath;
 use style::values::computed::{
-    BorderImageSideWidth, BorderImageWidth, BorderStyle, LengthPercentage,
+    BorderImageSideWidth, BorderImageWidth, BorderStyle, Image, LengthPercentage,
     NonNegativeLengthOrNumber, NumberOrPercentage, OutlineStyle,
 };
 use style::values::generics::NonNegative;
@@ -161,6 +162,82 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// Glyphs of the text fragment being built, reused across fragments to avoid
     /// an allocation per fragment.
     glyph_buffer: Vec<GlyphInstance>,
+
+    /// For each spatial tree node, the area whose contents go into the display list, or
+    /// `None` if all of them do. See [`cull_rects`].
+    cull_rects: Vec<Option<LayoutRect>>,
+
+    /// The generation of the cached fragment paint bounds.
+    paint_bounds_generation: u32,
+
+    /// How much fragment paint bounds are inflated before culling, to account for ink
+    /// overflow added by restyles since the paint bounds were computed.
+    cull_slack: Au,
+
+    /// The number of stacking contexts with filters being traversed. Filters can move
+    /// painting anywhere, so nothing is culled inside them.
+    no_cull_depth: usize,
+
+    /// Whether any content was left out of the display list.
+    culled_anything: bool,
+}
+
+/// Leaving out content far from the viewport.
+pub(crate) struct DisplayListCulling {
+    /// The margin around the viewport (and the clips of scroll frames) whose content is kept.
+    pub margin: f32,
+    /// See [`DisplayListBuilder::cull_slack`].
+    pub slack: Au,
+}
+
+/// The area of each spatial tree node's coordinate space whose contents go into the display
+/// list: the viewport inflated by `margin`, mapped into scroll frames (intersected with their
+/// clip inflated by `margin`) and through 2D reference frames. `None` (no culling) for sticky
+/// frames and 3D or perspective reference frames, which can move their contents without a new
+/// display list. An empty rectangle means nothing is kept.
+///
+/// As long as the scroll offsets of all scroll frames together move by less than `margin`,
+/// everything visible stays within these rectangles.
+fn cull_rects(
+    scroll_tree: &ScrollTree,
+    viewport: LayoutRect,
+    margin: f32,
+) -> Vec<Option<LayoutRect>> {
+    let mut rects: Vec<Option<LayoutRect>> = Vec::with_capacity(scroll_tree.nodes.len());
+    for node in &scroll_tree.nodes {
+        let rect = match node.parent {
+            None => Some(viewport.inflate(margin, margin)),
+            Some(parent) => rects[parent.index].and_then(|parent_rect| match &node.info {
+                SpatialTreeNodeInfo::Scroll(info) => Some(
+                    parent_rect
+                        .intersection(&info.clip_rect.inflate(margin, margin))
+                        .unwrap_or_else(LayoutRect::zero)
+                        .translate(info.offset),
+                ),
+                SpatialTreeNodeInfo::ReferenceFrame(info) => {
+                    let rect = parent_rect.translate(-info.origin.to_vector());
+                    match (&info.kind, &info.transform) {
+                        (
+                            wr::ReferenceFrameKind::Transform { .. },
+                            FastLayoutTransform::Offset(offset),
+                        ) => Some(rect.translate(-*offset)),
+                        (
+                            wr::ReferenceFrameKind::Transform { .. },
+                            FastLayoutTransform::Transform {
+                                inverse: Some(inverse),
+                                is_2d: true,
+                                ..
+                            },
+                        ) => inverse.outer_transformed_box2d(&rect),
+                        _ => None,
+                    }
+                },
+                SpatialTreeNodeInfo::Sticky(_) => None,
+            }),
+        };
+        rects.push(rect);
+    }
+    rects
 }
 
 struct InspectorHighlight {
@@ -213,7 +290,8 @@ impl DisplayListBuilder<'_> {
         paint_timing_handler: &mut PaintTimingHandler,
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
-    ) -> BuiltDisplayList {
+        culling: Option<DisplayListCulling>,
+    ) -> (BuiltDisplayList, bool) {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
         let pipeline_id = paint_info.pipeline_id;
@@ -259,6 +337,11 @@ impl DisplayListBuilder<'_> {
             shell_background_color,
             frame_focused,
             glyph_buffer: Vec::new(),
+            cull_rects: Vec::new(),
+            paint_bounds_generation: stacking_context_tree.paint_bounds_generation,
+            cull_slack: culling.as_ref().map_or(Au::zero(), |culling| culling.slack),
+            no_cull_depth: 0,
+            culled_anything: false,
         };
 
         // Clear any caret color from previous display list constructions.
@@ -283,10 +366,19 @@ impl DisplayListBuilder<'_> {
             (0, 0), /* tag */
         );
 
+        if let Some(culling) = culling {
+            builder.cull_rects = cull_rects(
+                &builder.paint_info.scroll_tree,
+                viewport_rect,
+                culling.margin,
+            );
+        }
+
         PaintTraversal::traverse(&stacking_context_tree.root_stacking_context, &mut builder);
         builder.paint_dom_inspector_highlight();
+        let culled_anything = builder.culled_anything;
 
-        webrender_display_list_builder.end().1
+        (webrender_display_list_builder.end().1, culled_anything)
     }
 
     fn wr(&mut self) -> &mut wr::DisplayListBuilder {
@@ -838,7 +930,8 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
     /// and the previous `Self::current_reference_frame_scroll_node_id` value of
     /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
     /// the value was unmodified).
-    type StackingContextState = (usize, Option<ScrollTreeNodeId>);
+    /// The last member is whether the stacking context has filters and so disables culling.
+    type StackingContextState = (usize, Option<ScrollTreeNodeId>, bool);
 
     fn visit_stacking_context(
         &mut self,
@@ -852,7 +945,14 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         if self.push_webrender_stacking_context_if_necessary(stacking_context) {
             stacking_contexts_pushed += 1;
         }
-        (stacking_contexts_pushed, old_reference_frame)
+        let has_filters = !self.cull_rects.is_empty() &&
+            stacking_context
+                .fragment()
+                .is_some_and(|fragment| !fragment.style().get_effects().filter.0.is_empty());
+        if has_filters {
+            self.no_cull_depth += 1;
+        }
+        (stacking_contexts_pushed, old_reference_frame, has_filters)
     }
 
     fn leave_stacking_context(
@@ -860,7 +960,10 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         _: &TraversalState,
         stacking_context_state: Self::StackingContextState,
     ) {
-        let (stacking_contexts_pushed, old_reference_frame) = stacking_context_state;
+        let (stacking_contexts_pushed, old_reference_frame, has_filters) = stacking_context_state;
+        if has_filters {
+            self.no_cull_depth -= 1;
+        }
         for _ in 0..stacking_contexts_pushed {
             self.wr().pop_stacking_context();
         }
@@ -868,6 +971,39 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         if let Some(old_reference_frame) = old_reference_frame {
             self.current_reference_frame_scroll_node_id = old_reference_frame;
         }
+    }
+
+    fn is_culled(
+        &mut self,
+        state: &TraversalState,
+        rect: PhysicalRect<Au>,
+        paint_bounds: impl FnOnce(u32) -> PhysicalRect<Au>,
+    ) -> bool {
+        if self.no_cull_depth > 0 {
+            return false;
+        }
+        let Some(Some(cull_rect)) = self.cull_rects.get(state.spatial_id.index) else {
+            return false;
+        };
+        let cull_rect = *cull_rect;
+        // Edges count, so that empty fragments next to visible ones are kept: they paint
+        // nothing, but are still visited (for instance for reflow statistics).
+        let visible = |rect: PhysicalRect<Au>| {
+            let rect = rect
+                .translate(state.origin.to_vector())
+                .inflate(self.cull_slack, self.cull_slack)
+                .to_webrender();
+            !cull_rect.is_empty() &&
+                rect.min.x <= cull_rect.max.x &&
+                rect.max.x >= cull_rect.min.x &&
+                rect.min.y <= cull_rect.max.y &&
+                rect.max.y >= cull_rect.min.y
+        };
+        if visible(rect) || visible(paint_bounds(self.paint_bounds_generation)) {
+            return false;
+        }
+        self.culled_anything = true;
+        true
     }
 
     fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
@@ -2658,6 +2794,80 @@ fn offset_radii(mut radii: BorderRadius, offsets: LayoutSideOffsets) -> BorderRa
         expand(&mut radii.bottom_left.height, offsets.bottom);
     }
     radii
+}
+
+/// How far box shadows, outlines and border images of a box with this style can paint
+/// outside its border box.
+pub(crate) fn box_ink_overflow(style: &ComputedValues) -> Au {
+    let mut ink: f32 = 0.0;
+    for shadow in style
+        .get_effects()
+        .box_shadow
+        .0
+        .iter()
+        .filter(|shadow| !shadow.inset)
+    {
+        // `build_box_shadow` inflates the shadow by `ceil(3 * blur)`, as WebRender does.
+        ink = ink.max(
+            shadow
+                .base
+                .horizontal
+                .px()
+                .abs()
+                .max(shadow.base.vertical.px().abs()) +
+                shadow.spread.px().max(0.0) +
+                (shadow.base.blur.px() * 3.0).ceil(),
+        );
+    }
+    let outline = style.get_outline();
+    if !outline.outline_style.none_or_hidden() {
+        let width = outline.outline_width.0.to_f32_px();
+        ink = ink.max(width + outline.outline_offset.to_f32_px().max(0.0));
+    }
+    let border = style.get_border();
+    if !matches!(border.border_image_source, Image::None) {
+        let widest_border = [
+            border.border_top_width.0,
+            border.border_right_width.0,
+            border.border_bottom_width.0,
+            border.border_left_width.0,
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or_default()
+        .to_f32_px();
+        let outset = resolve_border_image_outset(
+            border.border_image_outset.clone(),
+            SideOffsets2D::new_all_same(widest_border),
+        );
+        ink = ink.max(
+            outset
+                .top
+                .max(outset.right)
+                .max(outset.bottom)
+                .max(outset.left),
+        );
+    }
+    Au::from_f32_px(ink)
+}
+
+/// How far glyphs, text shadows and text decorations of a text fragment can paint outside
+/// its rectangle. Glyphs are clipped to the rectangle widened by twice the largest advance
+/// (see `build_display_list_for_text_fragment`).
+pub(crate) fn text_ink_overflow(style: &ComputedValues, font_metrics: &FontMetrics) -> Au {
+    text_style_ink_overflow(style) + font_metrics.max_advance.max(font_metrics.em_size) * 2
+}
+
+/// The part of [`text_ink_overflow`] that only depends on the style.
+pub(crate) fn text_style_ink_overflow(style: &ComputedValues) -> Au {
+    let mut ink: f32 = 0.0;
+    for shadow in style.get_inherited_text().text_shadow.0.iter() {
+        ink = ink.max(
+            shadow.horizontal.px().abs().max(shadow.vertical.px().abs()) +
+                (shadow.blur.px() * 3.0).ceil(),
+        );
+    }
+    Au::from_f32_px(ink) + resolve_underline_offset(style).abs()
 }
 
 /// Resolve the WebRender border-image outset area from the style values.

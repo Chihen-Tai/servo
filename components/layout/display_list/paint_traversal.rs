@@ -11,7 +11,7 @@ use style::values::computed::TextDecorationLine;
 
 use crate::display_list::{
     ClipId, ContainerTimingRootChain, ContainerTimingRoots, FragmentTextDecoration,
-    StackingContext, StackingContextFragments, resolve_underline_offset,
+    StackingContext, StackingContextFragments, StackingContextType, resolve_underline_offset,
 };
 use crate::fragment_tree::{
     BoxFragment, BoxFragmentWithStyle, Fragment, FragmentFlags, IFrameFragment, ImageFragment,
@@ -44,6 +44,21 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
     ) {
         let old_outlines_length = self.outlines.len();
         let state = state.push_stacking_context(stacking_context);
+
+        // A positioned stacking container only paints its own fragment and in-flow
+        // descendants (its positioned descendants were moved to the parent).
+        if stacking_context.context_type == StackingContextType::StackingContainer &&
+            stacking_context.reference_frame_info.is_none() &&
+            stacking_context.children.is_empty() &&
+            let Some(fragment) = stacking_context.fragment() &&
+            self.handler
+                .is_culled(&state, fragment.border_rect(), |generation| {
+                    fragment.paint_bounds(generation)
+                })
+        {
+            return;
+        }
+
         let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
 
         // > Step 1: If root is an element, paint a stacking context given root’s principal
@@ -61,9 +76,15 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
 
         // > Step 4: If root is a block-level box, paint a block’s decorations given root
         // > and canvas.
-        let root_fragment = stacking_context.fragment();
-        let root_fragment = root_fragment
-            .as_ref()
+        let root_fragment = stacking_context
+            .fragment()
+            .filter(|fragment| {
+                !self
+                    .handler
+                    .is_culled(&state, fragment.border_rect(), |generation| {
+                        fragment.paint_bounds(generation)
+                    })
+            })
             .map(|root_fragment| root_fragment.with_style());
         if let Some(root_fragment) = &root_fragment &&
             !root_fragment.is_inline_box()
@@ -239,6 +260,17 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                     return false;
                 }
 
+                // Nothing in it is painted. Claim to have seen inline content, as the inline
+                // pass skips it the same way.
+                if self
+                    .handler
+                    .is_culled(state, box_fragment.border_rect(), |generation| {
+                        box_fragment.paint_bounds(generation)
+                    })
+                {
+                    return true;
+                }
+
                 // If this box establishes a stacking context or stacking container, do not paint
                 // it during this phase. Instead it is painted when the stacking context or container
                 // is processed.
@@ -276,12 +308,26 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 }
             },
             Fragment::Float(float_box_fragment) => {
-                if float_box_fragment.stacking_context_type().is_none() {
+                if float_box_fragment.stacking_context_type().is_none() &&
+                    !self.handler.is_culled(
+                        state,
+                        float_box_fragment.border_rect(),
+                        |generation| float_box_fragment.paint_bounds(generation),
+                    )
+                {
                     self.floats
                         .push((state.without_text_decorations(), float_box_fragment.clone()));
                 }
             },
             Fragment::Positioning(positioning_fragment) => {
+                if self
+                    .handler
+                    .is_culled(state, positioning_fragment.base.rect(), |generation| {
+                        positioning_fragment.paint_bounds(generation)
+                    })
+                {
+                    return true;
+                }
                 self.handler.visit_positioning(state, positioning_fragment);
 
                 if positioning_fragment.is_line_box() {
@@ -355,7 +401,11 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 if box_fragment
                     .base
                     .flags
-                    .contains(FragmentFlags::IS_COLLAPSED)
+                    .contains(FragmentFlags::IS_COLLAPSED) ||
+                    self.handler
+                        .is_culled(state, box_fragment.border_rect(), |generation| {
+                            box_fragment.paint_bounds(generation)
+                        })
                 {
                     return;
                 }
@@ -372,6 +422,12 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                     at_root_of_stacking_context,
                 );
             },
+            Fragment::Positioning(positioning_fragment)
+                if self.handler.is_culled(
+                    state,
+                    positioning_fragment.base.rect(),
+                    |generation| positioning_fragment.paint_bounds(generation),
+                ) => {},
             Fragment::Positioning(positioning_fragment) if positioning_fragment.is_line_box() => {
                 let state = state.push_positioning_fragment(positioning_fragment);
                 let line_box_rect =
@@ -543,6 +599,19 @@ pub(crate) trait PaintTraversalHandler {
     );
 
     fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>);
+
+    /// Whether to skip a fragment whose paint bounds, relative to `state.origin`, are
+    /// `paint_bounds(generation)`, because nothing it paints can become visible.
+    /// `rect` is part of the paint bounds; if it is visible, they are not computed.
+    fn is_culled(
+        &mut self,
+        _state: &TraversalState,
+        _rect: PhysicalRect<Au>,
+        _paint_bounds: impl FnOnce(u32) -> PhysicalRect<Au>,
+    ) -> bool {
+        false
+    }
+
     fn visit_iframe(&mut self, _state: &TraversalState, _fragment: &Arc<IFrameFragment>) {}
     fn visit_image(
         &mut self,
