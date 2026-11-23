@@ -12,16 +12,17 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::text::{AssumeUnder4GB, Utf8CodeUnits, Utf16CodeUnits, Utf32CodeUnits};
 
 fn contents_vec(contents: impl Into<String>) -> Vec<String> {
-    let mut contents: Vec<_> = contents
-        .into()
-        .split('\n')
-        .map(|line| format!("{line}\n"))
-        .collect();
-    // The last line should not have a newline.
-    if let Some(last_line) = contents.last_mut() {
-        last_line.truncate(last_line.len() - 1);
+    let contents = contents.into();
+    // Most values (every `<input>`'s) are a single line: keep the string as it is.
+    if !contents.contains('\n') {
+        return vec![contents];
     }
-    contents
+    // Every line but the last keeps its newline.
+    let mut lines: Vec<String> = contents.split_inclusive('\n').map(str::to_owned).collect();
+    if contents.ends_with('\n') {
+        lines.push(String::new());
+    }
+    lines
 }
 
 /// Describes a unit of movement for [`Rope::move_by`].
@@ -628,6 +629,15 @@ impl DoubleEndedIterator for RopeChars<'_> {
             .next_back()
             .and_then(|index| self.movement_iterator.slice.rope.character_at(index))
     }
+}
+
+#[test]
+fn test_contents_vec_lines() {
+    assert_eq!(contents_vec(""), [""]);
+    assert_eq!(contents_vec("abc"), ["abc"]);
+    assert_eq!(contents_vec("\n"), ["\n", ""]);
+    assert_eq!(contents_vec("a\nbb\n"), ["a\n", "bb\n", ""]);
+    assert_eq!(contents_vec("a\n\nb"), ["a\n", "\n", "b"]);
 }
 
 #[test]
