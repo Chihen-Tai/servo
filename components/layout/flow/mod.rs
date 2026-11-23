@@ -59,7 +59,7 @@ pub mod inline;
 mod root;
 mod same_formatting_context_block;
 
-pub(crate) use construct::{BlockContainerBuilder, BlockLevelCreator};
+pub(crate) use construct::{BlockContainerBuilder, BlockLevelCreator, IntermediateBlockContainer};
 pub(crate) use root::BoxTree;
 
 #[derive(Debug, MallocSizeOf)]

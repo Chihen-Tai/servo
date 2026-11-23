@@ -32,7 +32,7 @@ use crate::flow::inline::text_run::TextRun;
 use crate::flow::inline::{
     InlineFormattingContext, InlineItem, SharedInlineStyles, WeakInlineItem,
 };
-use crate::flow::{BlockLevelBox, BlockLevelCreator};
+use crate::flow::{BlockLevelBox, BlockLevelCreator, IntermediateBlockContainer};
 use crate::formatting_contexts::IndependentFormattingContext;
 use crate::fragment_tree::{Fragment, FragmentFlags};
 use crate::geom::PhysicalSize;
@@ -927,7 +927,7 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
         let compute_contents = || Contents::for_element(info.node, layout_context);
         let display =
             || display.used_value_for_contents(contents.get_or_init(compute_contents), &info);
-        match layout_box {
+        let rebuilt = match layout_box {
             LayoutBox::DisplayContents(..) => false,
             LayoutBox::BlockLevel(block_level) => {
                 let mut block_level = block_level.borrow_mut();
@@ -958,6 +958,36 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
                         }
                         independent_formatting_context.rebuild(layout_context, &info);
                         true
+                    },
+                    BlockLevelBox::SameFormattingContextBlock(block) => {
+                        if box_style.position.is_absolutely_positioned() ||
+                            box_style.float.is_floating()
+                        {
+                            return false;
+                        }
+                        let DisplayGeneratingBox::OutsideInside {
+                            outside: DisplayOutside::Block,
+                            inside: display_inside,
+                        } = display()
+                        else {
+                            return false;
+                        };
+                        let BlockLevelCreator::SameFormattingContextBlock(
+                            IntermediateBlockContainer::Deferred {
+                                contents,
+                                is_list_item,
+                                ..
+                            },
+                        ) = BlockLevelCreator::new_for_inflow_block_level_element(
+                            &info,
+                            display_inside,
+                            contents.into_inner().unwrap_or_else(compute_contents),
+                            Default::default(),
+                        )
+                        else {
+                            return false;
+                        };
+                        block.rebuild(layout_context, &info, contents, is_list_item)
                     },
                     BlockLevelBox::OutOfFlowFloatBox(float_box) => {
                         if !info.style.get_float().is_floating() {
@@ -1062,7 +1092,13 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
             LayoutBox::TaffyItemBox(..) => false,
             LayoutBox::Text(..) => unreachable!("An element should never be a text node"),
             LayoutBox::Widget(..) => unreachable!("Widgets are always pseudo-elements."),
+        };
+        // The rebuilt contents are new boxes, which need to know their parent, as when the
+        // box is put in its slot during a full construction.
+        if rebuilt {
+            layout_box.attached_to_tree(layout_box.downgrade());
         }
+        rebuilt
     }
 
     fn is_absolutely_positioned(&self) -> bool {

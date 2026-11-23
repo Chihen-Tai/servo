@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Box tree changes inside a block that does not establish a formatting context are rebuilt from that block</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+body { margin: 0; font: 10px/1 sans-serif; }
+.host { width: 300px; }
+.float { float: left; width: 20px; height: 15px; }
+li { margin: 2px 0; }
+</style>
+
+<div id="live" class="host"></div>
+<div id="fresh" class="host"></div>
+
+<script>
+setup({explicit_done: true});
+
+const initial = `
+  <div id="outer" style="margin: 5px 0">
+    <div id="list"><p style="margin: 3px 0">one</p><p>two <span>three</span></p></div>
+    <ul id="items"><li>a</li><li>b</li></ul>
+    <div id="mixed">text <b>bold</b><div>block</div> after</div>
+    <div id="after" style="margin-top: -4px">after</div>
+  </div>`;
+
+function rects(root) {
+    const origin = root.getBoundingClientRect();
+    return [...root.querySelectorAll("*")].map(e => {
+        const r = e.getBoundingClientRect();
+        return [e.tagName, r.x - origin.x, r.y - origin.y, r.width, r.height].join(" ");
+    });
+}
+
+function check(mutate, description) {
+    test(() => {
+        live.innerHTML = initial;
+        live.offsetHeight;
+        mutate(live);
+        const got = rects(live);
+        fresh.innerHTML = live.innerHTML;
+        assert_array_equals(got, rects(fresh), "element rects");
+        fresh.innerHTML = "";
+    }, description);
+}
+
+window.onload = () => {
+    check(root => root.querySelector("#list").insertAdjacentHTML("beforeend", "<p>new</p>"),
+        "Appending a block to a block");
+    check(root => root.querySelector("#list p").remove(),
+        "Removing a block with margins from a block");
+    check(root => root.querySelector("#items").insertAdjacentHTML("afterbegin", "<li>first</li>"),
+        "Inserting a list item");
+    check(root => root.querySelector("#list span").textContent = "a much longer text than before, which wraps onto another line",
+        "Changing text inside a block");
+    check(root => root.querySelector("#mixed b").insertAdjacentHTML("afterend", "<div>another block</div>"),
+        "Inserting a block into mixed inline and block content");
+    check(root => root.querySelector("#list").insertAdjacentHTML("afterbegin", "<div class=float></div>"),
+        "Inserting a float into a block that had none");
+    check(root => {
+        root.querySelector("#list").insertAdjacentHTML("afterbegin", "<div class=float></div>");
+        root.offsetHeight;
+        root.querySelector("#list .float").remove();
+    }, "Removing the only float of a block");
+    check(root => {
+        root.querySelector("#items").insertAdjacentHTML("beforeend", "<li>c</li>");
+        root.offsetHeight;
+        root.querySelector("#items").style.listStylePosition = "inside";
+        root.offsetHeight;
+        root.querySelector("#items li").textContent = "changed";
+    }, "Rebuilding list items after a style change");
+    done();
+};
+</script>

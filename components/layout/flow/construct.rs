@@ -775,7 +775,12 @@ impl BlockLevelJob<'_> {
                 base.set_subtree_size(contents.subtree_size() + 1);
 
                 ArcRefCell::new(BlockLevelBox::SameFormattingContextBlock(
-                    SameFormattingContextBlock::new(base, contents, contains_floats),
+                    SameFormattingContextBlock::new(
+                        base,
+                        contents,
+                        contains_floats,
+                        self.propagated_data,
+                    ),
                 ))
             },
             BlockLevelCreator::Independent {
