@@ -781,6 +781,15 @@ impl From<LogicalRect<CSSPixelLength>> for LogicalRect<Au> {
 pub(crate) struct SyncPhysicalRectAu(PhysicalRect<AtomicI32>);
 
 impl SyncPhysicalRectAu {
+    /// A rectangle with a negative size, which no layout result has, for use as "not
+    /// computed yet".
+    pub(crate) fn unset() -> Self {
+        Self::new(PhysicalRect::new(
+            PhysicalPoint::new(Au::zero(), Au::zero()),
+            PhysicalSize::new(Au(-1), Au(-1)),
+        ))
+    }
+
     #[inline]
     pub(crate) fn new(rect: PhysicalRect<Au>) -> Self {
         Self(PhysicalRect::new(

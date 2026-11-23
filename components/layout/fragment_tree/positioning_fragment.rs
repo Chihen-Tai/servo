@@ -42,6 +42,9 @@ pub(crate) struct PositioningFragment {
     /// any transforms.
     pub cumulative_parent_content_rect: SyncPhysicalRectAu,
 
+    /// See [`BoxFragment::descendants_cumulative_content_rect`].
+    pub(crate) descendants_cumulative_content_rect: SyncPhysicalRectAu,
+
     /// Whether or not this [`PositioningFragment`] is a line box.
     is_line_box: bool,
 
@@ -96,6 +99,7 @@ impl PositioningFragment {
             paint_bounds: Default::default(),
             paint_bounds_generation: AtomicU32::new(0),
             cumulative_parent_content_rect: Default::default(),
+            descendants_cumulative_content_rect: SyncPhysicalRectAu::unset(),
             is_line_box,
             spatial_tree_node: Default::default(),
         })

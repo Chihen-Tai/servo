@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Clean in-flow independent formatting contexts reuse their fragments, and geometry queries see where they moved</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+body { margin: 0; }
+.root { display: flow-root; }
+.flex { display: flex; }
+.rel { position: relative; top: 3px; }
+#grow { height: 10px; }
+.deep { margin-left: 5px; height: 7px; }
+</style>
+
+<div id="container">
+  <div id="grow" class="root"></div>
+  <div id="a" class="root"><p style="margin: 0"><span id="a_span">A</span></p></div>
+  <div id="b" class="flex"><div><div id="b_deep" class="deep"></div></div></div>
+  <div id="c" class="root rel"><div id="c_deep" class="deep"></div></div>
+  <div id="d" class="root" style="position: relative"><div id="d_abs" style="position: absolute; top: 4px; left: 6px"><div id="d_abs_child" class="deep"></div></div></div>
+</div>
+
+<script>
+setup({explicit_done: true});
+
+function tops() {
+    return ["a", "a_span", "b", "b_deep", "c", "c_deep", "d", "d_abs_child"].map(
+        id => [id, document.getElementById(id).getBoundingClientRect().top]);
+}
+
+window.onload = () => {
+    test((t) => {
+        ServoTestUtils.forceLayout();
+        grow.style.width = "50%";
+        t.add_cleanup(() => { grow.style.width = ""; });
+
+        let result = ServoTestUtils.forceLayout();
+        // html, body, #container and #grow. The other children of #container are
+        // independent formatting contexts whose containing block did not change, so their
+        // fragments are reused.
+        assert_equals(result.rebuiltFragmentCount, 4, "rebuiltFragmentCount");
+        assert_equals(result.restyleFragmentCount, 0, "restyleFragmentCount");
+    }, "A clean in-flow independent formatting context reuses its fragment");
+
+    test((t) => {
+        const before = tops();
+        grow.style.height = "31px";
+        t.add_cleanup(() => { grow.style.height = ""; });
+
+        const after = tops();
+        for (let i = 0; i < before.length; i++) {
+            assert_equals(after[i][1], before[i][1] + 21, `top of #${before[i][0]}`);
+        }
+    }, "Geometry queries see the new position of descendants of reused fragments");
+
+    test((t) => {
+        tops();
+        const before = tops();
+        d_abs_child.style.height = "20px";
+        t.add_cleanup(() => { d_abs_child.style.height = ""; });
+        assert_array_equals(tops().map(x => x[1]), before.map(x => x[1]));
+
+        grow.style.height = "15px";
+        t.add_cleanup(() => { grow.style.height = ""; });
+        const after = tops();
+        for (let i = 0; i < before.length; i++) {
+            assert_equals(after[i][1], before[i][1] + 5, `top of #${before[i][0]}`);
+        }
+    }, "Geometry queries after an absolutely positioned box was laid out in place");
+
+    test((t) => {
+        const before = b_deep.getBoundingClientRect().left;
+        b.firstElementChild.style.paddingLeft = "9px";
+        t.add_cleanup(() => { b.firstElementChild.style.paddingLeft = ""; });
+        assert_equals(b_deep.getBoundingClientRect().left, before + 9);
+    }, "A changed independent formatting context is laid out again");
+
+    done();
+}
+</script>

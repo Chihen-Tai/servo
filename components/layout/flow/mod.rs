@@ -1192,8 +1192,20 @@ impl BlockLevelBox {
                     ),
                 )
             },
-            BlockLevelBox::Independent(independent) => Fragment::Box(
-                positioning_context
+            BlockLevelBox::Independent(independent) => 'independent: {
+                let allows_caching = sequential_layout_state.is_none();
+                if allows_caching &&
+                    let Some(fragment) =
+                        independent.base.cached_in_flow_block_level_if_applicable(
+                            containing_block,
+                            ignore_block_margins_for_stretch,
+                            has_inline_parent,
+                        )
+                {
+                    break 'independent Fragment::Box(fragment);
+                }
+                let positioning_context_length = positioning_context.len();
+                let fragment: std::sync::Arc<BoxFragment> = positioning_context
                     .layout_maybe_position_relative_fragment(
                         layout_context,
                         containing_block,
@@ -1209,8 +1221,19 @@ impl BlockLevelBox {
                             )
                         },
                     )
-                    .into(),
-            ),
+                    .into();
+                // Like `SameFormattingContextBlock`s, results that hoist absolutely
+                // positioned boxes out of this one are not reused.
+                if allows_caching && positioning_context_length == positioning_context.len() {
+                    independent.base.cache_in_flow_block_level_layout(
+                        containing_block,
+                        ignore_block_margins_for_stretch,
+                        has_inline_parent,
+                        fragment.clone(),
+                    );
+                }
+                Fragment::Box(fragment)
+            },
             BlockLevelBox::OutOfFlowAbsolutelyPositionedBox(box_) => {
                 // The static position of zero here is incorrect, however we do not know
                 // the correct positioning until later, in place_block_level_fragment, and
@@ -2286,9 +2309,10 @@ impl<'container> PlacementState<'container> {
                 let BlockLevelLayoutInfo {
                     clearance,
                     block_margins_collapsed_with_children: fragment_block_margins,
-                } = *fragment
+                } = fragment
                     .block_level_layout_info
-                    .clone()
+                    .as_deref()
+                    .cloned()
                     .expect("A block-level fragment should have a BlockLevelLayoutInfo.");
                 let mut fragment_block_size = LogicalVec2::from_physical_size(
                     &fragment.border_rect().size,

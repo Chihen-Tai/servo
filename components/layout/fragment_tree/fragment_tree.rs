@@ -138,13 +138,11 @@ impl FragmentTree {
             )
     }
 
-    pub(crate) fn find<T>(
-        &self,
-        mut process_func: impl FnMut(&Fragment, usize, &PhysicalRect<Au>) -> Option<T>,
-    ) -> Option<T> {
-        self.root_fragments
-            .iter()
-            .find_map(|child| child.find(&self.initial_containing_block, 0, &mut process_func))
+    /// See [`Fragment::update_cumulative_content_rects`].
+    pub(crate) fn update_cumulative_content_rects(&self, force: bool) {
+        for fragment in &self.root_fragments {
+            fragment.update_cumulative_content_rects(&self.initial_containing_block, force);
+        }
     }
 
     /// Find the `<body>` element's [`Fragment`], if it exists in this [`FragmentTree`].

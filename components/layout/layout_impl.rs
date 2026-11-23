@@ -196,6 +196,10 @@ pub struct LayoutThread {
     /// eagerly calculated.
     need_containing_block_calculation: Cell<bool>,
 
+    /// Whether the next containing block calculation has to visit the whole fragment
+    /// tree, because layout roots were laid out in place since the last one.
+    need_full_containing_block_calculation: Cell<bool>,
+
     /// Whether or not the existing stacking context tree is dirty and needs to be
     /// rebuilt. This happens after a relayout or overflow update. The reason that we
     /// don't simply clear the stacking context tree when it becomes dirty is that we need
@@ -978,6 +982,7 @@ impl LayoutThread {
             last_display_list_was_empty: Cell::new(true),
             device_has_changed: false,
             need_containing_block_calculation: Cell::new(false),
+            need_full_containing_block_calculation: Cell::new(false),
             need_new_display_list: Cell::new(false),
             need_new_stacking_context_tree: Cell::new(false),
             pending_fragment_layout: Cell::new(false),
@@ -1612,6 +1617,9 @@ impl LayoutThread {
             self.pending_fragment_layout.set(false);
             // Bring the layout roots collected since up to date as a layout without the
             // pending one would, so the full layout below cannot reuse stale contents.
+            if !layout_roots.is_empty() {
+                self.need_full_containing_block_calculation.set(true);
+            }
             if !layout_roots
                 .iter()
                 .all(|layout_root| layout_root.try_layout(&layout_context))
@@ -1672,6 +1680,7 @@ impl LayoutThread {
                 .all(|layout_root| layout_root.try_layout(&layout_context))
             {
                 self.need_containing_block_calculation.set(true);
+                self.need_full_containing_block_calculation.set(true);
                 return (
                     ReflowPhasesRun::RanLayout,
                     std::mem::take(&mut *layout_context.iframe_sizes.lock()),
@@ -2021,12 +2030,12 @@ impl LayoutThread {
             return;
         }
         let fragment_tree = self.fragment_tree.borrow();
-        fragment_tree.as_ref().expect("missing fragment tree").find(
-            |fragment, _level, content_rect| {
-                fragment.set_cumulative_content_rect(content_rect);
-                None::<()>
-            },
-        );
+        fragment_tree
+            .as_ref()
+            .expect("missing fragment tree")
+            .update_cumulative_content_rects(
+                self.need_full_containing_block_calculation.replace(false),
+            );
         self.need_containing_block_calculation.set(false)
     }
 }

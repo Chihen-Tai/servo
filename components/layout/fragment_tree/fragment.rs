@@ -178,24 +178,6 @@ impl Fragment {
         })
     }
 
-    pub(crate) fn set_cumulative_content_rect(&self, content_rect: &PhysicalRect<Au>) {
-        match self {
-            Fragment::LayoutRoot(layout_root_fragment) => layout_root_fragment
-                .inner()
-                .set_cumulative_content_rect(content_rect),
-            Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
-                box_fragment.set_cumulative_content_rect(content_rect)
-            },
-            Fragment::Positioning(positioning_fragment) => {
-                positioning_fragment.set_cumulative_content_rect(content_rect)
-            },
-            Fragment::AbsoluteOrFixedPositionedPlaceholder(..) |
-            Fragment::Text(..) |
-            Fragment::Image(..) |
-            Fragment::IFrame(..) => {},
-        }
-    }
-
     pub fn tag(&self) -> Option<Tag> {
         self.base().and_then(|base| base.tag)
     }
@@ -402,41 +384,51 @@ impl Fragment {
         }
     }
 
-    pub(crate) fn find<T>(
+    /// Set the cumulative parent content rect of this fragment and its descendants (box
+    /// and positioning fragments, relative to the initial containing block, without
+    /// transforms) for layout queries made before stacking context tree construction,
+    /// which sets them as well. Unless `force` is true,
+    /// the descendants of a box or positioning fragment are skipped when its own
+    /// cumulative content rect is the one they were last computed for: fragments are
+    /// only reused by layout with their subtree unchanged, except for the contents of
+    /// layout roots, after which the caller forces a full traversal.
+    pub(crate) fn update_cumulative_content_rects(
         &self,
         parent_content_rect: &PhysicalRect<Au>,
-        level: usize,
-        process_func: &mut impl FnMut(&Fragment, usize, &PhysicalRect<Au>) -> Option<T>,
-    ) -> Option<T> {
-        if let Some(result) = process_func(self, level, parent_content_rect) {
-            return Some(result);
-        }
-
-        match self {
+        force: bool,
+    ) {
+        let (content_rect, children, marker) = match self {
             Fragment::LayoutRoot(layout_root_fragment) => {
-                layout_root_fragment
+                return layout_root_fragment
                     .inner()
-                    .find(parent_content_rect, level, process_func)
+                    .update_cumulative_content_rects(parent_content_rect, force);
             },
             Fragment::Box(fragment) | Fragment::Float(fragment) => {
-                let content_rect_for_descendants = fragment
-                    .content_rect()
-                    .translate(parent_content_rect.origin.to_vector());
-                fragment.children.iter().find_map(|child| {
-                    child.find(&content_rect_for_descendants, level + 1, process_func)
-                })
+                fragment.set_cumulative_content_rect(parent_content_rect);
+                (
+                    fragment.content_rect(),
+                    &fragment.children,
+                    &fragment.descendants_cumulative_content_rect,
+                )
             },
             Fragment::Positioning(fragment) => {
-                let content_rect_for_descendants = fragment
-                    .base
-                    .rect()
-                    .translate(parent_content_rect.origin.to_vector());
-                fragment.children.iter().find_map(|child| {
-                    child.find(&content_rect_for_descendants, level + 1, process_func)
-                })
+                fragment.set_cumulative_content_rect(parent_content_rect);
+                (
+                    fragment.base.rect(),
+                    &fragment.children,
+                    &fragment.descendants_cumulative_content_rect,
+                )
             },
-            _ => None,
+            _ => return,
+        };
+        let content_rect = content_rect.translate(parent_content_rect.origin.to_vector());
+        if !force && marker.get() == content_rect {
+            return;
         }
+        for child in children {
+            child.update_cumulative_content_rects(&content_rect, force);
+        }
+        marker.set(content_rect);
     }
 
     pub(crate) fn repair_style(&self, new_style: &ServoArc<ComputedValues>) {
