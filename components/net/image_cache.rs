@@ -676,9 +676,12 @@ impl ImageCacheStore {
                 })
                 .unwrap_or_default()
         };
+        // Only a raster of an older serialization is dropped. Other sizes of this one stay:
+        // layout may lay the element out at several sizes in one pass (flex measuring), and
+        // dropping them made each finished raster evict the other, forever.
         if let Some(svg_id) = svg_id &&
             let Some(previous) = self.svg_shown_rasters.insert(svg_id, key) &&
-            previous != key &&
+            previous.0 != key.0 &&
             !self
                 .svg_shown_rasters
                 .values()

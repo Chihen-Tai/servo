@@ -860,3 +860,32 @@ fn test_svg_rasterization_keeps_previous_for_same_element() {
         RasterizationResult::Image(_)
     ));
 }
+
+#[test]
+/// One `<svg>` element laid out at two sizes in the same pass keeps both rasterizations: each
+/// finished raster used to evict the other, so the element was rasterized again every frame.
+fn test_svg_rasterization_keeps_other_sizes_of_same_serialization() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let id = load_svg(&cache, &key_receiver, "http://example.com/sizes.svg");
+    let svg_id = Some(Uuid::new_v4());
+    let small = webrender_api::units::DeviceIntSize::new(146, 12);
+    let large = webrender_api::units::DeviceIntSize::new(300, 24);
+    let rasterize = |size| loop {
+        handle_pending_key_requests(&cache, &key_receiver);
+        if let RasterizationResult::Image(image) = cache.rasterize_vector_image(id, size, svg_id) {
+            return image;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    rasterize(small);
+    rasterize(large);
+    assert!(matches!(
+        cache.rasterize_vector_image(id, small, svg_id),
+        RasterizationResult::Image(_)
+    ));
+    assert!(matches!(
+        cache.rasterize_vector_image(id, large, svg_id),
+        RasterizationResult::Image(_)
+    ));
+}
