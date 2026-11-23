@@ -203,7 +203,38 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_env = "ohos")))]
+#[cfg(target_os = "macos")]
+mod platform {
+    //! macOS schedules by QoS class. Threads that servo spawns run at the default class, the
+    //! same as any build or background job, so on a busy machine script, canvas and
+    //! WebRender threads competed with them for cores. Gecko's main thread and Chromium's
+    //! renderer main and compositor threads run at user-interactive.
+    use crate::threadboost::{BoostAffinity, ThreadPriority};
+
+    // From <pthread/qos.h>.
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
+
+    #[allow(unsafe_code)]
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+
+    #[allow(unsafe_code)]
+    pub fn boost_thread(priority: ThreadPriority, _: BoostAffinity) {
+        let class = match priority {
+            ThreadPriority::Critical => QOS_CLASS_USER_INTERACTIVE,
+            ThreadPriority::Elevated => QOS_CLASS_USER_INITIATED,
+            ThreadPriority::Default => return,
+        };
+        // SAFETY: only changes the calling thread's QoS class.
+        if unsafe { pthread_set_qos_class_self_np(class, 0) } != 0 {
+            log::warn!("Failed to set the QoS class of the current thread.");
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_env = "ohos")))]
 mod platform {
     pub fn boost_thread(_: super::ThreadPriority, _: super::BoostAffinity) {}
 }
