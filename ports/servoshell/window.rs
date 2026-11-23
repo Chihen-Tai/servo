@@ -343,6 +343,11 @@ impl ServoShellWindow {
     }
 
     pub(crate) fn update_and_request_repaint_if_necessary(&self, state: &RunningAppState) {
+        // Nothing is painted while the window is occluded; pending updates wait for it to be
+        // visible again (a request here would only bring back a redraw that is skipped).
+        if self.webview_collection.borrow().occluded() {
+            return;
+        }
         let updated_user_interface = self.needs_update.take() &&
             self.platform_window
                 .update_user_interface_state(state, self);
@@ -645,6 +650,7 @@ pub(crate) trait PlatformWindow {
     }
     fn window_rect(&self) -> DeviceIndependentIntRect;
     fn maximize(&self, _: &WebView) {}
+    fn set_minimized(&self, _: bool) {}
     fn has_platform_focus(&self) -> bool {
         true
     }

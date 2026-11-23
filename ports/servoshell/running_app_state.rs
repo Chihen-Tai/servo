@@ -84,6 +84,10 @@ pub struct WebViewCollection {
 
     /// Tabs that are being or have been unloaded.
     unload_state: HashMap<WebViewId, UnloadState>,
+
+    /// Whether the window is fully occluded, minimized, on another Space or behind the lock
+    /// screen. Its active [`WebView`] is then hidden like a background tab.
+    occluded: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -290,7 +294,9 @@ impl WebViewCollection {
                 if self.has_system_focus {
                     webview.set_focused(true);
                 }
-                webview.show();
+                if !self.occluded {
+                    webview.show();
+                }
                 if restore {
                     // The unloaded document is one history entry back.
                     webview.go_back(1);
@@ -343,6 +349,27 @@ impl WebViewCollection {
             }
         }
         (due, next)
+    }
+
+    pub(crate) fn occluded(&self) -> bool {
+        self.occluded
+    }
+
+    /// Hide the active [`WebView`] while the window cannot be seen, as Firefox and Chrome do:
+    /// rendering, rAF and the display link stop, timers are throttled and the page sees
+    /// `visibilityState == "hidden"`. Audible media keeps playing. The tab is not added to
+    /// `hidden_since`, so it is never unloaded for being occluded.
+    pub(crate) fn set_occluded(&mut self, occluded: bool) {
+        if std::mem::replace(&mut self.occluded, occluded) == occluded {
+            return;
+        }
+        if let Some(active) = self.active() {
+            if occluded {
+                active.hide();
+            } else {
+                active.show();
+            }
+        }
     }
 
     pub(crate) fn set_focused(&mut self, focused: bool) {

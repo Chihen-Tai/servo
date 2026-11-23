@@ -5654,6 +5654,7 @@ where
             WebDriverCommandMsg::GetViewportSize(..) |
             WebDriverCommandMsg::SetWindowRect(..) |
             WebDriverCommandMsg::MaximizeWebView(..) |
+            WebDriverCommandMsg::MinimizeWebView(..) |
             WebDriverCommandMsg::LoadUrl(..) |
             WebDriverCommandMsg::Refresh(..) |
             WebDriverCommandMsg::InputEvent(..) |
