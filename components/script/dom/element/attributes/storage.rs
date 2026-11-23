@@ -635,8 +635,8 @@ impl AttributeStorage {
         index: usize,
         element: &Element,
     ) -> DomRoot<Attr> {
-        let mut attributes = self.0.borrow_mut();
-        let Some(attributes) = &mut *attributes else {
+        let mut storage = self.0.borrow_mut();
+        let Some(attributes) = &mut *storage else {
             assert_valid_index(index, 0);
             unreachable!("The above should panic with the right message");
         };
@@ -661,6 +661,8 @@ impl AttributeStorage {
                 _ => unreachable!(),
             }
         };
+        // `Attr::new` can GC, and tracing this storage borrows it.
+        drop(storage);
 
         let doc = element.owner_document();
         let (local_name, name, namespace, prefix) = data.identifier.into_parts();
@@ -675,7 +677,8 @@ impl AttributeStorage {
             Some(element),
         );
 
-        let slot = &mut attributes.slice_mut()[index];
+        let mut attributes = self.0.borrow_mut();
+        let slot = &mut attributes.as_mut().unwrap().slice_mut()[index];
         unsafe {
             slot.assume_init_drop();
         }
