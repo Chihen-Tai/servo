@@ -433,16 +433,18 @@ impl InlineFormattingContextBuilder {
 
                 // If this character has a strong right-to-left class the new inline formatting context will
                 // need to be BiDi-aware. This match is derived from the list of strong right-to-left classes
-                // at https://www.unicode.org/reports/tr44/#Bidi_Class_Values.
+                // at https://www.unicode.org/reports/tr44/#Bidi_Class_Values. No character
+                // below U+0590 (Hebrew) has one of them.
                 self.has_right_to_left_content = self.has_right_to_left_content ||
-                    matches!(
-                        bidi_class_map.get(character),
-                        BidiClass::RightToLeft |
-                            BidiClass::ArabicLetter |
-                            BidiClass::RightToLeftEmbedding |
-                            BidiClass::RightToLeftIsolate |
-                            BidiClass::RightToLeftOverride
-                    );
+                    character >= '\u{0590}' &&
+                        matches!(
+                            bidi_class_map.get(character),
+                            BidiClass::RightToLeft |
+                                BidiClass::ArabicLetter |
+                                BidiClass::RightToLeftEmbedding |
+                                BidiClass::RightToLeftIsolate |
+                                BidiClass::RightToLeftOverride
+                        );
 
                 self.is_empty = self.is_empty &&
                     match white_space_collapse {
