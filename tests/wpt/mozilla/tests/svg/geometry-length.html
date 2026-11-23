@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SVGGeometryElement getTotalLength and getPointAtLength for each basic shape</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<svg>
+  <path id="path" d="M10,10 h100 v50"/>
+  <rect id="rect" x="5" y="5" width="20" height="10"/>
+  <circle id="circle" cx="50" cy="50" r="10"/>
+  <ellipse id="ellipse" cx="0" cy="0" rx="10" ry="10"/>
+  <line id="line" x1="0" y1="0" x2="30" y2="40"/>
+  <polyline id="polyline" points="0,0 10,0 10,10"/>
+  <polygon id="polygon" points="0,0 10,0 10,10 0,10"/>
+  <path id="empty"/>
+</svg>
+<script>
+const near = (a, b, msg) => assert_approx_equals(a, b, 0.05, msg);
+test(() => {
+  near(path.getTotalLength(), 150, "path");
+  near(rect.getTotalLength(), 60, "rect");
+  near(circle.getTotalLength(), 2 * Math.PI * 10, "circle");
+  near(ellipse.getTotalLength(), 2 * Math.PI * 10, "ellipse");
+  near(line.getTotalLength(), 50, "line");
+  near(polyline.getTotalLength(), 20, "polyline");
+  near(polygon.getTotalLength(), 40, "polygon closes");
+  assert_equals(empty.getTotalLength(), 0, "empty path");
+}, "getTotalLength");
+test(() => {
+  let p = path.getPointAtLength(120);
+  near(p.x, 110); near(p.y, 30);
+  p = path.getPointAtLength(-5);
+  assert_equals(p.x, 10); assert_equals(p.y, 10);
+  p = path.getPointAtLength(1000);
+  near(p.x, 110); near(p.y, 60);
+  p = line.getPointAtLength(25);
+  near(p.x, 15); near(p.y, 20);
+  p = rect.getPointAtLength(25);
+  near(p.x, 25); near(p.y, 10);
+  assert_true(p instanceof DOMPoint);
+}, "getPointAtLength walks the path and clamps the distance");
+test(() => {
+  assert_throws_dom("InvalidStateError", () => empty.getPointAtLength(1));
+}, "getPointAtLength on an empty path throws");
+</script>

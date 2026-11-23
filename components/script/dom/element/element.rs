@@ -47,6 +47,7 @@ use selectors::matching::ElementSelectorFlags;
 use selectors::sink::Push;
 use servo_arc::{Arc as ServoArc, ArcBorrow as ServoArcBorrow};
 use style::applicable_declarations::ApplicableDeclarationBlock;
+use style::computed_values::visibility::T as Visibility;
 use style::attr::{AttrValue, LengthOrPercentageOrAuto};
 use style::context::QuirksMode;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -88,7 +89,7 @@ use crate::dom::bindings::cell::AtomicSafeBorrowMut;
 use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::{
-    ElementMethods, GetHTMLOptions, ScrollIntoViewContainer, ScrollLogicalPosition, ShadowRootInit,
+    CheckVisibilityOptions, ElementMethods, GetHTMLOptions, ScrollIntoViewContainer, ScrollLogicalPosition, ShadowRootInit,
 };
 use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNonNull;
 use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
@@ -3438,6 +3439,41 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     ) -> DomRoot<HTMLCollection> {
         let window = self.owner_window();
         HTMLCollection::by_class_name(cx, &window, self.upcast(), classes)
+    }
+
+    /// <https://drafts.csswg.org/cssom-view/#dom-element-checkvisibility>
+    fn CheckVisibility(&self, cx: &mut JSContext, options: &CheckVisibilityOptions) -> bool {
+        // Step 1. If this does not have an associated box, return false.
+        self.owner_window()
+            .layout_reflow(cx, QueryMsg::ClientRectQuery);
+        if !self.upcast::<Node>().is_being_rendered(None) {
+            return false;
+        }
+        // Step 2 (content-visibility: hidden) and step 5 (contentVisibilityAuto) are skipped:
+        // content-visibility is not supported.
+        // Step 3. If either opacityProperty or checkOpacity is true, and this, or an ancestor of
+        // this in the flat tree, has a computed opacity value of 0, return false.
+        if options.opacityProperty || options.checkOpacity {
+            let no_gc = cx.no_gc();
+            let transparent = self
+                .upcast::<Node>()
+                .inclusive_ancestors_in_flat_tree_unrooted(no_gc)
+                .filter_map(|node| node.downcast::<Element>()?.style_without_reflow())
+                .any(|style| style.get_effects().opacity == 0.);
+            if transparent {
+                return false;
+            }
+        }
+        // Step 4. If either visibilityProperty or checkVisibilityCSS is true, and this is
+        // invisible, return false.
+        if (options.visibilityProperty || options.checkVisibilityCSS) &&
+            self.style_without_reflow()
+                .is_some_and(|style| style.get_inherited_box().visibility != Visibility::Visible)
+        {
+            return false;
+        }
+        // Step 6. Return true.
+        true
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>

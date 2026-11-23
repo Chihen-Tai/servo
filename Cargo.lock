@@ -9532,6 +9532,7 @@ dependencies = [
  "itertools 0.15.0",
  "jiff 1.0.0",
  "keyboard-types",
+ "kurbo",
  "libc",
  "log",
  "malloc_size_of_derive",
