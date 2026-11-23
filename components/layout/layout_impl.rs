@@ -26,9 +26,9 @@ use layout_api::{
     ContainerTimingRecord, DangerousStyleNode, HitTestFlags, HitTestResult, IFrameSizes, Layout,
     LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode, NodeRenderingType,
     OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
-    ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult, ReflowStatistics, RestyleReason,
-    ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity, TrustedNodeAddress,
-    with_layout_state,
+    ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult, ReflowStatistics,
+    RestyleReason, ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity,
+    TrustedNodeAddress, with_layout_state,
 };
 use log::{debug, warn};
 use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf, MallocSizeOfOps};
@@ -93,13 +93,14 @@ use crate::display_list::{DisplayListBuilder, HitTest, PaintTimingHandler, Stack
 use crate::dom::NodeExt;
 use crate::query::{
     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
-    has_spatial_node_inclusive_ancestor, has_sticky_inclusive_ancestor, process_box_area_request,
-    process_box_areas_request, root_scroll_frame_transform_if_current, root_transform_for_node,
-    process_client_rect_request, process_containing_block_descendant_query,
-    process_containing_block_query, process_current_css_zoom_query,
-    process_effective_overflow_query, process_node_scroll_area_request,
-    process_offset_parent_query, process_padding_request, process_resolved_font_style_query, process_resolved_style_request,
-    process_scroll_container_query,
+    has_sticky_inclusive_ancestor, placed_by_root_scroll_frame, process_box_area_request,
+    process_box_areas_request, process_client_rect_request,
+    process_containing_block_descendant_query, process_containing_block_query,
+    process_current_css_zoom_query, process_effective_overflow_query,
+    process_node_scroll_area_request, process_offset_parent_query, process_padding_request,
+    process_resolved_font_style_query, process_resolved_style_request,
+    process_scroll_container_query, root_scroll_frame_transform_if_current,
+    root_transform_for_node,
 };
 use crate::selection::PositionInInlineFormattingContext;
 use crate::traversal::{RecalcStyle, compute_damage_and_rebuild_box_tree};
@@ -444,10 +445,10 @@ impl Layout for LayoutThread {
                 BoxAreaInclusion::Transforms | BoxAreaInclusion::Inlines
             };
 
-            // A box without a transformed, scrolling, fixed or sticky inclusive ancestor sits
-            // in the viewport's scroll frame, so the last stacking context tree answers for it
-            // while that frame's transform is current, and getBoundingClientRect(), focus()
-            // and scrollIntoView() do not rebuild the tree after every change.
+            // A box placed by the viewport's scroll frame alone is answered from the last
+            // stacking context tree while that frame's transform is current, so that
+            // getBoundingClientRect(), focus() and scrollIntoView() do not rebuild the tree
+            // after every change.
             if let (Some(tree), Some(fragment_tree)) = (
                 &*self.stacking_context_tree.borrow(),
                 &*self.fragment_tree.borrow(),
@@ -455,7 +456,7 @@ impl Layout for LayoutThread {
                 let root_transform =
                     root_scroll_frame_transform_if_current(tree, fragment_tree, viewport_details);
                 if !inclusion.contains(BoxAreaInclusion::Transforms) ||
-                    (root_transform.is_some() && !has_spatial_node_inclusive_ancestor(node))
+                    (root_transform.is_some() && placed_by_root_scroll_frame(node, tree))
                 {
                     return process_box_area_request(self, root_transform, node, area, inclusion);
                 }

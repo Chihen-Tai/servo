@@ -690,33 +690,62 @@ fn offset_parent_fragments(node: ServoLayoutNode<'_>) -> Option<OffsetParentFrag
     None
 }
 
-/// Whether `node` or one of its flat tree ancestors is laid out as a sticky box.
+/// Whether the boxes of `node` are placed by the viewport's scroll frame alone, so that the
+/// transform of that frame maps them to the viewport without rebuilding `stacking_context_tree`:
+/// no inclusive ancestor is transformed or sticky, every scroll container ancestor is unscrolled
+/// in the tree (a rebuilt tree restores the offsets and can only clamp them towards zero), and a
+/// fixed-position inclusive ancestor is only allowed while the viewport is unscrolled as well.
+/// The scroll offset of `node` itself does not move its boxes.
 #[expect(unsafe_code)]
-/// Whether `node` or a flat tree ancestor has a spatial node of its own in the stacking
-/// context tree (reference frame, scroll frame or sticky frame), or is fixed-positioned and so
-/// outside the viewport's scroll frame.
-pub(crate) fn has_spatial_node_inclusive_ancestor(node: ServoLayoutNode<'_>) -> bool {
+pub(crate) fn placed_by_root_scroll_frame(
+    node: ServoLayoutNode<'_>,
+    stacking_context_tree: &StackingContextTree,
+) -> bool {
+    let paint_info = &stacking_context_tree.paint_info;
+    let scroll_tree = &paint_info.scroll_tree;
+    let unscrolled = |id| scroll_tree.scroll_offset(id) == Some(LayoutVector2D::zero());
+    let viewport_unscrolled = match &scroll_tree.get_node(paint_info.root_scroll_node_id).info {
+        SpatialTreeNodeInfo::Scroll(scroll_info) => scroll_info.offset == LayoutVector2D::zero(),
+        _ => false,
+    };
+
     let mut maybe_node = Some(node);
+    let mut is_ancestor = false;
     while let Some(node) = maybe_node {
-        if node
+        if let Some(fragment) = node
             .fragments_for_pseudo(None)
             .first()
             .and_then(Fragment::retrieve_box_fragment)
-            .is_some_and(|fragment| {
-                let style = fragment.style();
-                let flags = fragment.base.flags;
-                matches!(style.get_box().position, Position::Sticky | Position::Fixed) ||
-                    style.has_effective_transform_or_perspective(flags) ||
-                    style.establishes_scroll_container(flags)
-            })
         {
-            return true;
+            let style = fragment.style();
+            let flags = fragment.base.flags;
+            match style.get_box().position {
+                Position::Sticky => return false,
+                Position::Fixed if !viewport_unscrolled => return false,
+                _ => {},
+            }
+            if style.has_effective_transform_or_perspective(flags) {
+                return false;
+            }
+            if is_ancestor &&
+                style.establishes_scroll_container(flags) &&
+                !fragment.base.tag.is_some_and(|tag| {
+                    unscrolled(webrender_api::ExternalScrollId(
+                        tag.to_display_list_fragment_id(),
+                        paint_info.pipeline_id,
+                    ))
+                })
+            {
+                return false;
+            }
         }
+        is_ancestor = true;
         maybe_node = unsafe { node.dangerous_flat_tree_parent() };
     }
-    false
+    true
 }
 
+/// Whether `node` or one of its flat tree ancestors is laid out as a sticky box.
 #[expect(unsafe_code)]
 pub(crate) fn has_sticky_inclusive_ancestor(node: ServoLayoutNode<'_>) -> bool {
     let mut maybe_node = Some(node);
