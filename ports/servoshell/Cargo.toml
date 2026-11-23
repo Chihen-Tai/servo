@@ -173,11 +173,8 @@ servo = { workspace = true, features = ["no-wgl"] }
 windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_System_Console"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-dispatch2 = { workspace = true }
 mach2 = { workspace = true }
 objc2 = { workspace = true }
-objc2-core-foundation = { workspace = true }
-objc2-core-video = { workspace = true, features = ["std", "objc2-core-graphics", "CVBase", "CVDisplayLink", "CVReturn"] }
 objc2-app-kit = { workspace = true, features = [
     "std",
     "NSApplication",
