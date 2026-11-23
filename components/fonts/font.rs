@@ -546,7 +546,7 @@ impl Font {
             compute_used_font_features(options, self.template.borrow().font_face_rule.as_deref())
                 .collect();
         let lookup_key = ShapeCacheEntry {
-            text: String::new(),
+            text: text.to_owned(),
             letter_spacing: options.letter_spacing,
             word_spacing: options.word_spacing,
             script: options.script,
@@ -555,20 +555,16 @@ impl Font {
             flags: options.flags,
             font_features,
         };
-        if let Some(shaped_text) = self.shape_text_by_words(text, options, &lookup_key) {
-            return shaped_text;
-        }
-        let lookup_key = ShapeCacheEntry {
-            text: text.to_owned(),
-            ..lookup_key
-        };
 
         if let Some(shaped_text) = self.cached_shape_data.read().shaped_text.get(&lookup_key) {
             return shaped_text.clone();
         }
 
-        let shaped_text =
-            Arc::new(self.shape_text_uncached(text, options, &lookup_key.font_features));
+        let shaped_text = self
+            .shape_text_by_words(text, options, &lookup_key)
+            .unwrap_or_else(|| {
+                Arc::new(self.shape_text_uncached(text, options, &lookup_key.font_features))
+            });
         let mut cache = self.cached_shape_data.write();
         cache.shaped_text.insert(lookup_key, shaped_text.clone());
 
@@ -597,7 +593,7 @@ impl Font {
     /// (`CachingWordShaper`) do: a paragraph repeats most of its words, so this shapes each
     /// distinct word once. Kerning and ligatures across a space are lost, which is why fonts
     /// whose layout tables involve the space glyph are shaped whole (both engines do the same).
-    /// Returns `None` when the text should be shaped whole.
+    /// Returns `None` when the text should be shaped whole. `key` is the cache key of `text`.
     fn shape_text_by_words(
         &self,
         text: &str,
@@ -636,6 +632,12 @@ impl Font {
             return None;
         }
 
+        let key = &ShapeCacheEntry {
+            text: String::new(),
+            language: key.language.clone(),
+            font_features: key.font_features.clone(),
+            ..*key
+        };
         let words: SmallVec<[&str; 32]> = text
             .split_inclusive(' ')
             .flat_map(|word| match word.strip_suffix(' ') {
