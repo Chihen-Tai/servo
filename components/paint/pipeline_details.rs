@@ -45,6 +45,9 @@ pub(crate) struct PipelineDetails {
     /// nodes in `Paint` before forwarding new offsets to WebRender.
     pub scroll_tree: ScrollTree,
 
+    /// Opacities set since the current display list, by property binding key.
+    pub opacities: FxHashMap<u64, f32>,
+
     /// The paint metric status of the first paint.
     pub first_paint_metric: PaintMetricState,
 
@@ -100,6 +103,7 @@ impl PipelineDetails {
             animation_callbacks_running: false,
             throttled: false,
             scroll_tree: ScrollTree::default(),
+            opacities: Default::default(),
             first_paint_metric: PaintMetricState::Waiting,
             first_contentful_paint_metric: PaintMetricState::Waiting,
             lcp_candidates: VecDeque::new(),

@@ -93,7 +93,9 @@ use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, Accessi
 use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
 use crate::display_list::{
     DisplayListBuilder, DisplayListCulling, HitTest, PaintTimingHandler, StackingContextTree,
+    opacity_binding_key,
 };
+use crate::fragment_tree::Tag;
 use crate::dom::NodeExt;
 use crate::query::{
     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
@@ -274,6 +276,11 @@ pub struct LayoutThread {
     /// Nodes whose fragments may have changed in place since the stacking context tree was
     /// last built, with their flat tree ancestors. See [`StackingContextTree::rebuild`].
     stacking_context_tree_dirty_nodes: RefCell<FxHashSet<OpaqueNode>>,
+
+    /// Elements whose opacity changed without other changes that affect painting. Their
+    /// opacity is a WebRender property binding, so that it can change without a new display
+    /// list.
+    opacity_bindings: RefCell<FxHashSet<OpaqueNode>>,
 
     /// If the last display list left out content, the scroll offsets it was built with and
     /// how far, in total, they may move before a new display list is needed.
@@ -1049,6 +1056,7 @@ impl LayoutThread {
                 as StylesheetWebFontLoadFinishedCallback,
             restyled_ink_overflow: Cell::new(Au::zero()),
             stacking_context_tree_dirty_nodes: Default::default(),
+            opacity_bindings: Default::default(),
             culled_display_list_scroll_offsets: Default::default(),
         }
     }
@@ -1576,6 +1584,7 @@ impl LayoutThread {
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
             restyled_ink_overflow: Default::default(),
             changed_nodes: Default::default(),
+            opacity_changes: Default::default(),
         };
 
         let recalc_style_traversal = RecalcStyle::new(&layout_context);
@@ -1682,7 +1691,10 @@ impl LayoutThread {
             self.need_new_stacking_context_tree.set(true);
         }
         if damage.contains(LayoutDamage::Repaint) {
-            self.need_new_display_list.set(true);
+            let opacity_changes = std::mem::take(&mut *layout_context.opacity_changes.lock());
+            if !self.update_opacities_without_display_list(damage, opacity_changes) {
+                self.need_new_display_list.set(true);
+            }
         }
 
         let mut insert_accessibility_damage_if_necessary = |node: ServoLayoutNode<'dom>| {
@@ -1784,6 +1796,46 @@ impl LayoutThread {
             std::mem::take(&mut *iframe_sizes),
             stylist_update.changed_web_fonts,
         )
+    }
+
+    /// When the only restyles that need a new display list change opacities that the current
+    /// display list has property bindings for, send the new values to `Paint` instead and
+    /// return true. Otherwise, bind the opacities of the changed elements from the next
+    /// display list on.
+    fn update_opacities_without_display_list(
+        &self,
+        damage: LayoutDamage,
+        (opacities, other_changes): (Vec<(OpaqueNode, f32)>, usize),
+    ) -> bool {
+        if opacities.is_empty() || !pref!(layout_opacity_property_binding_enabled) {
+            return false;
+        }
+        let mut bindings = self.opacity_bindings.borrow_mut();
+        if damage != LayoutDamage::Repaint ||
+            other_changes != 0 ||
+            self.need_new_display_list.get() ||
+            !self.have_ever_generated_display_list.get() ||
+            !opacities.iter().all(|(node, _)| bindings.contains(node))
+        {
+            if bindings.len() > 4096 {
+                bindings.clear();
+            }
+            bindings.extend(opacities.iter().map(|(node, _)| *node));
+            return false;
+        }
+        let opacities = opacities
+            .into_iter()
+            .map(|(node, opacity)| {
+                let tag = Tag {
+                    node,
+                    pseudo_element_chain: Default::default(),
+                };
+                (opacity_binding_key(tag), opacity)
+            })
+            .collect();
+        self.paint_api
+            .update_opacities(self.webview_id, self.id, opacities);
+        true
     }
 
     fn build_stacking_context_tree_for_reflow(&self, reflow_request: &ReflowRequest) -> bool {
@@ -1952,6 +2004,7 @@ impl LayoutThread {
             reflow_statistics,
             reflow_request.frame_focused,
             culling,
+            &self.opacity_bindings.borrow(),
         );
         // Scrolling by up to half the margin keeps everything visible in the display list
         // and leaves the other half for scrolling while a new one is built.

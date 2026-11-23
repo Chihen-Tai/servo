@@ -138,6 +138,10 @@ pub enum PaintMessage {
     /// Ask the renderer to generate a frame for the current set of display lists
     /// from the given `PainterId`s that have been sent to the renderer.
     GenerateFrame(Vec<PainterId>),
+    /// New values for opacity property bindings of the current display list of a pipeline
+    /// (binding key and opacity), which replace the values in that display list until the
+    /// pipeline sends a new one. Renders a frame.
+    UpdateOpacities(WebViewId, PipelineId, Vec<(u64, f32)>),
     /// Create a new image key. The result will be returned via the
     /// provided channel sender.
     GenerateImageKey(WebViewId, GenericSender<ImageKey>),
@@ -358,6 +362,22 @@ impl CrossProcessPaintApi {
 
         if let Err(error) = display_list_data_sender.send(display_list_data) {
             warn!("Error sending display list: {error}");
+        }
+    }
+
+    /// See [`PaintMessage::UpdateOpacities`].
+    pub fn update_opacities(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        opacities: Vec<(u64, f32)>,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::UpdateOpacities(
+            webview_id,
+            pipeline_id,
+            opacities,
+        )) {
+            warn!("Error updating opacities: {error}");
         }
     }
 

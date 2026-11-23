@@ -31,6 +31,7 @@ use style::computed_values::mix_blend_mode::T as ComputedMixBlendMode;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::text_decoration_style::T as ComputedTextDecorationStyle;
 use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
+use rustc_hash::FxHashSet;
 use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
 use style::properties::longhands::visibility::computed_value::T as Visibility;
@@ -182,6 +183,15 @@ pub(crate) struct DisplayListBuilder<'a> {
 
     /// Whether any content was left out of the display list.
     culled_anything: bool,
+
+    /// Elements whose opacity is given as a property binding, see [`opacity_binding_key`].
+    opacity_bindings: &'a FxHashSet<OpaqueNode>,
+}
+
+/// The WebRender property binding key for the opacity of the element with the given tag. Its
+/// value can then change without a new display list.
+pub(crate) fn opacity_binding_key(tag: Tag) -> u64 {
+    tag.to_display_list_fragment_id()
 }
 
 /// Leaving out content far from the viewport.
@@ -293,6 +303,7 @@ impl DisplayListBuilder<'_> {
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
         culling: Option<DisplayListCulling>,
+        opacity_bindings: &FxHashSet<OpaqueNode>,
     ) -> (BuiltDisplayList, bool) {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
@@ -344,6 +355,7 @@ impl DisplayListBuilder<'_> {
             cull_slack: culling.as_ref().map_or(Au::zero(), |culling| culling.slack),
             no_cull_depth: 0,
             culled_anything: false,
+            opacity_bindings,
         };
 
         // Clear any caret color from previous display list constructions.
@@ -635,10 +647,16 @@ impl DisplayListBuilder<'_> {
                     .map(|filter| FilterToWebRender::to_webrender(filter, &style))
                     .collect();
                 if effects.opacity != 1.0 {
-                    filters.push(wr::FilterOp::Opacity(
-                        effects.opacity.into(),
-                        effects.opacity,
-                    ));
+                    let binding = match fragment.base.tag {
+                        Some(tag) if self.opacity_bindings.contains(&tag.node) => {
+                            PropertyBinding::Binding(
+                                PropertyBindingKey::new(opacity_binding_key(tag)),
+                                effects.opacity,
+                            )
+                        },
+                        _ => effects.opacity.into(),
+                    };
+                    filters.push(wr::FilterOp::Opacity(binding, effects.opacity));
                 }
             },
             // WebRender only needs a stacking context at the root when the root stacking

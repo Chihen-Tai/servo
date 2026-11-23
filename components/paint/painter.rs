@@ -667,11 +667,42 @@ impl Painter {
                 })
             })
             .collect();
+        let floats = self
+            .webview_renderers
+            .values()
+            .flat_map(|webview_renderer| webview_renderer.pipelines.values())
+            .flat_map(|details| details.opacities.iter())
+            .map(|(key, value)| PropertyValue {
+                key: PropertyBindingKey::new(*key),
+                value: *value,
+            })
+            .collect();
         transaction.append_dynamic_properties(DynamicProperties {
             transforms,
-            floats: Vec::new(),
+            floats,
             colors,
         });
+    }
+
+    /// See [`paint_api::PaintMessage::UpdateOpacities`].
+    pub(crate) fn update_opacities(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        opacities: Vec<(u64, f32)>,
+    ) {
+        let Some(details) = self
+            .webview_renderers
+            .get_mut(&webview_id)
+            .and_then(|webview_renderer| webview_renderer.pipelines.get_mut(&pipeline_id))
+        else {
+            return;
+        };
+        details.opacities.extend(opacities);
+        let mut transaction = Transaction::new();
+        self.add_dynamic_properties_to_transaction(&mut transaction);
+        self.generate_frame(&mut transaction, RenderReasons::ANIMATED_PROPERTY);
+        self.send_transaction(transaction);
     }
 
     /// Set the root pipeline for our WebRender scene to a display list that consists of an iframe
@@ -1073,6 +1104,7 @@ impl Painter {
             display_list_info.scroll_tree,
             display_list_info.iframes,
         );
+        details.opacities.clear();
         details.viewport_scale = Some(display_list_info.viewport_details.hidpi_scale_factor);
 
         let epoch = display_list_info.epoch.into();

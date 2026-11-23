@@ -1,0 +1,32 @@
+<!doctype html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>Opacity changes that only change opacity are painted, also when applied without a new display list</title>
+<link rel="match" href="opacity-property-binding-ref.html">
+<style>
+div { width: 100px; height: 100px; background: blue; margin: 10px; }
+</style>
+<div id="a" style="opacity: 0.9"></div>
+<div id="b" style="opacity: 0.1"><div style="background: red; width: 50px; height: 50px; margin: 0"></div></div>
+<div id="c" style="opacity: 0.3; background: yellow"></div>
+<script>
+function frame() { return new Promise(resolve => requestAnimationFrame(() => resolve())); }
+onload = async () => {
+  const a = document.getElementById("a"), b = document.getElementById("b"), c = document.getElementById("c");
+  await frame();
+  // The first change of an element's opacity builds a display list that binds it; the
+  // following ones are applied without one.
+  for (const value of [0.8, 0.6, 0.4, 0.25]) {
+    a.style.opacity = value;
+    b.style.opacity = 1 - value;
+    await frame();
+  }
+  // A change of something else together with opacity needs a new display list.
+  c.style.opacity = 0.5;
+  c.style.background = "green";
+  await frame();
+  await frame();
+  document.documentElement.classList.remove("reftest-wait");
+};
+</script>
+</html>

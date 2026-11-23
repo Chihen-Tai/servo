@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<div id="box" style="width: 50px; height: 50px; background: green; opacity: 0.5"></div>
+<script>
+    setup({explicit_done:true});
+    window.onload = () => {
+        const box = document.getElementById("box");
+        test(() => {
+            ServoTestUtils.forceLayout();
+            box.style.opacity = 0.6;
+            assert_array_equals(ServoTestUtils.forceLayout().phases, ["BuiltDisplayList"]);
+        }, "The first opacity change of an element builds a display list");
+
+        test(() => {
+            box.style.opacity = 0.7;
+            assert_array_equals(ServoTestUtils.forceLayout().phases, []);
+        }, "Further opacity-only changes do not build a display list");
+
+        test(() => {
+            box.style.opacity = 0.8;
+            box.style.backgroundColor = "blue";
+            assert_array_equals(ServoTestUtils.forceLayout().phases, ["BuiltDisplayList"]);
+        }, "An opacity change together with another change builds a display list");
+
+        test(() => {
+            box.style.opacity = 1;
+            assert_array_equals(ServoTestUtils.forceLayout().phases, ["BuiltStackingContextTree", "BuiltDisplayList"]);
+        }, "Opacity 1 removes the stacking context");
+
+        done();
+    }
+</script>

@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Reference: opacity changed without a new display list</title>
+<style>
+div { width: 100px; height: 100px; background: blue; margin: 10px; }
+</style>
+<div style="opacity: 0.25"></div>
+<div style="opacity: 0.75"><div style="background: red; width: 50px; height: 50px; margin: 0"></div></div>
+<div style="opacity: 0.5; background: green"></div>
