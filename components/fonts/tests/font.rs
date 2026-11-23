@@ -132,3 +132,60 @@ fn test_font_can_do_fast_shaping() {
     assert!(!dejavu_sans.can_do_fast_shaping("WAVE", &shaping_options));
     assert!(!dejavu_sans_fast_shapeable.can_do_fast_shaping("WAVE", &shaping_options));
 }
+
+#[test]
+fn test_shape_text_by_words() {
+    // No GSUB or GPOS, so the space glyph is in no layout lookup, and non-ASCII text goes
+    // through HarfBuzz one word at a time.
+    let font = make_font(
+        [
+            env!("CARGO_MANIFEST_DIR"),
+            "tests",
+            "support",
+            "dejavu-fonts-ttf-2.37",
+            "ttf",
+            "DejaVuSansNoGSUBNoGPOS.ttf",
+        ]
+        .iter()
+        .collect(),
+    );
+    let options = ShapingOptions {
+        letter_spacing: Au::zero(),
+        word_spacing: Au::from_px(3),
+        script: Script::Latin,
+        language: atom!(""),
+        language_override: None,
+        flags: ShapingFlags::empty(),
+        ligatures: FontVariantLigatures::NORMAL,
+        numeric: FontVariantNumeric::NORMAL,
+        east_asian: FontVariantEastAsian::NORMAL,
+        feature_settings: FontFeatureSettings::normal(),
+        position: FontVariantPosition::Normal,
+        alternates: Default::default(),
+    };
+    let glyphs = |text: &str| {
+        let shaped = font.shape_text(text, &options);
+        let glyphs: Vec<_> = shaped
+            .glyphs()
+            .map(|glyph| (glyph.id(), glyph.advance(), glyph.character_count()))
+            .collect();
+        (glyphs, shaped.character_count())
+    };
+
+    for text in ["héllo wörld, héllo wörld", "  héllo  wörld  ", "wörld héllo wörld "] {
+        let (mut expected, mut count) = (vec![], Default::default());
+        for word in text.split_inclusive(' ') {
+            for piece in [word.trim_end_matches(' '), &word[word.trim_end_matches(' ').len()..]] {
+                if !piece.is_empty() {
+                    let (piece_glyphs, piece_count) = glyphs(piece);
+                    expected.extend(piece_glyphs);
+                    count += piece_count;
+                }
+            }
+        }
+        // Twice: the second time the words come from the cache.
+        for _ in 0..2 {
+            assert_eq!(glyphs(text), (expected.clone(), count), "{text:?}");
+        }
+    }
+}

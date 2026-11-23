@@ -261,6 +261,8 @@ struct CachedShapeData {
     glyph_advances: FxHashMap<GlyphId, FractionalPixel>,
     glyph_indices: FxHashMap<char, Option<GlyphId>>,
     shaped_text: HashMap<ShapeCacheEntry, Arc<ShapedText>>,
+    /// Shaped words, per set of shaping options; see [`Font::shape_text_by_words`].
+    shaped_words: HashMap<ShapeCacheEntry, FxHashMap<Box<str>, Arc<ShapedText>>>,
 }
 
 impl malloc_size_of::MallocSizeOf for CachedShapeData {
@@ -272,7 +274,16 @@ impl malloc_size_of::MallocSizeOf for CachedShapeData {
             .iter()
             .map(|(key, value)| key.size_of(ops) + (*value).size_of(ops))
             .sum::<usize>();
-        self.glyph_advances.size_of(ops) + self.glyph_indices.size_of(ops) + shaped_text_size
+        let shaped_words_size = self
+            .shaped_words
+            .values()
+            .flatten()
+            .map(|(word, value)| word.len() + (*value).size_of(ops))
+            .sum::<usize>();
+        self.glyph_advances.size_of(ops) +
+            self.glyph_indices.size_of(ops) +
+            shaped_text_size +
+            shaped_words_size
     }
 }
 
@@ -307,6 +318,10 @@ pub struct Font {
     /// FIXME: This should be removed entirely in favor of better caching if necessary.
     /// See <https://github.com/servo/servo/pull/11273#issuecomment-222332873>.
     can_do_fast_shaping: OnceLock<bool>,
+
+    /// Whether the space glyph takes part in this font's OpenType layout lookups, which keeps
+    /// text from being shaped word by word.
+    space_in_layout_tables: OnceLock<bool>,
 
     /// The family name of the font.
     ///
@@ -393,6 +408,7 @@ impl Font {
             synthesized_small_caps,
             has_color_bitmap_or_colr_table: OnceLock::new(),
             can_do_fast_shaping: OnceLock::new(),
+            space_in_layout_tables: OnceLock::new(),
             family_name: Default::default(),
         })
     }
@@ -530,7 +546,7 @@ impl Font {
             compute_used_font_features(options, self.template.borrow().font_face_rule.as_deref())
                 .collect();
         let lookup_key = ShapeCacheEntry {
-            text: text.to_owned(),
+            text: String::new(),
             letter_spacing: options.letter_spacing,
             word_spacing: options.word_spacing,
             script: options.script,
@@ -539,28 +555,142 @@ impl Font {
             flags: options.flags,
             font_features,
         };
+        if let Some(shaped_text) = self.shape_text_by_words(text, options, &lookup_key) {
+            return shaped_text;
+        }
+        let lookup_key = ShapeCacheEntry {
+            text: text.to_owned(),
+            ..lookup_key
+        };
 
         if let Some(shaped_text) = self.cached_shape_data.read().shaped_text.get(&lookup_key) {
             return shaped_text.clone();
         }
 
-        let glyphs = if self.can_do_fast_shaping(text, options) {
-            debug!("shape_text: Using ASCII fast path.");
-            self.shape_text_fast(text, options)
-        } else {
-            debug!("shape_text: Using Harfbuzz.");
-            self.shaper.get_or_init(|| Shaper::new(self)).shape_text(
-                text,
-                options,
-                &lookup_key.font_features,
-            )
-        };
-
-        let shaped_text = Arc::new(glyphs);
+        let shaped_text =
+            Arc::new(self.shape_text_uncached(text, options, &lookup_key.font_features));
         let mut cache = self.cached_shape_data.write();
         cache.shaped_text.insert(lookup_key, shaped_text.clone());
 
         shaped_text
+    }
+
+    fn shape_text_uncached(
+        &self,
+        text: &str,
+        options: &ShapingOptions,
+        font_features: &[(Tag, u32)],
+    ) -> ShapedText {
+        if self.can_do_fast_shaping(text, options) {
+            debug!("shape_text: Using ASCII fast path.");
+            self.shape_text_fast(text, options)
+        } else {
+            debug!("shape_text: Using Harfbuzz.");
+            self.shaper
+                .get_or_init(|| Shaper::new(self))
+                .shape_text(text, options, font_features)
+        }
+    }
+
+    /// Shape left-to-right text that HarfBuzz would shape one space-separated word at a time,
+    /// each word through a per-font cache, as Gecko (`gfxFont::SplitAndInitTextRun`) and Blink
+    /// (`CachingWordShaper`) do: a paragraph repeats most of its words, so this shapes each
+    /// distinct word once. Kerning and ligatures across a space are lost, which is why fonts
+    /// whose layout tables involve the space glyph are shaped whole (both engines do the same).
+    /// Returns `None` when the text should be shaped whole.
+    fn shape_text_by_words(
+        &self,
+        text: &str,
+        options: &ShapingOptions,
+        key: &ShapeCacheEntry,
+    ) -> Option<Arc<ShapedText>> {
+        const MIN_TEXT_LENGTH: usize = 16;
+        const MAX_CACHED_WORD_LENGTH: usize = 32;
+        // ponytail: the cache of one set of options is dropped whole when full, an LRU if
+        // pages with huge vocabularies show up in profiles.
+        const MAX_CACHED_WORDS: usize = 16384;
+
+        if text.len() < MIN_TEXT_LENGTH ||
+            options.flags.contains(ShapingFlags::RTL_FLAG) ||
+            !text.as_bytes().contains(&b' ') ||
+            self.can_do_fast_shaping(text, options)
+        {
+            return None;
+        }
+        // A space followed by a combining mark is one cluster.
+        let mut characters = text.chars().peekable();
+        while let Some(character) = characters.next() {
+            if character == ' ' &&
+                characters
+                    .peek()
+                    .is_some_and(|next| starts_cluster_with_space(*next))
+            {
+                return None;
+            }
+        }
+        let shaper = self.shaper.get_or_init(|| Shaper::new(self));
+        if *self
+            .space_in_layout_tables
+            .get_or_init(|| shaper.space_in_layout_tables())
+        {
+            return None;
+        }
+
+        let words: SmallVec<[&str; 32]> = text
+            .split_inclusive(' ')
+            .flat_map(|word| match word.strip_suffix(' ') {
+                Some("") => [Some(" "), None],
+                Some(word) => [Some(word), Some(" ")],
+                None => [Some(word), None],
+            })
+            .flatten()
+            .collect();
+
+        let mut shaped_words: SmallVec<[Option<Arc<ShapedText>>; 32]> = {
+            let cache = self.cached_shape_data.read();
+            let cached = cache.shaped_words.get(key);
+            words
+                .iter()
+                .map(|word| cached.and_then(|cached| cached.get(*word)).cloned())
+                .collect()
+        };
+
+        let mut new_words: FxHashMap<&str, Arc<ShapedText>> = FxHashMap::default();
+        for (word, shaped_word) in words.iter().zip(shaped_words.iter_mut()) {
+            if shaped_word.is_some() {
+                continue;
+            }
+            let shaped = new_words
+                .entry(word)
+                .or_insert_with(|| {
+                    Arc::new(self.shape_text_uncached(word, options, &key.font_features))
+                })
+                .clone();
+            if shaped.is_rtl() {
+                return None;
+            }
+            *shaped_word = Some(shaped);
+        }
+
+        if !new_words.is_empty() {
+            let mut cache = self.cached_shape_data.write();
+            let cached = cache.shaped_words.entry(key.clone()).or_default();
+            if cached.len() + new_words.len() > MAX_CACHED_WORDS {
+                cached.clear();
+            }
+            cached.extend(
+                new_words
+                    .into_iter()
+                    .filter(|(word, _)| word.len() <= MAX_CACHED_WORD_LENGTH)
+                    .map(|(word, shaped)| (word.into(), shaped)),
+            );
+        }
+
+        let mut shaped_text = ShapedText::new(text.len(), false);
+        for shaped_word in shaped_words.iter().flatten() {
+            shaped_text.append(shaped_word);
+        }
+        Some(Arc::new(shaped_text))
     }
 
     /// Whether not a particular text and [`ShapingOptions`] combination can use
@@ -1351,4 +1481,17 @@ impl VariationAxes {
 
         result
     }
+}
+
+/// Whether `character` after a space extends the space's cluster, so that the space cannot
+/// be shaped apart from what follows.
+fn starts_cluster_with_space(character: char) -> bool {
+    !character.is_ascii() &&
+        (character == '\u{200D}' ||
+            matches!(
+                GeneralCategory::for_char(character),
+                GeneralCategory::NonspacingMark |
+                    GeneralCategory::SpacingMark |
+                    GeneralCategory::EnclosingMark
+            ))
 }

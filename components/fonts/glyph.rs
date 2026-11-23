@@ -451,6 +451,29 @@ impl ShapedText {
         detailed_glyph_index
     }
 
+    pub(crate) fn is_rtl(&self) -> bool {
+        self.is_rtl
+    }
+
+    /// Append the glyphs of `other`, which was shaped from the text that follows this
+    /// [`ShapedText`]'s text. Both must be left-to-right.
+    pub(crate) fn append(&mut self, other: &ShapedText) {
+        debug_assert!(!self.is_rtl && !other.is_rtl);
+        let detailed_glyph_base = self.detailed_glyphs.len();
+        self.glyphs.extend(other.glyphs.iter().map(|glyph| {
+            if glyph.is_simple() {
+                *glyph
+            } else {
+                GlyphEntry::complex(detailed_glyph_base + glyph.detailed_glyph_index())
+            }
+        }));
+        self.detailed_glyphs
+            .extend_from_slice(&other.detailed_glyphs);
+        self.total_advance += other.total_advance;
+        self.character_count += other.character_count;
+        self.total_word_separators += other.total_word_separators;
+    }
+
     pub fn glyphs(&self) -> impl DoubleEndedIterator<Item = GlyphInfo<'_>> + use<'_> {
         self.glyph_slice(0..self.glyphs.len())
     }
