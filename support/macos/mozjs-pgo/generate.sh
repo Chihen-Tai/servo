@@ -33,6 +33,8 @@ name = "mozjs-pgo"
 version = "0.0.0"
 edition = "2021"
 
+[workspace]
+
 [dependencies]
 mozjs_sys = { version = "=${version}", default-features = false, features = ["jit", "intl", "libz-sys"] }
 EOF
