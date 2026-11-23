@@ -184,9 +184,25 @@ impl HeadedWindow {
         let window_handle = winit_window
             .window_handle()
             .expect("could not get window handle from window");
+        #[cfg(target_os = "macos")]
+        let refresh_driver = {
+            use winit::platform::macos::MonitorHandleExtMacOS;
+            super::display_link::DisplayLinkRefreshDriver::new(monitor.native_id())
+                .map(|driver| Rc::new(driver) as Rc<dyn servo::RefreshDriver>)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let refresh_driver = None;
         let window_rendering_context = Rc::new(
-            WindowRenderingContext::new(display_handle, window_handle, inner_size)
-                .expect("Could not create RenderingContext for Window"),
+            match refresh_driver {
+                Some(refresh_driver) => WindowRenderingContext::new_with_refresh_driver(
+                    display_handle,
+                    window_handle,
+                    inner_size,
+                    refresh_driver,
+                ),
+                None => WindowRenderingContext::new(display_handle, window_handle, inner_size),
+            }
+            .expect("Could not create RenderingContext for Window"),
         );
 
         // Setup for GL accelerated media handling. This is only active on certain Linux platforms

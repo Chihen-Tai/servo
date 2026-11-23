@@ -32,6 +32,7 @@ use rustls::{CipherSuite, ClientConfig, NamedGroup, ProtocolVersion};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use servo_config::pref;
 use tokio::net::TcpStream;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
@@ -102,14 +103,47 @@ impl Service<Destination> for ServoHttpConnector {
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// Open connections allowed per scheme, host and port, as Firefox
+/// (`network.http.max-persistent-connections-per-server`) and Chrome do. Without a limit a page
+/// with many subresources opened one connection per request, and servers with a small listen
+/// backlog reset the overflow, so those loads failed (ADR-0025).
+const MAX_CONNECTIONS_PER_HOST: usize = 6;
+
+/// One semaphore per pool key (scheme and authority). A permit is held by the connection for
+/// its whole life, idle in hyper's pool included, so a request that finds no idle connection
+/// and no free permit waits until either a connection returns to the pool or one closes.
+#[derive(Clone, Default)]
+struct HostSlots(Arc<Mutex<HashMap<String, Arc<Semaphore>>>>);
+
+impl HostSlots {
+    fn get(&self, dst: &Destination) -> Arc<Semaphore> {
+        let key = format!(
+            "{}://{}",
+            dst.scheme_str().unwrap_or(""),
+            dst.authority().map(|a| a.as_str()).unwrap_or("")
+        );
+        let mut map = self.0.lock();
+        if map.len() > 256 {
+            map.retain(|_, s| Arc::strong_count(s) > 1);
+        }
+        map.entry(key)
+            .or_insert_with(|| Arc::new(Semaphore::new(MAX_CONNECTIONS_PER_HOST)))
+            .clone()
+    }
+}
+
 #[derive(Clone)]
 pub struct InstrumentedConnector<T> {
     inner: HyperRustlsHttpsConnector<T>,
+    slots: HostSlots,
 }
 
 impl<T> InstrumentedConnector<T> {
     fn new(inner: HyperRustlsHttpsConnector<T>) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            slots: HostSlots::default(),
+        }
     }
 }
 
@@ -122,6 +156,7 @@ impl<T> From<HyperRustlsHttpsConnector<T>> for InstrumentedConnector<T> {
 pub struct InstrumentedStream<T> {
     inner: MaybeHttpsStream<T>,
     tls_info: RefCell<Option<TlsHandshakeInfo>>,
+    _slot: Option<OwnedSemaphorePermit>,
 }
 
 impl<T: Unpin> Unpin for InstrumentedStream<T> {}
@@ -182,6 +217,7 @@ where
             MaybeHttpsStream::Http(inner) => Self {
                 inner: MaybeHttpsStream::Http(inner),
                 tls_info: RefCell::new(None),
+                _slot: None,
             },
             MaybeHttpsStream::Https(tls_stream) => {
                 let (_tcp, tls) = tls_stream.inner().get_ref();
@@ -190,6 +226,7 @@ where
                 Self {
                     inner: MaybeHttpsStream::Https(tls_stream),
                     tls_info: RefCell::new(Some(tls_info)),
+                    _slot: None,
                 }
             },
         }
@@ -290,10 +327,15 @@ where
     }
 
     fn call(&mut self, dst: Destination) -> Self::Future {
+        let slots = self.slots.get(&dst);
+        // The inner future is lazy: nothing connects until it is polled, after the permit.
         let future = self.inner.call(dst);
         Box::pin(async move {
+            let slot = slots.acquire_owned().await?;
             let stream = future.await.map_err(|error| -> BoxError { error })?;
-            Ok(InstrumentedStream::from_maybe_https_stream(stream))
+            let mut stream = InstrumentedStream::from_maybe_https_stream(stream);
+            stream._slot = Some(slot);
+            Ok(stream)
         })
     }
 }
