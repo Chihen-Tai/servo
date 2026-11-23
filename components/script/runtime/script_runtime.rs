@@ -785,6 +785,22 @@ impl Runtime {
                     u32::MAX
                 },
             );
+            // Firefox keeps the JIT Spectre mitigations on except in site-isolated content
+            // processes (`javascript.options.spectre.*`, `.disable_for_isolated_content`).
+            // A content process is site-isolated in multiprocess mode when it hosts one site
+            // (`process_model_max_content_processes` = 0); single-process mode mixes sites.
+            let isolated =
+                opts::get().multiprocess && pref!(process_model_max_content_processes) == 0;
+            let spectre = pref!(js_spectre_mitigations) &&
+                !(isolated && pref!(js_spectre_disable_for_isolated_content));
+            for option in [
+                JSJitCompilerOption::JSJITCOMPILER_SPECTRE_INDEX_MASKING,
+                JSJitCompilerOption::JSJITCOMPILER_SPECTRE_OBJECT_MITIGATIONS,
+                JSJitCompilerOption::JSJITCOMPILER_SPECTRE_STRING_MITIGATIONS,
+                JSJitCompilerOption::JSJITCOMPILER_SPECTRE_VALUE_MASKING,
+            ] {
+                JS_SetGlobalJitCompilerOption(cx, option, spectre as u32);
+            }
             // TODO: handle js.discard_system_source.enabled
             // TODO: handle js.asyncstack.enabled (needs new Spidermonkey)
             // TODO: handle js.throw_on_debugee_would_run (needs new Spidermonkey)
