@@ -3,15 +3,21 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::hash::{Hash, Hasher};
 
 use atomic_refcell::AtomicRefCell;
-use base64::Engine as _;
 use cssparser::Parser;
 use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::SVGElementData;
+use net_traits::image_cache::ImageCacheResult;
+use net_traits::request::RequestId;
+use net_traits::{
+    FetchMetadata, FetchResponseMsg, Metadata, ResourceFetchTiming, ResourceTimingType,
+};
+use rustc_hash::FxHasher;
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, parse_double};
 use style::parser::ParserContext;
@@ -45,9 +51,8 @@ pub(crate) struct SVGSVGElement {
     #[no_trace]
     uuid: Uuid,
     viewbox_ratio: Cell<Option<f32>>,
-    // The XML source of subtree rooted at this SVG element, serialized into
-    // a base64 encoded `data:` url. This is cached to avoid recomputation
-    // on each layout and must be invalidated when the subtree changes.
+    // The URL under which the image cache holds the serialized subtree rooted at this
+    // element (see `to_image_url`). This is cached to avoid recomputation on each layout.
     #[no_trace]
     cached_serialized_data_url: AtomicRefCell<Option<Result<ServoUrl, ()>>>,
     // The serialization before `cached_serialized_data_url`. Layout paints it while the
@@ -117,7 +122,7 @@ impl SVGSVGElement {
             });
         if !has_use_element {
             // Only `<use>` needs the clone (to inline what it references).
-            return Self::to_data_url(
+            return self.to_image_url(
                 self.upcast::<Node>()
                     .xml_serialize(TraversalScope::IncludeNode),
             );
@@ -141,24 +146,56 @@ impl SVGSVGElement {
 
         self.process_use_elements(cx, &cloned_node);
 
-        Self::to_data_url(cloned_node.xml_serialize(TraversalScope::IncludeNode))
+        self.to_image_url(cloned_node.xml_serialize(TraversalScope::IncludeNode))
     }
 
-    fn to_data_url<E>(xml_source: Result<DOMString, E>) -> Option<Result<ServoUrl, ()>> {
+    /// Hands the serialized subtree to the image cache under a short URL naming this element
+    /// and a hash of the source, and returns that URL. Encoding the source into a `data:` URL
+    /// (base64, URL parsing, and decoding it again in fetch) cost about as much as serializing.
+    /// Should the URL ever be fetched instead, it is an empty SVG.
+    fn to_image_url<E>(&self, xml_source: Result<DOMString, E>) -> Option<Result<ServoUrl, ()>> {
         let Ok(xml_source) = xml_source else {
             return Some(Err(()));
         };
-
         let xml_source: String = xml_source.into();
-        let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
-        let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
-        match ServoUrl::parse(&data_url) {
-            Ok(url) => Some(Ok(url)),
-            Err(error) => {
-                error!("Unable to parse serialized SVG data url: {error}");
-                None
-            },
+        let mut hasher = FxHasher::default();
+        xml_source.hash(&mut hasher);
+        let url = ServoUrl::parse(&format!(
+            "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' id='inline-{}-{:x}'/>",
+            self.uuid,
+            hasher.finish()
+        ))
+        .ok()?;
+
+        let window = self.owner_window();
+        let image_cache = window.image_cache();
+        if let ImageCacheResult::ReadyForRequest(id) =
+            image_cache.get_cached_image_status(url.clone(), window.origin().immutable(), None)
+        {
+            let request_id = RequestId::default();
+            let mut metadata = Metadata::default(url.clone());
+            metadata.set_content_type(Some(&mime::IMAGE_SVG));
+            image_cache.notify_pending_response(
+                id,
+                FetchResponseMsg::ProcessResponse(
+                    request_id,
+                    Ok(FetchMetadata::Unfiltered(metadata)),
+                ),
+            );
+            image_cache.notify_pending_response(
+                id,
+                FetchResponseMsg::ProcessResponseChunk(request_id, xml_source.into_bytes().into()),
+            );
+            image_cache.notify_pending_response(
+                id,
+                FetchResponseMsg::ProcessResponseEOF(
+                    request_id,
+                    Ok(()),
+                    ResourceFetchTiming::new(ResourceTimingType::None),
+                ),
+            );
         }
+        Some(Ok(url))
     }
 
     /// Called when this element's subtree changed in a way that may change its rendering.

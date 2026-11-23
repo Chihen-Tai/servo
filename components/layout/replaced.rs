@@ -303,7 +303,9 @@ impl ReplacedContents {
             Some(Err(())) => (None, svg_data.needs_serialization),
             Some(Ok(url)) => match get_image(url) {
                 Ok(image) => (Some(image), svg_data.needs_serialization),
-                Err(ResolveImageError::ImagePending) => (None, false),
+                Err(ResolveImageError::ImagePending | ResolveImageError::OnlyMetadata) => {
+                    (None, false)
+                },
                 Err(_) => (None, svg_data.needs_serialization),
             },
         };
