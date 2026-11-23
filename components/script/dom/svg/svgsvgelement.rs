@@ -204,7 +204,7 @@ impl SVGSVGElement {
         if self.needs_serialization.replace(true) {
             return;
         }
-        self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+        self.upcast::<Node>().dirty(no_gc, NodeDamage::Box);
     }
 
     fn evict_serialization(&self, url: &ServoUrl) {
@@ -282,7 +282,7 @@ impl SVGSVGElement {
             self.evict_serialization(&url);
         }
         self.needs_serialization.set(false);
-        self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+        self.upcast::<Node>().dirty(no_gc, NodeDamage::Box);
     }
 
     /// <https://www.w3.org/TR/SVG11/coords.html#ViewBoxAttribute>
@@ -359,7 +359,7 @@ impl VirtualMethods for SVGSVGElement {
             .attribute_mutated(cx, attr, mutation);
         // `subtree_mutated` dirties only once per serialization, but this element's own
         // attributes (width, height, viewBox) also change its box.
-        self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
+        self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Box);
     }
 
     fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {

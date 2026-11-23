@@ -4655,6 +4655,10 @@ pub(crate) enum NodeDamage {
     ContentOrHeritage,
     /// Other parts of a node changed; attributes, text content, etc.
     Other,
+    /// Only the element's box needs to be rebuilt, e.g. because its replaced content
+    /// (a loaded image, a serialized inline `<svg>`) changed. Its style did not change,
+    /// so it is not restyled.
+    Box,
 }
 
 /// Helper trait to insert an element into vector whose elements
