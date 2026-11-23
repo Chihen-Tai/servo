@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicI32;
 
 use embedder_traits::UntrustedNodeAddress;
 use euclid::Size2D;
@@ -63,6 +64,10 @@ pub(crate) struct LayoutContext<'a> {
 
     /// The device dimensions on which this layout is running, in device pixels.
     pub device_size: Size2D<f32, DevicePixel>,
+
+    /// The largest ink overflow (in app units) of a style given to boxes that were kept,
+    /// see `DisplayListCulling::slack`.
+    pub restyled_ink_overflow: AtomicI32,
 }
 
 impl LayoutContext<'_> {

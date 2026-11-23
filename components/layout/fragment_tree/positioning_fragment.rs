@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use app_units::Au;
 use malloc_size_of_derive::MallocSizeOf;
@@ -32,6 +32,10 @@ pub(crate) struct PositioningFragment {
     /// The scrollable overflow of this anonymous fragment's children.
     scrollable_overflow: SyncPhysicalRectAu,
     scrollable_overflow_is_up_to_date: AtomicBool,
+
+    /// See [`Self::paint_bounds`].
+    paint_bounds: SyncPhysicalRectAu,
+    paint_bounds_generation: AtomicU32,
 
     /// The cumulative content rect of this [`PositioningFragment`]'s parent in
     /// coordinates relative to the initial containing block, but not taking into account
@@ -89,6 +93,8 @@ impl PositioningFragment {
             children,
             scrollable_overflow: Default::default(),
             scrollable_overflow_is_up_to_date: AtomicBool::new(false),
+            paint_bounds: Default::default(),
+            paint_bounds_generation: AtomicU32::new(0),
             cumulative_parent_content_rect: Default::default(),
             is_line_box,
             spatial_tree_node: Default::default(),
@@ -125,6 +131,22 @@ impl PositioningFragment {
                 .store(true, Ordering::Release);
             rect
         }
+    }
+
+    /// Like [`super::BoxFragment::paint_bounds`], in the coordinates of this fragment's rect.
+    pub(crate) fn paint_bounds(&self, generation: u32) -> PhysicalRect<Au> {
+        if self.paint_bounds_generation.load(Ordering::Relaxed) == generation {
+            return self.paint_bounds.get();
+        }
+        let rect = self.base.rect();
+        let origin = rect.origin.to_vector();
+        let bounds = self.children.iter().fold(rect, |bounds, child| {
+            bounds.union(&child.paint_bounds(generation).translate(origin))
+        });
+        self.paint_bounds.set(bounds);
+        self.paint_bounds_generation
+            .store(generation, Ordering::Relaxed);
+        bounds
     }
 
     /// Clear the scrollable overflow on this [`PositioningFragment`]. This is called

@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use app_units::Au;
 use embedder_traits::ViewportDetails;
@@ -219,7 +220,13 @@ pub(crate) struct StackingContextTree {
     /// for things like `overflow`. More clips may be created later during WebRender
     /// display list construction, but they are never added here.
     pub clip_store: StackingContextTreeClipStore,
+
+    /// The generation of fragment paint bounds cached for this tree. Every tree gets a new
+    /// one, because fragment geometry can only have changed if the tree was rebuilt.
+    pub paint_bounds_generation: u32,
 }
+
+static PAINT_BOUNDS_GENERATION: AtomicU32 = AtomicU32::new(1);
 
 impl StackingContextTree {
     /// Create a new [DisplayList] given the dimensions of the layout and the WebRender
@@ -280,6 +287,7 @@ impl StackingContextTree {
             root_stacking_context: StackingContext::root(root_scroll_node_id),
             paint_info,
             clip_store: Default::default(),
+            paint_bounds_generation: PAINT_BOUNDS_GENERATION.fetch_add(1, Ordering::Relaxed),
         };
 
         let mut root_stacking_context = StackingContext::root(root_scroll_node_id);

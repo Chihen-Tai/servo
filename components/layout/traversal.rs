@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use layout_api::{
     DangerousStyleElement, DangerousStyleNode, LayoutDamage, LayoutElement, LayoutNode,
@@ -15,8 +16,13 @@ use style::traversal::{DomTraversal, recalc_style_at};
 
 use crate::BoxTree;
 use crate::context::LayoutContext;
+use crate::display_list::{box_ink_overflow, text_style_ink_overflow};
 use crate::dom::{DOMLayoutData, NodeExt};
 use crate::layout_root::LayoutRoot;
+
+fn ink_overflow(style: &style::properties::ComputedValues) -> app_units::Au {
+    box_ink_overflow(style).max(text_style_ink_overflow(style))
+}
 
 pub struct RecalcStyle<'a> {
     context: &'a LayoutContext<'a>,
@@ -455,6 +461,16 @@ impl<'a> ElementDamageSet<'a> {
         // structures' style references.
         if !self.on_element.is_empty() && !will_rebuild_box {
             self.node.repair_style(&layout_context.style_context);
+
+            // Fragments keep their paint bounds across restyles that do not lay them out
+            // again, so the ink overflow a new style may add is accounted for separately.
+            let mut ink = ink_overflow(&self.node.style(&layout_context.style_context));
+            self.node.with_layout_box_base_including_pseudos(|base| {
+                ink = ink.max(ink_overflow(&base.style));
+            });
+            layout_context
+                .restyled_ink_overflow
+                .fetch_max(ink.0, Ordering::Relaxed);
         }
 
         damage_for_parent
