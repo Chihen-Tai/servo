@@ -228,6 +228,8 @@ partial interface Document {
 // https://drafts.csswg.org/web-animations-1/#extensions-to-the-document-interface
 partial interface Document {
     readonly attribute DocumentTimeline timeline;
+    [Pref="dom_web_animations_enabled"]
+    sequence<Animation> getAnimations();
 };
 
 // Servo internal API.

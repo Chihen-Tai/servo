@@ -61,6 +61,10 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_container_queries_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.has-selector.enabled",
+        preferences.layout_css_has_selector_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.ellipse-corners.enabled",
         preferences.layout_css_ellipse_corners_enabled
     );
@@ -342,6 +346,8 @@ pub struct Preferences {
     // feature: CSS Multicol | #22397 | Web/CSS/Guides/Multicol_layout
     pub layout_css_columns_enabled: bool,
     pub layout_css_container_queries_enabled: bool,
+    /// Whether the `:has()` relational pseudo-class is supported.
+    pub layout_css_has_selector_enabled: bool,
     pub layout_css_ellipse_corners_enabled: bool,
     // feature: Variable fonts | #38800 | Web/CSS/Guides/Fonts/Variable_fonts
     pub layout_css_font_variations_enabled: bool,
@@ -535,7 +541,7 @@ impl Preferences {
             devtools_server_enabled: false,
             devtools_server_listen_address: String::new(),
             devtools_network_response_body_limit: 1024 * 1024, // 1 MB
-            dom_adoptedstylesheet_enabled: false,
+            dom_adoptedstylesheet_enabled: true,
             dom_allow_preloading_module_descendants: false,
             dom_allow_scripts_to_close_windows: false,
             dom_async_clipboard_enabled: false,
@@ -553,7 +559,7 @@ impl Preferences {
             dom_document_dblclick_timeout: 300,
             dom_entries_api_enabled: false,
             dom_exec_command_enabled: false,
-            dom_fontface_enabled: false,
+            dom_fontface_enabled: true,
             dom_fullscreen_test: false,
             dom_gamepad_enabled: true,
             dom_hidden_freeze_delay_ms: 5 * 60 * 1000,
@@ -604,7 +610,7 @@ impl Preferences {
             dom_touch_events_legacy_apis_enabled: cfg!(target_os = "android") |
                 cfg!(target_env = "ohos"),
             dom_transient_activation_duration_ms: 5000,
-            dom_web_animations_enabled: false,
+            dom_web_animations_enabled: true,
             dom_webgl2_enabled: false,
             dom_webgpu_enabled: false,
             dom_webgpu_wgpu_backend: String::new(),
@@ -683,6 +689,7 @@ impl Preferences {
             layout_css_backdrop_filter_enabled: false,
             layout_css_columns_enabled: false,
             layout_css_container_queries_enabled: false,
+            layout_css_has_selector_enabled: true,
             layout_css_ellipse_corners_enabled: false,
             layout_css_font_variations_enabled: false,
             layout_css_webkit_text_fill_color_enabled: false,

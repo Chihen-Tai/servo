@@ -90,6 +90,27 @@ impl AnimationEffect {
         &self.window
     }
 
+    /// <https://drafts.csswg.org/web-animations-1/#end-time>, in milliseconds.
+    pub(crate) fn end_time(&self) -> f64 {
+        let timing = self.specified_timing_properties.borrow();
+        let duration = timing.iteration_duration.computed_value();
+        // <https://drafts.csswg.org/web-animations-1/#active-duration>
+        let active_duration = if duration == 0. || timing.iteration_count == 0. {
+            0.
+        } else {
+            duration * timing.iteration_count
+        };
+        (*timing.start_delay + active_duration + *timing.end_delay).max(0.)
+    }
+
+    /// Whether the effect keeps applying after its active interval ends.
+    pub(crate) fn fills_forwards(&self) -> bool {
+        matches!(
+            self.specified_timing_properties.borrow().fill_mode,
+            FillMode::Forwards | FillMode::Both
+        )
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#update-the-timing-properties-of-an-animation-effect>
     pub(crate) fn update_the_timing_properties(
         &self,

@@ -4609,8 +4609,20 @@ impl VirtualMethods for Node {
             list.as_children_list().children_changed(mutation);
         }
 
-        self.owner_doc_unrooted(cx.no_gc())
-            .content_and_heritage_changed(cx.no_gc(), self);
+        let document = self.owner_doc_unrooted(cx.no_gc());
+        document.content_and_heritage_changed(cx.no_gc(), self);
+        if let Some(element) = self.downcast::<Element>() {
+            let previous_child = match *mutation {
+                ChildrenMutation::Append { prev } | ChildrenMutation::Insert { prev, .. } => {
+                    Some(prev)
+                },
+                ChildrenMutation::Replace { prev, .. } => prev,
+                ChildrenMutation::Prepend { .. }
+                | ChildrenMutation::ReplaceAll
+                | ChildrenMutation::ChangeText => None,
+            };
+            document.invalidate_relative_selector_anchors(element, true, previous_child);
+        }
     }
 
     fn moving_steps(&self, cx: &mut JSContext, context: &MoveContext) {
