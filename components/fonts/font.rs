@@ -6,7 +6,7 @@ use std::borrow::ToOwned;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::{iter, str};
 
 use app_units::Au;
@@ -20,7 +20,7 @@ use icu_locale_core::subtags::Language;
 use icu_properties::props::{EnumeratedProperty, GeneralCategory};
 use log::debug;
 use malloc_size_of_derive::MallocSizeOf;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use read_fonts::collections::int_set::Domain;
 use read_fonts::tables::fvar::Fvar;
 use read_fonts::tables::name::Name as NameTable;
@@ -261,8 +261,42 @@ struct CachedShapeData {
     glyph_advances: FxHashMap<GlyphId, FractionalPixel>,
     glyph_indices: FxHashMap<char, Option<GlyphId>>,
     shaped_text: HashMap<ShapeCacheEntry, Arc<ShapedText>>,
-    /// Shaped words, per set of shaping options; see [`Font::shape_text_by_words`].
-    shaped_words: HashMap<ShapeCacheEntry, FxHashMap<Box<str>, Arc<ShapedText>>>,
+}
+
+/// Shaped words, per set of shaping options; see [`Font::shape_text_by_words`].
+type ShapedWords = HashMap<ShapeCacheEntry, FxHashMap<Box<str>, Arc<ShapedText>>>;
+
+/// A system font at a given size and style, whose shaped words can be shared by the [`Font`]s
+/// of every document, as Gecko's fonts and their word caches are.
+#[derive(Hash, PartialEq)]
+struct SharedShapedWordsKey(LocalFontIdentifier, FontDescriptor);
+impl Eq for SharedShapedWordsKey {}
+
+static SHARED_SHAPED_WORDS: LazyLock<
+    Mutex<FxHashMap<SharedShapedWordsKey, Arc<RwLock<ShapedWords>>>>,
+> = LazyLock::new(Default::default);
+
+/// The shaped-word cache for a font: shared for system fonts, so that a page loaded again (or
+/// another page using the same fonts) does not shape its words again; private for web fonts,
+/// whose data can differ under the same identifier.
+fn shaped_words_for(
+    identifier: &FontIdentifier,
+    descriptor: &FontDescriptor,
+) -> Arc<RwLock<ShapedWords>> {
+    let FontIdentifier::Local(local) = identifier else {
+        return Default::default();
+    };
+    // ponytail: caches no live font uses are all dropped once there are more than 64; an
+    // expiry by age (Gecko's gfxFontCache) if memory reports show them.
+    const MAX_SHARED_CACHES: usize = 64;
+    let mut shared = SHARED_SHAPED_WORDS.lock();
+    if shared.len() > MAX_SHARED_CACHES {
+        shared.retain(|_, words| Arc::strong_count(words) > 1);
+    }
+    shared
+        .entry(SharedShapedWordsKey(local.clone(), descriptor.clone()))
+        .or_default()
+        .clone()
 }
 
 impl malloc_size_of::MallocSizeOf for CachedShapeData {
@@ -274,16 +308,7 @@ impl malloc_size_of::MallocSizeOf for CachedShapeData {
             .iter()
             .map(|(key, value)| key.size_of(ops) + (*value).size_of(ops))
             .sum::<usize>();
-        let shaped_words_size = self
-            .shaped_words
-            .values()
-            .flatten()
-            .map(|(word, value)| word.len() + (*value).size_of(ops))
-            .sum::<usize>();
-        self.glyph_advances.size_of(ops) +
-            self.glyph_indices.size_of(ops) +
-            shaped_text_size +
-            shaped_words_size
+        self.glyph_advances.size_of(ops) + self.glyph_indices.size_of(ops) + shaped_text_size
     }
 }
 
@@ -299,6 +324,7 @@ pub struct Font {
 
     shaper: OnceLock<Shaper>,
     cached_shape_data: RwLock<CachedShapeData>,
+    shaped_words: Arc<RwLock<ShapedWords>>,
     font_instance_key: RwLock<FxHashMap<PainterId, FontInstanceKey>>,
 
     /// If this is a synthesized small caps font, then this font reference is for
@@ -351,9 +377,19 @@ impl malloc_size_of::MallocSizeOf for Font {
         // This skips the template, because they are already stored in the template cache.
 
         let metrics_size = self.metrics.get().map_or(0, |metrics| metrics.size_of(ops));
+        // Each live font that shares the word cache reports its share of it.
+        let shaped_words_size = self
+            .shaped_words
+            .read()
+            .values()
+            .flatten()
+            .map(|(word, shaped)| word.len() + (**shaped).size_of(ops))
+            .sum::<usize>() /
+            (Arc::strong_count(&self.shaped_words) - 1).max(1);
         metrics_size +
             self.descriptor.size_of(ops) +
             self.cached_shape_data.read().size_of(ops) +
+            shaped_words_size +
             self.font_instance_key
                 .read()
                 .values()
@@ -394,6 +430,7 @@ impl Font {
             handle
         };
 
+        let shaped_words = shaped_words_for(&template.identifier(), &descriptor);
         Ok(Font {
             handle,
             template,
@@ -404,6 +441,7 @@ impl Font {
                 .unwrap_or_default(),
             shaper: OnceLock::new(),
             cached_shape_data: Default::default(),
+            shaped_words,
             font_instance_key: Default::default(),
             synthesized_small_caps,
             has_color_bitmap_or_colr_table: OnceLock::new(),
@@ -649,8 +687,8 @@ impl Font {
             .collect();
 
         let mut shaped_words: SmallVec<[Option<Arc<ShapedText>>; 32]> = {
-            let cache = self.cached_shape_data.read();
-            let cached = cache.shaped_words.get(key);
+            let cache = self.shaped_words.read();
+            let cached = cache.get(key);
             words
                 .iter()
                 .map(|word| cached.and_then(|cached| cached.get(*word)).cloned())
@@ -675,8 +713,8 @@ impl Font {
         }
 
         if !new_words.is_empty() {
-            let mut cache = self.cached_shape_data.write();
-            let cached = cache.shaped_words.entry(key.clone()).or_default();
+            let mut cache = self.shaped_words.write();
+            let cached = cache.entry(key.clone()).or_default();
             if cached.len() + new_words.len() > MAX_CACHED_WORDS {
                 cached.clear();
             }
