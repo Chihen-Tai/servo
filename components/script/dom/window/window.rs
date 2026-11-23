@@ -850,7 +850,7 @@ impl Window {
             for ancillary_data in nodes.get() {
                 match ancillary_data.destination {
                     LayoutImageDestination::BoxTreeConstruction => {
-                        ancillary_data.node.dirty(no_gc, NodeDamage::Other);
+                        ancillary_data.node.dirty(no_gc, NodeDamage::Box);
                     },
                     LayoutImageDestination::DisplayListBuilding => {
                         self.layout().set_needs_new_display_list();
@@ -879,7 +879,7 @@ impl Window {
             Entry::Vacant(_) => return,
         };
         for node in nodes.get() {
-            node.dirty(no_gc, NodeDamage::Other);
+            node.dirty(no_gc, NodeDamage::Box);
         }
         nodes.remove();
     }
@@ -4237,7 +4237,7 @@ impl Window {
             let node = unsafe { from_untrusted_node_address(node) };
             let svg = node.downcast::<SVGSVGElement>().unwrap();
             svg.serialize_and_cache_subtree(cx);
-            node.dirty(cx.no_gc(), NodeDamage::Other);
+            node.dirty(cx.no_gc(), NodeDamage::Box);
         }
     }
 

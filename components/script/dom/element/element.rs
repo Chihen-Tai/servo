@@ -394,7 +394,9 @@ impl Element {
 
         // FIXME(bholley): I think we should probably only do this for
         // NodeStyleDamaged, but I'm preserving existing behavior.
-        restyle.hint.insert(RestyleHint::RESTYLE_SELF);
+        if damage != NodeDamage::Box {
+            restyle.hint.insert(RestyleHint::RESTYLE_SELF);
+        }
 
         match damage {
             NodeDamage::Style => {},
@@ -404,7 +406,7 @@ impl Element {
                     .damage
                     .insert(RestyleDamage::from(LayoutDamage::DescendantHasBoxDamage));
             },
-            NodeDamage::Other => {
+            NodeDamage::Other | NodeDamage::Box => {
                 doc.note_dirty_element(no_gc, self);
                 restyle.damage.insert(RestyleDamage::reconstruct());
             },

@@ -200,7 +200,7 @@ impl SVGSVGElement {
         }
 
         *self.cached_serialized_data_url.borrow_mut() = None;
-        self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+        self.upcast::<Node>().dirty(no_gc, NodeDamage::Box);
     }
 
     /// <https://www.w3.org/TR/SVG11/coords.html#ViewBoxAttribute>
