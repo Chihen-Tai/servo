@@ -70,6 +70,14 @@ impl FallbackFontSelectionOptions {
             Some(next_character) if emoji::is_text_presentation_selector(next_character) => {
                 EmojiPresentationPreference::Text
             },
+            // No character below U+203C has the Emoji property except these.
+            _ if character < '\u{203C}' => {
+                if matches!(character, '#' | '*' | '0'..='9' | '\u{A9}' | '\u{AE}') {
+                    EmojiPresentationPreference::Text
+                } else {
+                    EmojiPresentationPreference::None
+                }
+            },
             // We don't want to select emoji prsentation for any possible character that might be an emoji, because
             // that includes characters such as '0' that are also used outside of emoji clusters. Instead, only
             // select the emoji font for characters that explicitly have an emoji presentation (in the absence
