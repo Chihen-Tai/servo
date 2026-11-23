@@ -188,7 +188,8 @@ impl Document {
                     RasterizationResult::Image(raster_image) => {
                         send_rasterized_favicon_to_embedder(&raster_image);
                     },
-                    RasterizationResult::PendingRasterization => {
+                    RasterizationResult::PendingRasterization |
+                    RasterizationResult::PendingWithPrevious(_) => {
                         // The rasterization callback will end up calling "process_favicon_image" again,
                         // but this time with a raster image.
                         let image_cache_sender = self

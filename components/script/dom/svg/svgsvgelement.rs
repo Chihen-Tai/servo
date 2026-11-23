@@ -3,15 +3,21 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::hash::{Hash, Hasher};
 
 use atomic_refcell::AtomicRefCell;
-use base64::Engine as _;
 use cssparser::Parser;
 use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::SVGElementData;
+use net_traits::image_cache::ImageCacheResult;
+use net_traits::request::RequestId;
+use net_traits::{
+    FetchMetadata, FetchResponseMsg, Metadata, ResourceFetchTiming, ResourceTimingType,
+};
+use rustc_hash::FxHasher;
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, parse_double};
 use style::parser::ParserContext;
@@ -35,9 +41,7 @@ use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::virtualmethods::VirtualMethods;
-use crate::dom::node::{
-    ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
-};
+use crate::dom::node::{CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext};
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 use crate::dom::svg::svgtransform::SVGTransform;
 
@@ -47,11 +51,16 @@ pub(crate) struct SVGSVGElement {
     #[no_trace]
     uuid: Uuid,
     viewbox_ratio: Cell<Option<f32>>,
-    // The XML source of subtree rooted at this SVG element, serialized into
-    // a base64 encoded `data:` url. This is cached to avoid recomputation
-    // on each layout and must be invalidated when the subtree changes.
+    // The URL under which the image cache holds the serialized subtree rooted at this
+    // element (see `to_image_url`). This is cached to avoid recomputation on each layout.
     #[no_trace]
     cached_serialized_data_url: AtomicRefCell<Option<Result<ServoUrl, ()>>>,
+    // The serialization before `cached_serialized_data_url`. Layout paints it while the
+    // newer one is still being fetched and decoded, so a mutated SVG does not blank out.
+    #[no_trace]
+    previous_data_url: AtomicRefCell<Option<ServoUrl>>,
+    // The subtree changed since `cached_serialized_data_url` was made.
+    needs_serialization: Cell<bool>,
 }
 
 impl SVGSVGElement {
@@ -65,6 +74,8 @@ impl SVGSVGElement {
             uuid: Uuid::new_v4(),
             viewbox_ratio: Default::default(),
             cached_serialized_data_url: Default::default(),
+            previous_data_url: Default::default(),
+            needs_serialization: Default::default(),
         }
     }
 
@@ -85,51 +96,125 @@ impl SVGSVGElement {
     }
 
     pub(crate) fn serialize_and_cache_subtree(&self, cx: &mut js::context::JSContext) {
-        // Only `<use>` elements need a copy of the subtree to inline what they reference.
-        let has_use_elements = self
+        self.needs_serialization.set(false);
+        let new_url = self.serialize_subtree(cx);
+        let mut current = self.cached_serialized_data_url.borrow_mut();
+        let is_new = |url: &ServoUrl| matches!(&new_url, Some(Ok(new)) if new == url);
+        if let Some(Ok(old)) = &*current {
+            if is_new(old) {
+                return;
+            }
+            let old_previous = self.previous_data_url.borrow_mut().replace(old.clone());
+            if let Some(old_previous) = old_previous.filter(|url| !is_new(url)) {
+                self.evict_serialization(&old_previous);
+            }
+        }
+        *current = Some(new_url.unwrap_or(Err(())));
+    }
+
+    fn serialize_subtree(&self, cx: &mut js::context::JSContext) -> Option<Result<ServoUrl, ()>> {
+        let has_use_element = self
             .upcast::<Node>()
             .traverse_preorder(ShadowIncluding::No)
             .any(|node| {
                 node.downcast::<Element>()
                     .is_some_and(|element| element.local_name() == &local_name!("use"))
             });
-        let xml_source = if has_use_elements {
-            let document_fragment = self.owner_document().CreateDocumentFragment(cx);
-            let cloned_node = Node::clone(
-                cx,
-                self.upcast(),
-                None,
-                CloneChildrenFlag::CloneChildren,
-                None,
+        if !has_use_element {
+            // Only `<use>` needs the clone (to inline what it references).
+            return self.to_image_url(
+                self.upcast::<Node>()
+                    .xml_serialize(TraversalScope::IncludeNode),
             );
-            if document_fragment
-                .upcast::<Node>()
-                .AppendChild(cx, &cloned_node)
-                .is_err()
-            {
-                error!("Unable to clone SVG tree");
-                *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
-                return;
-            }
+        }
+        let document_fragment = self.owner_document().CreateDocumentFragment(cx);
+        let cloned_node = Node::clone(
+            cx,
+            self.upcast(),
+            None,
+            CloneChildrenFlag::CloneChildren,
+            None,
+        );
+        if document_fragment
+            .upcast::<Node>()
+            .AppendChild(cx, &cloned_node)
+            .is_err()
+        {
+            error!("Unable to clone SVG tree");
+            return Some(Err(()));
+        }
 
-            self.process_use_elements(cx, &cloned_node);
-            cloned_node.xml_serialize(TraversalScope::IncludeNode)
-        } else {
-            self.upcast::<Node>()
-                .xml_serialize(TraversalScope::IncludeNode)
-        };
+        self.process_use_elements(cx, &cloned_node);
+
+        self.to_image_url(cloned_node.xml_serialize(TraversalScope::IncludeNode))
+    }
+
+    /// Hands the serialized subtree to the image cache under a short URL naming this element
+    /// and a hash of the source, and returns that URL. Encoding the source into a `data:` URL
+    /// (base64, URL parsing, and decoding it again in fetch) cost about as much as serializing.
+    /// Should the URL ever be fetched instead, it is an empty SVG.
+    fn to_image_url<E>(&self, xml_source: Result<DOMString, E>) -> Option<Result<ServoUrl, ()>> {
         let Ok(xml_source) = xml_source else {
-            *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
-            return;
+            return Some(Err(()));
         };
-
         let xml_source: String = xml_source.into();
-        let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
-        let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
-        match ServoUrl::parse(&data_url) {
-            Ok(url) => *self.cached_serialized_data_url.borrow_mut() = Some(Ok(url)),
-            Err(error) => error!("Unable to parse serialized SVG data url: {error}"),
-        };
+        let mut hasher = FxHasher::default();
+        xml_source.hash(&mut hasher);
+        let url = ServoUrl::parse(&format!(
+            "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' id='inline-{}-{:x}'/>",
+            self.uuid,
+            hasher.finish()
+        ))
+        .ok()?;
+
+        let window = self.owner_window();
+        let image_cache = window.image_cache();
+        if let ImageCacheResult::ReadyForRequest(id) =
+            image_cache.get_cached_image_status(url.clone(), window.origin().immutable(), None)
+        {
+            let request_id = RequestId::default();
+            let mut metadata = Metadata::default(url.clone());
+            metadata.set_content_type(Some(&mime::IMAGE_SVG));
+            image_cache.notify_pending_response(
+                id,
+                FetchResponseMsg::ProcessResponse(
+                    request_id,
+                    Ok(FetchMetadata::Unfiltered(metadata)),
+                ),
+            );
+            image_cache.notify_pending_response(
+                id,
+                FetchResponseMsg::ProcessResponseChunk(request_id, xml_source.into_bytes().into()),
+            );
+            image_cache.notify_pending_response(
+                id,
+                FetchResponseMsg::ProcessResponseEOF(
+                    request_id,
+                    Ok(()),
+                    ResourceFetchTiming::new(ResourceTimingType::None),
+                ),
+            );
+        }
+        Some(Ok(url))
+    }
+
+    /// Called when this element's subtree changed in a way that may change its rendering.
+    /// Keeps the current rendering until layout asks for and gets a new serialization.
+    pub(crate) fn subtree_mutated(&self, no_gc: &NoGC) {
+        if self.needs_serialization.replace(true) {
+            return;
+        }
+        self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+    }
+
+    fn evict_serialization(&self, url: &ServoUrl) {
+        let owner_window = self.owner_window();
+        owner_window.layout_mut().remove_cached_image(url);
+        owner_window.image_cache().evict_completed_image(
+            url,
+            owner_window.origin().immutable(),
+            &None,
+        );
     }
 
     fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
@@ -190,16 +275,13 @@ impl SVGSVGElement {
         owner_window
             .image_cache()
             .evict_rasterized_image(&self.uuid);
-        if let Some(Ok(url)) = &*self.cached_serialized_data_url.borrow() {
-            owner_window.layout_mut().remove_cached_image(url);
-            owner_window.image_cache().evict_completed_image(
-                url,
-                owner_window.origin().immutable(),
-                &None,
-            );
+        if let Some(Ok(url)) = self.cached_serialized_data_url.borrow_mut().take() {
+            self.evict_serialization(&url);
         }
-
-        *self.cached_serialized_data_url.borrow_mut() = None;
+        if let Some(url) = self.previous_data_url.borrow_mut().take() {
+            self.evict_serialization(&url);
+        }
+        self.needs_serialization.set(false);
         self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
     }
 
@@ -251,6 +333,8 @@ impl<'dom> LayoutDom<'dom, SVGSVGElement> {
                 .cached_serialized_data_url
                 .borrow()
                 .clone(),
+            previous_source: self.unsafe_get().previous_data_url.borrow().clone(),
+            needs_serialization: self.unsafe_get().needs_serialization.get(),
             width,
             height,
             view_box_ratio,
@@ -273,8 +357,9 @@ impl VirtualMethods for SVGSVGElement {
         self.super_type()
             .unwrap()
             .attribute_mutated(cx, attr, mutation);
-
-        self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
+        // `subtree_mutated` dirties only once per serialization, but this element's own
+        // attributes (width, height, viewBox) also change its box.
+        self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
     }
 
     fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {
@@ -325,14 +410,6 @@ impl VirtualMethods for SVGSVGElement {
                 .unwrap()
                 .parse_plain_attribute(name, value),
         }
-    }
-
-    fn children_changed(&self, cx: &mut JSContext, mutation: &ChildrenMutation) {
-        if let Some(super_type) = self.super_type() {
-            super_type.children_changed(cx, mutation);
-        }
-
-        self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
     }
 
     fn unbind_from_tree(&self, cx: &mut js::context::JSContext, context: &UnbindContext<'_>) {

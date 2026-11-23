@@ -35,7 +35,7 @@ use webrender_api::ImageKey;
 
 use crate::SharedStyle;
 use crate::containing_block::{ConstraintSpace, ContainingBlock};
-use crate::context::{LayoutContext, LayoutImageCacheResult};
+use crate::context::{LayoutContext, LayoutImageCacheResult, ResolveImageError};
 use crate::dom::NodeExt;
 use crate::fragment_tree::{
     BaseFragment, BaseFragmentInfo, CollapsedBlockMargins, Fragment, FragmentAndLogicalRect,
@@ -285,31 +285,37 @@ impl ReplacedContents {
             ratio,
         };
 
-        let svg_source = match svg_data.source {
-            None => {
-                // The SVGSVGElement is not yet serialized, so we add it to a list
-                // and hand it over to script to peform the serialization.
-                context
-                    .image_resolver
-                    .queue_svg_element_for_serialization(node);
-                None
-            },
-            // If `svg_source_result` is `Err()`, it means that the previous attempt
-            // had errored, then don't attempt to serialize again.
-            Some(svg_source_result) => svg_source_result.ok(),
+        let get_image = |url: ServoUrl| {
+            context.image_resolver.get_cached_image_for_url(
+                node.opaque(),
+                url,
+                LayoutImageDestination::BoxTreeConstruction,
+                InternalRequest::Yes,
+            )
         };
-
-        let cached_image = svg_source.and_then(|svg_source| {
+        // Script serializes the SVGSVGElement for us after this layout. A serialization whose
+        // image is still loading is kept and the previous one painted meanwhile: serializing
+        // again before it loads would only queue more work behind it.
+        let (cached_image, serialize) = match svg_data.source {
+            None => (None, true),
+            // If `svg_source_result` is `Err()`, the previous attempt errored, so don't attempt
+            // to serialize again until the subtree changes.
+            Some(Err(())) => (None, svg_data.needs_serialization),
+            Some(Ok(url)) => match get_image(url) {
+                Ok(image) => (Some(image), svg_data.needs_serialization),
+                Err(ResolveImageError::ImagePending | ResolveImageError::OnlyMetadata) => {
+                    (None, false)
+                },
+                Err(_) => (None, svg_data.needs_serialization),
+            },
+        };
+        if serialize {
             context
                 .image_resolver
-                .get_cached_image_for_url(
-                    node.opaque(),
-                    svg_source,
-                    LayoutImageDestination::BoxTreeConstruction,
-                    InternalRequest::Yes,
-                )
-                .ok()
-        });
+                .queue_svg_element_for_serialization(node);
+        }
+        let cached_image =
+            cached_image.or_else(|| svg_data.previous_source.and_then(|url| get_image(url).ok()));
 
         let vector_image = cached_image.map(|image| match image {
             Image::Vector(mut vector_image) => {

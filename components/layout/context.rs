@@ -265,7 +265,8 @@ impl ImageResolver {
             .rasterize_vector_image(image_id, size, svg_id)
         {
             RasterizationResult::Image(raster_image) => Some(raster_image),
-            RasterizationResult::PendingRasterization => {
+            result @ (RasterizationResult::PendingRasterization |
+            RasterizationResult::PendingWithPrevious(_)) => {
                 self.pending_rasterization_images
                     .lock()
                     .push(PendingRasterizationImage {
@@ -273,7 +274,10 @@ impl ImageResolver {
                         node: node.into(),
                         size,
                     });
-                None
+                match result {
+                    RasterizationResult::PendingWithPrevious(previous) => Some(previous),
+                    _ => None,
+                }
             },
             RasterizationResult::InvalidSvgParameters => None,
         }

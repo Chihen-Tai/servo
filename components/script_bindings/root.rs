@@ -423,18 +423,12 @@ impl RootCollection {
             .iter()
             .rposition(|r| std::ptr::addr_eq(*r as *const (), object as *const ()))
         {
+            // Keep the order (no `swap_remove`): roots are almost always dropped near the top,
+            // and moving the newest root down to `idx` would make each later drop scan the whole
+            // stack. Serializing a node with N children dropped the parent's root under its N
+            // children's roots, so the swap made serialization O(N^2) (MotionMark Suits).
             Some(idx) => {
-                // Partial inlining of `Vec::swap_remove` to avoid having to read and return the value since
-                // we don't care about it, doing less work in our case.
-                // SAFETY: the copy source and destination are derived from valid positions in the vector.
-                unsafe {
-                    let len = roots.len() - 1;
-                    if len != idx {
-                        let base_ptr = roots.as_mut_ptr();
-                        ptr::copy_nonoverlapping(base_ptr.add(len), base_ptr.add(idx), 1);
-                    }
-                    roots.set_len(len);
-                }
+                roots.remove(idx);
             },
             None => panic!("Can't remove a root that was never rooted!"),
         }

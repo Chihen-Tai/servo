@@ -179,8 +179,12 @@ pub struct HTMLCanvasData {
 }
 
 pub struct SVGElementData<'dom> {
-    /// The SVG's XML source represented as a base64 encoded `data:` url.
+    /// The URL under which the image cache holds the SVG's serialized XML source.
     pub source: Option<Result<ServoUrl, ()>>,
+    /// The serialization before `source`, to paint while `source` is still loading.
+    pub previous_source: Option<ServoUrl>,
+    /// The subtree changed since `source` was serialized.
+    pub needs_serialization: bool,
     pub view_box_ratio: Option<f32>,
     pub width: Option<&'dom AttrValue>,
     pub height: Option<&'dom AttrValue>,

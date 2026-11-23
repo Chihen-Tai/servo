@@ -105,6 +105,9 @@ pub enum RasterizationResult {
     Image(RasterImage),
     /// The image is being rasterized asynchronously.
     PendingRasterization,
+    /// The image is being rasterized asynchronously; this is the newest finished rasterization
+    /// for the same inline `<svg>` element, to paint until then.
+    PendingWithPrevious(RasterImage),
     /// Rasterization was not started because the requested parameters were invalid.
     InvalidSvgParameters,
 }

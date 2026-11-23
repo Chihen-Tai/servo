@@ -788,3 +788,75 @@ fn test_svg_rasterize_zero_size_fallback() {
         RasterizationResult::InvalidSvgParameters
     ));
 }
+
+fn load_svg(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    url: &str,
+) -> PendingImageId {
+    let url = ServoUrl::parse(url).unwrap();
+    let origin = mock_origin();
+    let ImageCacheResult::ReadyForRequest(id) =
+        cache.get_cached_image_status(url.clone(), &origin, None)
+    else {
+        panic!("Expected ReadyForRequest");
+    };
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponse(
+            create_request_id(),
+            Ok(create_test_metadata(Some(mime::IMAGE_SVG))),
+        ),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseChunk(create_request_id(), svg_image_bytes().into()),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
+    );
+    loop {
+        handle_pending_key_requests(cache, key_receiver);
+        if let ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable {
+            image: net_traits::image_cache::Image::Vector(image),
+            ..
+        }) = cache.get_cached_image_status(url.clone(), &origin, None)
+        {
+            return image.id;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+/// While a new serialization of an inline `<svg>` is rasterized, the previous rasterization
+/// stays available, and it is dropped once the new one is done.
+fn test_svg_rasterization_keeps_previous_for_same_element() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let first = load_svg(&cache, &key_receiver, "http://example.com/first.svg");
+    let second = load_svg(&cache, &key_receiver, "http://example.com/second.svg");
+    let svg_id = Some(Uuid::new_v4());
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    let rasterize = |id| loop {
+        handle_pending_key_requests(&cache, &key_receiver);
+        if let RasterizationResult::Image(image) = cache.rasterize_vector_image(id, size, svg_id) {
+            return image;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    let first_raster = rasterize(first);
+    match cache.rasterize_vector_image(second, size, svg_id) {
+        RasterizationResult::PendingWithPrevious(previous) => {
+            assert_eq!(previous.id, first_raster.id)
+        },
+        _ => panic!("Expected the previous rasterization while the new one is pending"),
+    }
+    let second_raster = rasterize(second);
+    assert_ne!(second_raster.id, first_raster.id);
+    assert!(matches!(
+        cache.rasterize_vector_image(second, size, svg_id),
+        RasterizationResult::Image(_)
+    ));
+}
