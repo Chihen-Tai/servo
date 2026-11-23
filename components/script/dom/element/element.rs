@@ -2665,9 +2665,12 @@ impl Element {
     pub(crate) fn update_nonce_post_connection(&self, cx: &mut JSContext) {
         // Whenever an element including HTMLOrSVGOrMathMLElement becomes browsing-context connected,
         // the user agent must execute the following steps on the element:
-        if !self
-            .upcast::<Node>()
-            .is_connected_with_browsing_context(cx.no_gc())
+        // Step 2 needs a non-empty nonce attribute; most elements have none, so check that
+        // before looking up the CSP list.
+        if !self.has_attribute(&local_name!("nonce")) ||
+            !self
+                .upcast::<Node>()
+                .is_connected_with_browsing_context(cx.no_gc())
         {
             return;
         }
