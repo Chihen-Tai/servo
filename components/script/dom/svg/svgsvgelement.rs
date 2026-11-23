@@ -12,21 +12,26 @@ use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::SVGElementData;
+use markup5ever::serialize::{Serialize, Serializer};
 use net_traits::image_cache::ImageCacheResult;
 use net_traits::request::RequestId;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, ResourceFetchTiming, ResourceTimingType,
 };
 use rustc_hash::FxHasher;
+use servo_arc::Arc as ServoArc;
 use servo_url::ServoUrl;
+use std::io;
 use style::attr::{AttrValue, parse_double};
 use style::parser::ParserContext;
+use style::properties::{ComputedValues, LonghandId, PropertyDeclarationId, style_structs};
 use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
 use style::values::specified::LengthPercentage;
 use style_traits::ParsingMode;
 use uuid::Uuid;
-use xml5ever::serialize::TraversalScope;
+use xml5ever::QualName;
+use xml5ever::serialize::{self as xml_serialize, TraversalScope};
 
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
@@ -35,15 +40,17 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, LayoutDom};
 use crate::dom::bindings::str::DOMString;
+use crate::dom::characterdata::CharacterData;
 use crate::dom::console::Console;
 use crate::dom::document::Document;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::virtualmethods::VirtualMethods;
-use crate::dom::node::{CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext};
+use crate::dom::node::{Node, NodeDamage, NodeTraits, UnbindContext};
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 use crate::dom::svg::svgtransform::SVGTransform;
+use crate::dom::text::Text;
 
 #[dom_struct]
 pub(crate) struct SVGSVGElement {
@@ -113,40 +120,30 @@ impl SVGSVGElement {
     }
 
     fn serialize_subtree(&self, cx: &mut js::context::JSContext) -> Option<Result<ServoUrl, ()>> {
-        let has_use_element = self
+        // `<use>` elements that reference content in another `<svg>`: the referenced elements
+        // are written at the end of the serialization so that they resolve.
+        let used = self
             .upcast::<Node>()
             .traverse_preorder(ShadowIncluding::No)
-            .any(|node| {
-                node.downcast::<Element>()
-                    .is_some_and(|element| element.local_name() == &local_name!("use"))
-            });
-        if !has_use_element {
-            // Only `<use>` needs the clone (to inline what it references).
-            return self.to_image_url(
-                self.upcast::<Node>()
-                    .xml_serialize(TraversalScope::IncludeNode),
-            );
-        }
-        let document_fragment = self.owner_document().CreateDocumentFragment(cx);
-        let cloned_node = Node::clone(
-            cx,
-            self.upcast(),
-            None,
-            CloneChildrenFlag::CloneChildren,
-            None,
+            .filter_map(DomRoot::downcast::<Element>)
+            .filter(|element| element.local_name() == &local_name!("use"))
+            .filter_map(|use_element| self.referenced_element(cx, &use_element))
+            .collect();
+        let mut writer = vec![];
+        let serialized = xml_serialize::serialize(
+            &mut writer,
+            &StyledSvgSerialize { root: self, used },
+            xml_serialize::SerializeOpts {
+                traversal_scope: TraversalScope::IncludeNode,
+            },
         );
-        if document_fragment
-            .upcast::<Node>()
-            .AppendChild(cx, &cloned_node)
-            .is_err()
-        {
-            error!("Unable to clone SVG tree");
-            return Some(Err(()));
-        }
-
-        self.process_use_elements(cx, &cloned_node);
-
-        self.to_image_url(cloned_node.xml_serialize(TraversalScope::IncludeNode))
+        self.to_image_url(
+            serialized
+                .ok()
+                .and_then(|()| String::from_utf8(writer).ok())
+                .map(DOMString::from)
+                .ok_or(()),
+        )
     }
 
     /// Hands the serialized subtree to the image cache under a short URL naming this element
@@ -217,31 +214,17 @@ impl SVGSVGElement {
         );
     }
 
-    fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
-        for node in root_node.traverse_preorder(ShadowIncluding::No) {
-            if let Some(element) = node.downcast::<Element>() &&
-                element.local_name() == &local_name!("use")
-            {
-                self.process_single_use_element(cx, element, root_node)
-            }
-        }
-    }
-
-    fn process_single_use_element(
+    /// The element a `<use>` in this `<svg>` references, when it lies in another `<svg>`.
+    fn referenced_element(
         &self,
         cx: &mut JSContext,
         use_element: &Element,
-        root_node: &Node,
-    ) {
+    ) -> Option<DomRoot<Element>> {
         let href = use_element.get_string_attribute(&local_name!("href"));
-        let Some(id_string) = href.str().strip_prefix("#").map(DOMString::from) else {
-            return;
-        };
+        let id_string = href.str().strip_prefix("#").map(DOMString::from)?;
 
         let document = self.upcast::<Node>().owner_doc();
-        let Some(referenced_element) = document.GetElementById(cx, id_string) else {
-            return;
-        };
+        let referenced_element = document.GetElementById(cx, id_string)?;
         let referenced_node = referenced_element.upcast::<Node>();
 
         // Don't use this node if it doesn't have an `<svg>` ancestor.
@@ -249,7 +232,7 @@ impl SVGSVGElement {
             .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
             .any(|ancestor| ancestor.is::<SVGSVGElement>())
         {
-            return;
+            return None;
         };
 
         // Don't use this node if it already exists within the same `<svg>` element.
@@ -257,17 +240,9 @@ impl SVGSVGElement {
             .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
             .any(|ancestor| *ancestor == self.upcast())
         {
-            return;
+            return None;
         };
-
-        let cloned_node = Node::clone(
-            cx,
-            referenced_node,
-            None,
-            CloneChildrenFlag::CloneChildren,
-            None,
-        );
-        let _ = root_node.AppendChild(cx, &cloned_node);
+        Some(referenced_element)
     }
 
     fn invalidate_cached_serialized_subtree_and_rasterization_result(&self, no_gc: &NoGC) {
@@ -425,5 +400,198 @@ impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
     /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGTransform>
     fn CreateSVGTransform(&self, cx: &mut JSContext) -> DomRoot<SVGTransform> {
         SVGTransform::new(cx, &self.global())
+    }
+}
+
+/// Serializes an inline `<svg>` for resvg, which does not see the page's CSS: each element's
+/// computed SVG presentation properties are written into its `style` attribute.
+struct StyledSvgSerialize<'a> {
+    root: &'a SVGSVGElement,
+    /// Elements referenced by `<use>` from outside this `<svg>`.
+    used: Vec<DomRoot<Element>>,
+}
+
+/// Inherited properties resvg reads. An element gets one only where it differs from its parent's
+/// value, so presentation attributes (which Servo does not map into the computed style) keep
+/// winning over plain inheritance, as they do in the cascade.
+const INHERITED_SVG_PROPERTIES: &[LonghandId] = &[
+    LonghandId::Fill,
+    LonghandId::FillOpacity,
+    LonghandId::FillRule,
+    LonghandId::Stroke,
+    LonghandId::StrokeWidth,
+    LonghandId::StrokeOpacity,
+    LonghandId::StrokeLinecap,
+    LonghandId::StrokeLinejoin,
+    LonghandId::StrokeDasharray,
+    LonghandId::StrokeDashoffset,
+    LonghandId::StrokeMiterlimit,
+    LonghandId::Visibility,
+    LonghandId::FontStyle,
+    LonghandId::FontWeight,
+];
+
+/// Properties the root always gets: resvg has no surrounding page to inherit them from.
+const ROOT_PROPERTIES: &[LonghandId] = &[
+    LonghandId::Color,
+    LonghandId::FontFamily,
+    LonghandId::FontSize,
+];
+
+/// Non-inherited properties, written where they differ from the initial value.
+const RESET_SVG_PROPERTIES: &[LonghandId] = &[LonghandId::Opacity];
+
+thread_local! {
+    static INITIAL_VALUES: ServoArc<ComputedValues> =
+        ComputedValues::initial_values_with_font_override(style_structs::Font::initial_values());
+}
+
+fn computed_string(style: &ComputedValues, id: LonghandId) -> String {
+    let value = style.computed_value_to_string(PropertyDeclarationId::Longhand(id));
+    // Paint servers resolve to absolute URLs; resvg only finds them as same-document fragments.
+    match value.strip_prefix("url(\"") {
+        Some(url) => match url.split_once('#') {
+            Some((_, rest)) => {
+                let (fragment, fallback) = rest.split_once("\")").unwrap_or((rest, ""));
+                format!("url(#{fragment}){fallback}")
+            },
+            None => value,
+        },
+        None => value,
+    }
+}
+
+/// Appends `element`'s computed SVG properties to `declarations`. `parent` is the style the
+/// element inherits from in the serialization; `None` for its root.
+fn append_svg_declarations(
+    style: &ComputedValues,
+    parent: Option<&ComputedValues>,
+    is_container: bool,
+    declarations: &mut String,
+) {
+    let mut push = |id: LonghandId, value: String| {
+        if !declarations.is_empty() && !declarations.trim_end().ends_with(';') {
+            declarations.push(';');
+        }
+        declarations.push_str(id.name());
+        declarations.push(':');
+        declarations.push_str(&value);
+    };
+    INITIAL_VALUES.with(|initial| {
+        let reference = parent.unwrap_or(initial);
+        let unchanged = parent.is_some_and(|parent| {
+            std::ptr::eq(style.get_inherited_svg(), parent.get_inherited_svg())
+                && std::ptr::eq(style.get_inherited_box(), parent.get_inherited_box())
+                && std::ptr::eq(style.get_inherited_text(), parent.get_inherited_text())
+                && std::ptr::eq(style.get_font(), parent.get_font())
+        });
+        if !unchanged {
+            for &id in INHERITED_SVG_PROPERTIES {
+                let value = computed_string(style, id);
+                if value != computed_string(reference, id) {
+                    push(id, value);
+                }
+            }
+            for &id in ROOT_PROPERTIES {
+                let value = computed_string(style, id);
+                if parent.is_none_or(|parent| value != computed_string(parent, id)) {
+                    push(id, value);
+                }
+            }
+        }
+        for &id in RESET_SVG_PROPERTIES {
+            let value = computed_string(style, id);
+            if value != computed_string(initial, id) {
+                push(id, value);
+            }
+        }
+        // The never-rendered containers (`<defs>`, `<symbol>`, gradients...) are `display:
+        // none` in the user agent style sheet, but resvg must still find their content.
+        if style.get_box().display.is_none() && !is_container {
+            push(LonghandId::Display, "none".into());
+        }
+    });
+}
+
+impl StyledSvgSerialize<'_> {
+    fn serialize_element<S: Serializer>(
+        &self,
+        serializer: &mut S,
+        element: &Element,
+        parent: Option<&ComputedValues>,
+        is_root: bool,
+    ) -> io::Result<()> {
+        let name = QualName::new(
+            None,
+            element.namespace().clone(),
+            element.local_name().clone(),
+        );
+        let style_name = QualName::new(None, ns!(), local_name!("style"));
+        let mut declarations = element
+            .get_string_attribute(&local_name!("style"))
+            .to_string();
+        let style = element.style_without_reflow();
+        if let Some(style) = &style {
+            let is_container = matches!(
+                *element.local_name(),
+                local_name!("clipPath")
+                    | local_name!("defs")
+                    | local_name!("linearGradient")
+                    | local_name!("marker")
+                    | local_name!("mask")
+                    | local_name!("pattern")
+                    | local_name!("radialGradient")
+                    | local_name!("symbol")
+            );
+            append_svg_declarations(style, parent, is_container, &mut declarations);
+        }
+        let mut attributes: Vec<(QualName, String)> = element
+            .attrs()
+            .borrow()
+            .iter()
+            .map(|attr| {
+                let name = QualName::new(None, attr.namespace().clone(), attr.local_name().clone());
+                (name, String::from(&**attr.value()))
+            })
+            .filter(|(name, _)| *name != style_name)
+            .collect();
+        if !declarations.is_empty() {
+            attributes.push((style_name, declarations));
+        }
+        serializer.start_elem(
+            name.clone(),
+            attributes
+                .iter()
+                .map(|(name, value)| (name, value.as_str())),
+        )?;
+
+        let children_parent = style.as_deref().or(parent);
+        for child in element.upcast::<Node>().children() {
+            if let Some(child) = child.downcast::<Element>() {
+                self.serialize_element(serializer, child, children_parent, false)?;
+            } else if let Some(text) = child.downcast::<Text>() {
+                serializer.write_text(&text.upcast::<CharacterData>().data())?;
+            }
+        }
+        if is_root {
+            for used in &self.used {
+                let parent = used
+                    .upcast::<Node>()
+                    .GetParentElement()
+                    .and_then(|parent| parent.style_without_reflow());
+                self.serialize_element(serializer, used, parent.as_deref(), false)?;
+            }
+        }
+        serializer.end_elem(name)
+    }
+}
+
+impl Serialize for StyledSvgSerialize<'_> {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: &mut S,
+        _traversal_scope: TraversalScope,
+    ) -> io::Result<()> {
+        self.serialize_element(serializer, self.root.upcast(), None, true)
     }
 }

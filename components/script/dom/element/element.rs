@@ -11,7 +11,7 @@ use std::cell::{Cell, LazyCell, RefCell};
 use std::default::Default;
 use std::rc::Rc;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::{fmt, mem};
 
 use app_units::Au;
@@ -47,6 +47,7 @@ use selectors::matching::ElementSelectorFlags;
 use selectors::sink::Push;
 use servo_arc::{Arc as ServoArc, ArcBorrow as ServoArcBorrow};
 use style::applicable_declarations::ApplicableDeclarationBlock;
+use style::computed_values::visibility::T as Visibility;
 use style::attr::{AttrValue, LengthOrPercentageOrAuto};
 use style::context::QuirksMode;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -85,10 +86,11 @@ use crate::dom::animation::Animation;
 use crate::dom::animations::keyframeeffect::KeyframeEffect;
 use crate::dom::attr::{Attr, is_relevant_attribute};
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
+use crate::dom::bindings::codegen::Bindings::AnimatableBinding::GetAnimationsOptions;
 use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::{
-    ElementMethods, GetHTMLOptions, ScrollIntoViewContainer, ScrollLogicalPosition, ShadowRootInit,
+    CheckVisibilityOptions, ElementMethods, GetHTMLOptions, ScrollIntoViewContainer, ScrollLogicalPosition, ShadowRootInit,
 };
 use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNonNull;
 use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
@@ -201,6 +203,20 @@ use crate::realms::enter_auto_realm;
 // https://html.spec.whatwg.org/multipage/#selector-focus
 
 /// <https://dom.spec.whatwg.org/#element>
+/// The selector flags `:has()` matching leaves on anchors and on the elements it searched.
+pub(crate) const RELATIVE_SELECTOR_FLAGS: ElementSelectorFlags =
+    ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR
+        .union(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT)
+        .union(ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING)
+        .union(ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR)
+        .union(ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING);
+
+/// Whether any `:has()` has been matched in this process, so that DOM changes need to look for
+/// the anchors they affect.
+// ponytail: process-wide, so one page using `:has()` makes every page do the (cheap) anchor
+// walk on DOM changes; track it per document if that ever shows up in profiles.
+pub(crate) static RELATIVE_SELECTORS_MATCHED: AtomicBool = AtomicBool::new(false);
+
 #[dom_struct]
 pub struct Element {
     node: Node,
@@ -3004,12 +3020,15 @@ impl Element {
 
     #[inline]
     fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
+        if flags.intersects(RELATIVE_SELECTOR_FLAGS) {
+            RELATIVE_SELECTORS_MATCHED.store(true, Ordering::Relaxed);
+        }
         self.selector_flags
             .fetch_or(flags.bits(), Ordering::Relaxed);
     }
 
     #[inline]
-    fn get_selector_flags(&self) -> ElementSelectorFlags {
+    pub(crate) fn get_selector_flags(&self) -> ElementSelectorFlags {
         ElementSelectorFlags::from_bits_retain(self.selector_flags.load(Ordering::Relaxed))
     }
 
@@ -3438,6 +3457,41 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     ) -> DomRoot<HTMLCollection> {
         let window = self.owner_window();
         HTMLCollection::by_class_name(cx, &window, self.upcast(), classes)
+    }
+
+    /// <https://drafts.csswg.org/cssom-view/#dom-element-checkvisibility>
+    fn CheckVisibility(&self, cx: &mut JSContext, options: &CheckVisibilityOptions) -> bool {
+        // Step 1. If this does not have an associated box, return false.
+        self.owner_window()
+            .layout_reflow(cx, QueryMsg::ClientRectQuery);
+        if !self.upcast::<Node>().is_being_rendered(None) {
+            return false;
+        }
+        // Step 2 (content-visibility: hidden) and step 5 (contentVisibilityAuto) are skipped:
+        // content-visibility is not supported.
+        // Step 3. If either opacityProperty or checkOpacity is true, and this, or an ancestor of
+        // this in the flat tree, has a computed opacity value of 0, return false.
+        if options.opacityProperty || options.checkOpacity {
+            let no_gc = cx.no_gc();
+            let transparent = self
+                .upcast::<Node>()
+                .inclusive_ancestors_in_flat_tree_unrooted(no_gc)
+                .filter_map(|node| node.downcast::<Element>()?.style_without_reflow())
+                .any(|style| style.get_effects().opacity == 0.);
+            if transparent {
+                return false;
+            }
+        }
+        // Step 4. If either visibilityProperty or checkVisibilityCSS is true, and this is
+        // invisible, return false.
+        if (options.visibilityProperty || options.checkVisibilityCSS) &&
+            self.style_without_reflow()
+                .is_some_and(|style| style.get_inherited_box().visibility != Visibility::Visible)
+        {
+            return false;
+        }
+        // Step 6. Return true.
+        true
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
@@ -4822,7 +4876,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         cx: &mut JSContext,
         keyframes: *mut JSObject,
         options: UnrestrictedDoubleOrKeyframeAnimationOptions,
-    ) -> DomRoot<Animation> {
+    ) -> Fallible<DomRoot<Animation>> {
         let window = self.owner_window();
 
         // Step 1. Let target be the object on which this method was called.
@@ -4850,6 +4904,12 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         //
         // If the above procedure causes an exception to be thrown, propagate the exception and
         // abort this procedure.
+        let id = match &options {
+            UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(options) => {
+                Some(options.id.clone())
+            },
+            _ => None,
+        };
         let parent_options = match options {
             UnrestrictedDoubleOrKeyframeAnimationOptions::UnrestrictedDouble(value) => {
                 UnrestrictedDoubleOrKeyframeEffectOptions::UnrestrictedDouble(value)
@@ -4860,8 +4920,14 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
                 )
             },
         };
-        let effect =
-            KeyframeEffect::Constructor(cx, &window, None, Some(target), keyframes, parent_options);
+        let effect = KeyframeEffect::Constructor(
+            cx,
+            &window,
+            None,
+            Some(target),
+            keyframes,
+            parent_options,
+        )?;
 
         // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
         // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
@@ -4874,13 +4940,32 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             Some(Some(&timeline)),
         );
 
-        // TODO: Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
+        // Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
         // to animation’s id attribute.
+        if let Some(id) = id {
+            animation.SetId(id);
+        }
 
-        // TODO: Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
+        // Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
+        animation.play_an_animation(cx, true)?;
 
         // Step 7. Return animation.
-        animation
+        Ok(animation)
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-getanimations>
+    fn GetAnimations(&self, options: &GetAnimationsOptions) -> Vec<DomRoot<Animation>> {
+        let node = self.upcast::<Node>();
+        self.owner_document()
+            .relevant_animations()
+            .into_iter()
+            .filter(|animation| {
+                animation.target().is_some_and(|target| {
+                    let target = target.upcast::<Node>();
+                    target == node || (options.subtree && node.is_inclusive_ancestor_of(target))
+                })
+            })
+            .collect()
     }
 }
 
@@ -5467,6 +5552,8 @@ impl Element {
                 snapshot.state = Some(self.state());
             }
         }
+        self.owner_document_unrooted(no_gc)
+            .invalidate_relative_selector_anchors(self, false, None);
 
         self.state.set(state);
     }

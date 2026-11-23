@@ -69,6 +69,7 @@ use script_bindings::reflector::reflect_dom_object_with_proto;
 use script_bindings::tasks::NonSendTaskBox;
 use script_bindings::trace::CustomTraceable;
 use script_traits::{DocumentActivity, ProgressiveWebMetricType};
+use selectors::matching::ElementSelectorFlags;
 use servo_arc::Arc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSend;
@@ -96,6 +97,7 @@ use url::{Host, Position};
 
 use crate::css::stylesheet_loader::StylesheetContextId;
 use crate::css::stylesheet_set::StylesheetSetRef;
+use crate::dom::animation::Animation;
 use crate::dom::animationtimeline::AnimationTimeline;
 use crate::dom::attr::Attr;
 use crate::dom::beforeunloadevent::BeforeUnloadEvent;
@@ -167,7 +169,10 @@ use crate::dom::documenttype::DocumentType;
 use crate::dom::domimplementation::DOMImplementation;
 use crate::dom::domstringlist::DOMStringList;
 use crate::dom::element::attributes::storage::AttrRef;
-use crate::dom::element::{CustomElementCreationMode, Element, ElementCreator};
+use crate::dom::element::{
+    CustomElementCreationMode, Element, ElementCreator, RELATIVE_SELECTOR_FLAGS,
+    RELATIVE_SELECTORS_MATCHED,
+};
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::execcommand::basecommand::{CommandName, DefaultSingleLineContainerName};
@@ -415,6 +420,8 @@ bitflags! {
         /// one more rendering update possibility after this happens, so that any potential screenshot
         /// reflects the up-to-date contents.
         const FontReadyPromiseFulfilled = 1 << 2;
+        /// A script animation has a pending play or pause, or is due to finish.
+        const ScriptAnimationUpdate = 1 << 3;
     }
 }
 
@@ -647,6 +654,9 @@ pub(crate) struct Document {
     /// A timeline for animations which is used for synchronizing animations.
     /// <https://drafts.csswg.org/web-animations/#timeline>
     timeline: Dom<DocumentTimeline>,
+    /// Animations created by script (`Element.animate()`, `new Animation()`) that have been
+    /// played, in creation order, for `getAnimations()`.
+    script_animations: DomRefCell<Vec<Dom<Animation>>>,
     /// Animations for this Document
     animation_manager: AnimationManager,
     /// The nearest inclusive ancestors to all the nodes that require a restyle.
@@ -4459,6 +4469,7 @@ impl Document {
             selection: MutNullableDom::new(None),
             find_highlights: Default::default(),
             timeline: Dom::from_ref(timeline),
+            script_animations: Default::default(),
             animation_manager: AnimationManager::new(),
             dirty_root: Default::default(),
             declarative_refresh: Default::default(),
@@ -4965,6 +4976,88 @@ impl Document {
         })
     }
 
+    /// Restyles the anchors of `:has()` selectors that a change to `element` may affect: to its
+    /// attributes or state, or (with `children_changed`) to its children, where `previous_child`
+    /// is the child before the inserted or removed ones. Matching `:has()` leaves flags on its
+    /// anchors and on the elements it searched, which this follows.
+    pub(crate) fn invalidate_relative_selector_anchors(
+        &self,
+        element: &Element,
+        children_changed: bool,
+        previous_child: Option<&Node>,
+    ) {
+        if !RELATIVE_SELECTORS_MATCHED.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        // ponytail: sibling searches (`:has(~ .a)`) look back this many siblings at most, so
+        // that long lists stay linear; anchors further back can miss an update.
+        const MAX_SIBLINGS: usize = 32;
+        let subject = ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR;
+        let non_subject = ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT;
+        let sideways = ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING
+            | ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING;
+        // (anchor, whether its parent's whole subtree needs a restyle)
+        let mut anchors: Vec<(DomRoot<Element>, bool)> = vec![];
+        let note_anchor = |anchors: &mut Vec<(DomRoot<Element>, bool)>, candidate: &Node| {
+            let Some(candidate) = candidate.downcast::<Element>() else {
+                return;
+            };
+            let flags = candidate.get_selector_flags();
+            if flags.intersects(non_subject) {
+                anchors.push((DomRoot::from_ref(candidate), true));
+            } else if flags.intersects(subject) {
+                anchors.push((DomRoot::from_ref(candidate), false));
+            }
+        };
+        let note_previous_siblings = |anchors: &mut Vec<(DomRoot<Element>, bool)>, node: &Node| {
+            let mut sibling = Some(DomRoot::from_ref(node));
+            for _ in 0..MAX_SIBLINGS {
+                let Some(current) = sibling else {
+                    break;
+                };
+                note_anchor(anchors, &current);
+                sibling = current.GetPreviousSibling();
+            }
+        };
+        // A child added or removed next to an anchor that searches its siblings (`:has(+ .a)`).
+        if children_changed {
+            if let Some(previous_child) = previous_child {
+                note_previous_siblings(&mut anchors, previous_child);
+            } else if element
+                .get_selector_flags()
+                .intersects(RELATIVE_SELECTOR_FLAGS)
+            {
+                anchors.push((DomRoot::from_ref(element), true));
+            }
+        }
+        for node in element
+            .upcast::<Node>()
+            .inclusive_ancestors(ShadowIncluding::No)
+        {
+            note_anchor(&mut anchors, &node);
+            if node
+                .downcast::<Element>()
+                .is_some_and(|ancestor| ancestor.get_selector_flags().intersects(sideways))
+                && let Some(previous) = node.GetPreviousSibling()
+            {
+                note_previous_siblings(&mut anchors, &previous);
+            }
+        }
+        for (anchor, subtree) in anchors {
+            let target = if subtree {
+                anchor.upcast::<Node>().GetParentElement().unwrap_or(anchor)
+            } else {
+                anchor
+            };
+            let mut restyle = self.ensure_pending_restyle(&target);
+            restyle.hint.insert(if subtree {
+                RestyleHint::restyle_subtree()
+            } else {
+                RestyleHint::RESTYLE_SELF
+            });
+        }
+    }
+
     pub(crate) fn element_attr_will_change(&self, el: &Element, attr: AttrRef<'_>) {
         if !el.upcast::<Node>().is_connected() {
             // Disconnected elements don’t need styling, and will get a full restyle when/if
@@ -4972,6 +5065,7 @@ impl Document {
             // before inserting them.
             return;
         }
+        self.invalidate_relative_selector_anchors(el, false, None);
 
         // FIXME(emilio): Kind of a shame we have to duplicate this.
         //
@@ -5335,6 +5429,23 @@ impl Document {
             .current_time_in_seconds()
     }
 
+    pub(crate) fn add_script_animation(&self, animation: &Animation) {
+        let mut animations = self.script_animations.borrow_mut();
+        if !animations.iter().any(|known| &**known == animation) {
+            animations.push(Dom::from_ref(animation));
+        }
+    }
+
+    /// The script animations that are still relevant, dropping the others.
+    pub(crate) fn relevant_animations(&self) -> Vec<DomRoot<Animation>> {
+        let mut animations = self.script_animations.borrow_mut();
+        animations.retain(|animation| animation.is_relevant());
+        animations
+            .iter()
+            .map(|animation| animation.as_rooted())
+            .collect()
+    }
+
     pub(crate) fn animation_manager(&self) -> &AnimationManager {
         &self.animation_manager
     }
@@ -5398,6 +5509,15 @@ impl Document {
         self.animation_manager
             .update_for_new_timeline_value(&self.window, current_timeline_value);
         self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
+        let script_animations: Vec<_> = self
+            .script_animations
+            .borrow()
+            .iter()
+            .map(|animation| animation.as_rooted())
+            .collect();
+        for animation in script_animations {
+            animation.update(cx);
+        }
 
         // > 3. Perform a microtask checkpoint.
         self.window().perform_a_microtask_checkpoint(cx);
@@ -7783,6 +7903,11 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
     fn Timeline(&self) -> DomRoot<DocumentTimeline> {
         self.timeline.as_rooted()
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>
+    fn GetAnimations(&self) -> Vec<DomRoot<Animation>> {
+        self.relevant_animations()
     }
 }
 

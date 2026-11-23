@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CSS applies to the content of inline SVG</title>
+<link rel="match" href="inline-svg-css-ref.html">
+<style>
+  .icon { color: rgb(0, 128, 255); }
+  .icon path { fill: currentColor; }
+  .ring { fill: none; stroke: rgb(0, 160, 0); stroke-width: 4px; }
+  g.hidden { display: none; }
+</style>
+<div class="icon"><svg width="40" height="40"><path d="M0 0h40v40H0z"/></svg></div>
+<svg width="40" height="40"><g><circle class="ring" cx="20" cy="20" r="15"/></g><g class="hidden"><rect width="40" height="40"/></g></svg>
