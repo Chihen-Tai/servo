@@ -56,7 +56,7 @@ use jiff::ZonedDateTime;
 use js::context::{JSContext, NoGC};
 use js::glue::GetWindowProxyClass;
 use js::jsapi::JS::WantEagerMajorGC;
-use js::jsapi::js::GetGCHeapUsage;
+use js::jsapi::js::{GetGCHeapUsage, NotifyAnimationActivity};
 use js::jsapi::{
     GCOptions, GCReason, JS_GetRuntime, JSContext as UnsafeJSContext, JSGCParamKey,
     NonIncrementalGC, PrepareForFullGC,
@@ -86,6 +86,7 @@ use rand::TryRng;
 use rand::rngs::SysRng;
 use rustc_hash::{FxHashMap, FxHashSet};
 use script_bindings::cell::DomRefCell;
+use script_bindings::reflector::DomObject;
 use script_traits::{
     ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, InitialScriptState,
     NewPipelineInfo, Painter, ScriptThreadMessage, UpdatePipelineIdReason, WebViewState,
@@ -3154,8 +3155,10 @@ impl ScriptThread {
     /// idle time. The trigger is growth by half the heap seen after the last GC (at least
     /// 4 MiB): below SpiderMonkey's own triggers (1.5-3x the retained heap, and a malloc
     /// threshold of at least 38 MiB), so that the collection usually happens here, while the
-    /// number of collections of a large heap stays about the same. Also when SpiderMonkey's
-    /// eager trigger says so (see below).
+    /// number of collections stays about the same. Only for heaps that were smaller than
+    /// `js_mem_gc_idle_growth_max_heap_mb` (64 MiB) after the last GC, whose collection is
+    /// short; larger heaps are collected at idle only when SpiderMonkey's eager trigger says so
+    /// (see below).
     #[expect(unsafe_code)]
     fn idle_gc_wanted(&self, cx: &mut JSContext) -> bool {
         if !pref!(js_mem_gc_idle_enabled) {
@@ -3179,13 +3182,28 @@ impl ScriptThread {
         }
         // Also when a zone is within 10-15% of one of SpiderMonkey's own triggers (Gecko's
         // test, `JS::WantEagerMajorGC`), or a collection was already requested.
-        usage >= baseline + (baseline / 2).max(4 << 20) ||
+        let small_heap = baseline < pref!(js_mem_gc_idle_growth_max_heap_mb) << 20;
+        (small_heap && usage >= baseline + (baseline / 2).max(4 << 20)) ||
             unsafe { WantEagerMajorGC(JS_GetRuntime(cx.raw_cx())) } != GCReason::NO_REASON
     }
 
     /// See `idle_gc_wanted`.
+    ///
+    /// A GC inside a task keeps the JIT code of the realm that is running; at idle no realm
+    /// is, so every realm would lose its JIT code (`GCRuntime::shouldPreserveJITCode`) and
+    /// a page whose code runs between idle periods (JetStream) would recompile after each
+    /// idle GC. Report the visible documents as active (`js::NotifyAnimationActivity`, as
+    /// Gecko's refresh driver does), which keeps their code as long as their zone discarded
+    /// code in the last 30 s: at most one discard per 30 s.
     #[expect(unsafe_code)]
     fn collect_garbage_at_idle(&self, cx: &mut JSContext) {
+        for (_, document) in self.documents.borrow().iter() {
+            if document.is_fully_active() && !document.window().throttled() {
+                unsafe {
+                    NotifyAnimationActivity(document.window().reflector().get_jsobject().get())
+                };
+            }
+        }
         unsafe {
             PrepareForFullGC(cx.raw_cx());
             NonIncrementalGC(cx.raw_cx(), GCOptions::Normal, GCReason::EAGER_ALLOC_TRIGGER);
