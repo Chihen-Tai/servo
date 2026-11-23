@@ -85,27 +85,40 @@ impl SVGSVGElement {
     }
 
     pub(crate) fn serialize_and_cache_subtree(&self, cx: &mut js::context::JSContext) {
-        let document_fragment = self.owner_document().CreateDocumentFragment(cx);
-        let cloned_node = Node::clone(
-            cx,
-            self.upcast(),
-            None,
-            CloneChildrenFlag::CloneChildren,
-            None,
-        );
-        if document_fragment
+        // Only `<use>` elements need a copy of the subtree to inline what they reference.
+        let has_use_elements = self
             .upcast::<Node>()
-            .AppendChild(cx, &cloned_node)
-            .is_err()
-        {
-            error!("Unable to clone SVG tree");
-            *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
-            return;
-        }
+            .traverse_preorder(ShadowIncluding::No)
+            .any(|node| {
+                node.downcast::<Element>()
+                    .is_some_and(|element| element.local_name() == &local_name!("use"))
+            });
+        let xml_source = if has_use_elements {
+            let document_fragment = self.owner_document().CreateDocumentFragment(cx);
+            let cloned_node = Node::clone(
+                cx,
+                self.upcast(),
+                None,
+                CloneChildrenFlag::CloneChildren,
+                None,
+            );
+            if document_fragment
+                .upcast::<Node>()
+                .AppendChild(cx, &cloned_node)
+                .is_err()
+            {
+                error!("Unable to clone SVG tree");
+                *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
+                return;
+            }
 
-        self.process_use_elements(cx, &cloned_node);
-
-        let Ok(xml_source) = cloned_node.xml_serialize(TraversalScope::IncludeNode) else {
+            self.process_use_elements(cx, &cloned_node);
+            cloned_node.xml_serialize(TraversalScope::IncludeNode)
+        } else {
+            self.upcast::<Node>()
+                .xml_serialize(TraversalScope::IncludeNode)
+        };
+        let Ok(xml_source) = xml_source else {
             *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
             return;
         };

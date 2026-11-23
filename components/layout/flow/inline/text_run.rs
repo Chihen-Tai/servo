@@ -16,6 +16,7 @@ use icu_locale_core::LanguageIdentifier;
 use icu_properties::props::{EnumeratedProperty, LineBreak};
 use log::warn;
 use malloc_size_of_derive::MallocSizeOf;
+use rustc_hash::FxHashMap;
 use servo_arc::Arc as ServoArc;
 use servo_base::text::{RangeAny, Utf8CodeUnits, Utf32CodeUnits, is_bidi_control};
 use smallvec::SmallVec;
@@ -557,6 +558,7 @@ impl TextRun {
 
         let mut current: Option<TextRunSegment> = None;
         let mut results = Vec::new();
+        let mut font_for_character: FxHashMap<char, Option<FontRef>> = FxHashMap::default();
         let finish_current_segment =
             |current: &mut Option<TextRunSegment>, results: &mut Vec<TextRunItem>| {
                 if let Some(current) = current.take() {
@@ -619,14 +621,27 @@ impl TextRun {
                     bidi_levels.level(current_byte_index.into()),
                 )
             } else {
-                (
+                let find_font = || {
                     font_group.find_by_codepoint(
                         &layout_context.font_context,
                         character,
                         next_character,
                         language_for_fallback,
-                    ),
-                    Script::from(character),
+                    )
+                };
+                // Font matching only depends on the next character when it is a variation
+                // selector, and gives the same answer for the same character in a run.
+                let font = if next_character.is_some_and(is_variation_selector) {
+                    find_font()
+                } else {
+                    font_for_character
+                        .entry(character)
+                        .or_insert_with(find_font)
+                        .clone()
+                };
+                (
+                    font,
+                    script_for_character(character),
                     bidi_levels.level(current_byte_index.into()),
                 )
             };
@@ -803,6 +818,20 @@ fn is_cursive_script(script: Script) -> bool {
             Script::Phags_Pa |
             Script::Syriac
     )
+}
+
+/// [`Script::from`] with a fast path for ASCII, where letters are Latin and everything else is
+/// Common.
+fn script_for_character(character: char) -> Script {
+    match character {
+        'a'..='z' | 'A'..='Z' => Script::Latin,
+        _ if character.is_ascii() => Script::Common,
+        _ => Script::from(character),
+    }
+}
+
+fn is_variation_selector(character: char) -> bool {
+    matches!(character, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// Whether or not this character should be able to change the font during segmentation.  Certain

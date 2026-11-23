@@ -6,7 +6,7 @@ use std::borrow::ToOwned;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::{iter, str};
 
 use app_units::Au;
@@ -20,7 +20,7 @@ use icu_locale_core::subtags::Language;
 use icu_properties::props::{EnumeratedProperty, GeneralCategory};
 use log::debug;
 use malloc_size_of_derive::MallocSizeOf;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use read_fonts::collections::int_set::Domain;
 use read_fonts::tables::fvar::Fvar;
 use read_fonts::tables::name::Name as NameTable;
@@ -263,6 +263,42 @@ struct CachedShapeData {
     shaped_text: HashMap<ShapeCacheEntry, Arc<ShapedText>>,
 }
 
+/// Shaped words, per set of shaping options; see [`Font::shape_text_by_words`].
+type ShapedWords = HashMap<ShapeCacheEntry, FxHashMap<Box<str>, Arc<ShapedText>>>;
+
+/// A system font at a given size and style, whose shaped words can be shared by the [`Font`]s
+/// of every document, as Gecko's fonts and their word caches are.
+#[derive(Hash, PartialEq)]
+struct SharedShapedWordsKey(LocalFontIdentifier, FontDescriptor);
+impl Eq for SharedShapedWordsKey {}
+
+static SHARED_SHAPED_WORDS: LazyLock<
+    Mutex<FxHashMap<SharedShapedWordsKey, Arc<RwLock<ShapedWords>>>>,
+> = LazyLock::new(Default::default);
+
+/// The shaped-word cache for a font: shared for system fonts, so that a page loaded again (or
+/// another page using the same fonts) does not shape its words again; private for web fonts,
+/// whose data can differ under the same identifier.
+fn shaped_words_for(
+    identifier: &FontIdentifier,
+    descriptor: &FontDescriptor,
+) -> Arc<RwLock<ShapedWords>> {
+    let FontIdentifier::Local(local) = identifier else {
+        return Default::default();
+    };
+    // ponytail: caches no live font uses are all dropped once there are more than 64; an
+    // expiry by age (Gecko's gfxFontCache) if memory reports show them.
+    const MAX_SHARED_CACHES: usize = 64;
+    let mut shared = SHARED_SHAPED_WORDS.lock();
+    if shared.len() > MAX_SHARED_CACHES {
+        shared.retain(|_, words| Arc::strong_count(words) > 1);
+    }
+    shared
+        .entry(SharedShapedWordsKey(local.clone(), descriptor.clone()))
+        .or_default()
+        .clone()
+}
+
 impl malloc_size_of::MallocSizeOf for CachedShapeData {
     fn size_of(&self, ops: &mut malloc_size_of::MallocSizeOfOps) -> usize {
         // Estimate the size of the shaped text cache. This will be smaller, because
@@ -288,6 +324,7 @@ pub struct Font {
 
     shaper: OnceLock<Shaper>,
     cached_shape_data: RwLock<CachedShapeData>,
+    shaped_words: Arc<RwLock<ShapedWords>>,
     font_instance_key: RwLock<FxHashMap<PainterId, FontInstanceKey>>,
 
     /// If this is a synthesized small caps font, then this font reference is for
@@ -307,6 +344,10 @@ pub struct Font {
     /// FIXME: This should be removed entirely in favor of better caching if necessary.
     /// See <https://github.com/servo/servo/pull/11273#issuecomment-222332873>.
     can_do_fast_shaping: OnceLock<bool>,
+
+    /// Whether the space glyph takes part in this font's OpenType layout lookups, which keeps
+    /// text from being shaped word by word.
+    space_in_layout_tables: OnceLock<bool>,
 
     /// The family name of the font.
     ///
@@ -336,9 +377,19 @@ impl malloc_size_of::MallocSizeOf for Font {
         // This skips the template, because they are already stored in the template cache.
 
         let metrics_size = self.metrics.get().map_or(0, |metrics| metrics.size_of(ops));
+        // Each live font that shares the word cache reports its share of it.
+        let shaped_words_size = self
+            .shaped_words
+            .read()
+            .values()
+            .flatten()
+            .map(|(word, shaped)| word.len() + (**shaped).size_of(ops))
+            .sum::<usize>() /
+            (Arc::strong_count(&self.shaped_words) - 1).max(1);
         metrics_size +
             self.descriptor.size_of(ops) +
             self.cached_shape_data.read().size_of(ops) +
+            shaped_words_size +
             self.font_instance_key
                 .read()
                 .values()
@@ -379,6 +430,7 @@ impl Font {
             handle
         };
 
+        let shaped_words = shaped_words_for(&template.identifier(), &descriptor);
         Ok(Font {
             handle,
             template,
@@ -389,10 +441,12 @@ impl Font {
                 .unwrap_or_default(),
             shaper: OnceLock::new(),
             cached_shape_data: Default::default(),
+            shaped_words,
             font_instance_key: Default::default(),
             synthesized_small_caps,
             has_color_bitmap_or_colr_table: OnceLock::new(),
             can_do_fast_shaping: OnceLock::new(),
+            space_in_layout_tables: OnceLock::new(),
             family_name: Default::default(),
         })
     }
@@ -544,23 +598,139 @@ impl Font {
             return shaped_text.clone();
         }
 
-        let glyphs = if self.can_do_fast_shaping(text, options) {
-            debug!("shape_text: Using ASCII fast path.");
-            self.shape_text_fast(text, options)
-        } else {
-            debug!("shape_text: Using Harfbuzz.");
-            self.shaper.get_or_init(|| Shaper::new(self)).shape_text(
-                text,
-                options,
-                &lookup_key.font_features,
-            )
-        };
-
-        let shaped_text = Arc::new(glyphs);
+        let shaped_text = self
+            .shape_text_by_words(text, options, &lookup_key)
+            .unwrap_or_else(|| {
+                Arc::new(self.shape_text_uncached(text, options, &lookup_key.font_features))
+            });
         let mut cache = self.cached_shape_data.write();
         cache.shaped_text.insert(lookup_key, shaped_text.clone());
 
         shaped_text
+    }
+
+    fn shape_text_uncached(
+        &self,
+        text: &str,
+        options: &ShapingOptions,
+        font_features: &[(Tag, u32)],
+    ) -> ShapedText {
+        if self.can_do_fast_shaping(text, options) {
+            debug!("shape_text: Using ASCII fast path.");
+            self.shape_text_fast(text, options)
+        } else {
+            debug!("shape_text: Using Harfbuzz.");
+            self.shaper
+                .get_or_init(|| Shaper::new(self))
+                .shape_text(text, options, font_features)
+        }
+    }
+
+    /// Shape left-to-right text that HarfBuzz would shape one space-separated word at a time,
+    /// each word through a per-font cache, as Gecko (`gfxFont::SplitAndInitTextRun`) and Blink
+    /// (`CachingWordShaper`) do: a paragraph repeats most of its words, so this shapes each
+    /// distinct word once. Kerning and ligatures across a space are lost, which is why fonts
+    /// whose layout tables involve the space glyph are shaped whole (both engines do the same).
+    /// Returns `None` when the text should be shaped whole. `key` is the cache key of `text`.
+    fn shape_text_by_words(
+        &self,
+        text: &str,
+        options: &ShapingOptions,
+        key: &ShapeCacheEntry,
+    ) -> Option<Arc<ShapedText>> {
+        const MIN_TEXT_LENGTH: usize = 16;
+        const MAX_CACHED_WORD_LENGTH: usize = 32;
+        // ponytail: the cache of one set of options is dropped whole when full, an LRU if
+        // pages with huge vocabularies show up in profiles.
+        const MAX_CACHED_WORDS: usize = 16384;
+
+        if text.len() < MIN_TEXT_LENGTH ||
+            options.flags.contains(ShapingFlags::RTL_FLAG) ||
+            !text.as_bytes().contains(&b' ') ||
+            self.can_do_fast_shaping(text, options)
+        {
+            return None;
+        }
+        // A space followed by a combining mark is one cluster.
+        let mut characters = text.chars().peekable();
+        while let Some(character) = characters.next() {
+            if character == ' ' &&
+                characters
+                    .peek()
+                    .is_some_and(|next| starts_cluster_with_space(*next))
+            {
+                return None;
+            }
+        }
+        let shaper = self.shaper.get_or_init(|| Shaper::new(self));
+        if *self
+            .space_in_layout_tables
+            .get_or_init(|| shaper.space_in_layout_tables())
+        {
+            return None;
+        }
+
+        let key = &ShapeCacheEntry {
+            text: String::new(),
+            language: key.language.clone(),
+            font_features: key.font_features.clone(),
+            ..*key
+        };
+        let words: SmallVec<[&str; 32]> = text
+            .split_inclusive(' ')
+            .flat_map(|word| match word.strip_suffix(' ') {
+                Some("") => [Some(" "), None],
+                Some(word) => [Some(word), Some(" ")],
+                None => [Some(word), None],
+            })
+            .flatten()
+            .collect();
+
+        let mut shaped_words: SmallVec<[Option<Arc<ShapedText>>; 32]> = {
+            let cache = self.shaped_words.read();
+            let cached = cache.get(key);
+            words
+                .iter()
+                .map(|word| cached.and_then(|cached| cached.get(*word)).cloned())
+                .collect()
+        };
+
+        let mut new_words: FxHashMap<&str, Arc<ShapedText>> = FxHashMap::default();
+        for (word, shaped_word) in words.iter().zip(shaped_words.iter_mut()) {
+            if shaped_word.is_some() {
+                continue;
+            }
+            let shaped = new_words
+                .entry(word)
+                .or_insert_with(|| {
+                    Arc::new(self.shape_text_uncached(word, options, &key.font_features))
+                })
+                .clone();
+            if shaped.is_rtl() {
+                return None;
+            }
+            *shaped_word = Some(shaped);
+        }
+
+        if !new_words.is_empty() {
+            let mut cache = self.shaped_words.write();
+            let cached = cache.entry(key.clone()).or_default();
+            if cached.len() + new_words.len() > MAX_CACHED_WORDS {
+                cached.clear();
+            }
+            cached.extend(
+                new_words
+                    .into_iter()
+                    .filter(|(word, _)| word.len() <= MAX_CACHED_WORD_LENGTH)
+                    .map(|(word, shaped)| (word.into(), shaped)),
+            );
+        }
+
+        let mut shaped_text = ShapedText::new(text.len(), false);
+        for shaped_word in shaped_words.iter().flatten() {
+            shaped_text.append(shaped_word);
+        }
+        Some(Arc::new(shaped_text))
     }
 
     /// Whether not a particular text and [`ShapingOptions`] combination can use
@@ -1351,4 +1521,17 @@ impl VariationAxes {
 
         result
     }
+}
+
+/// Whether `character` after a space extends the space's cluster, so that the space cannot
+/// be shaped apart from what follows.
+fn starts_cluster_with_space(character: char) -> bool {
+    !character.is_ascii() &&
+        (character == '\u{200D}' ||
+            matches!(
+                GeneralCategory::for_char(character),
+                GeneralCategory::NonspacingMark |
+                    GeneralCategory::SpacingMark |
+                    GeneralCategory::EnclosingMark
+            ))
 }

@@ -22,9 +22,12 @@ use harfbuzz_sys::{
     hb_codepoint_t, hb_face_create_for_tables, hb_face_destroy, hb_face_t, hb_feature_t,
     hb_font_create, hb_font_create_sub_font, hb_font_destroy, hb_font_funcs_create,
     hb_font_funcs_set_glyph_h_advance_func, hb_font_funcs_set_nominal_glyph_func, hb_font_funcs_t,
-    hb_font_set_funcs, hb_font_set_ppem, hb_font_set_scale, hb_font_set_variations, hb_font_t,
-    hb_glyph_info_t, hb_glyph_position_t, hb_language_from_string, hb_ot_layout_get_baseline,
-    hb_ot_tag_to_language, hb_position_t, hb_script_from_iso15924_tag, hb_shape, hb_tag_t,
+    hb_font_get_nominal_glyph, hb_font_set_funcs, hb_font_set_ppem, hb_font_set_scale,
+    hb_font_set_variations, hb_font_t, hb_glyph_info_t, hb_glyph_position_t,
+    hb_language_from_string, hb_ot_layout_get_baseline, hb_ot_layout_has_positioning,
+    hb_ot_layout_has_substitution, hb_ot_layout_lookup_collect_glyphs,
+    hb_ot_layout_table_get_lookup_count, hb_ot_tag_to_language, hb_position_t,
+    hb_script_from_iso15924_tag, hb_set_create, hb_set_destroy, hb_set_has, hb_shape, hb_tag_t,
     hb_variation_t,
 };
 use num_traits::Zero;
@@ -321,6 +324,44 @@ impl Shaper {
             options,
             &self.shaped_glyph_data(text, options, font_features),
         )
+    }
+
+    /// Whether the space glyph takes part in any GSUB or GPOS lookup, in which case a run
+    /// shaped one word at a time could differ from the run shaped whole.
+    ///
+    /// Ported from Blink's `HarfBuzzFace::HasSpaceInLigaturesOrKerning`
+    /// (`third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.cc`, BSD-3-Clause,
+    /// Copyright 2012 Google Inc.). Like Blink, this only looks at OpenType layout tables.
+    pub(crate) fn space_in_layout_tables(&self) -> bool {
+        unsafe {
+            let mut space = 0;
+            if hb_font_get_nominal_glyph(self.hb_font, ' ' as hb_codepoint_t, &mut space) == 0 {
+                return false;
+            }
+            if hb_ot_layout_has_substitution(self.hb_face) == 0 &&
+                hb_ot_layout_has_positioning(self.hb_face) == 0
+            {
+                return false;
+            }
+            let glyphs = hb_set_create();
+            let found = [b"GPOS", b"GSUB"].into_iter().any(|table| {
+                let table = u32::from_be_bytes(*table);
+                (0..hb_ot_layout_table_get_lookup_count(self.hb_face, table)).any(|lookup| {
+                    hb_ot_layout_lookup_collect_glyphs(
+                        self.hb_face,
+                        table,
+                        lookup,
+                        glyphs,
+                        glyphs,
+                        glyphs,
+                        ptr::null_mut(),
+                    );
+                    hb_set_has(glyphs, space) != 0
+                })
+            });
+            hb_set_destroy(glyphs);
+            found
+        }
     }
 
     pub(crate) fn baseline(&self) -> Option<FontBaseline> {

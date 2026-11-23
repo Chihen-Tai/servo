@@ -147,6 +147,7 @@ use crate::dom::document::{
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext, ProcessingMode};
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::servoparser::{ParserContext, ServoParser};
@@ -289,6 +290,12 @@ pub struct ScriptThread {
 
     /// <https://html.spec.whatwg.org/multipage/#last-render-opportunity-time>
     last_render_opportunity_time: Cell<Option<Instant>>,
+
+    /// A pipeline exited, so its garbage should be collected once the thread is idle.
+    pipeline_exit_gc_pending: Cell<bool>,
+
+    /// When the last garbage collection after a pipeline exit ran.
+    last_pipeline_exit_gc: Cell<Option<Instant>>,
 
     /// Whether the last "update the rendering" produced a frame or skipped a document that
     /// waits for its canvas images, so that the renderer will send the next animation tick.
@@ -999,6 +1006,8 @@ impl ScriptThread {
                     webview_states: Default::default(),
                     documents: DomRefCell::new(DocumentCollection::default()),
                     last_render_opportunity_time: Default::default(),
+                    pipeline_exit_gc_pending: Default::default(),
+                    last_pipeline_exit_gc: Default::default(),
                     rendering_frame_in_flight: Default::default(),
                     webdriver_rendering_waiters: Default::default(),
                     window_proxies: Default::default(),
@@ -1453,15 +1462,24 @@ impl ScriptThread {
         // larger leeway and coalesces; run the work itself at the normal QoS, so that threads
         // spawned lazily while handling it (e.g. the process-wide FetchThread) do not inherit
         // the lowered class.
+        let mut idle_event = None;
+        if self.pipeline_exit_gc_pending.get() {
+            idle_event = self.receivers.try_recv(&self.task_queue, &fully_active);
+            if idle_event.is_none() {
+                self.collect_exited_pipelines(cx);
+            }
+        }
         let background = self.background_qos.get();
         if background {
             set_current_thread_background_qos(true);
         }
-        let mut event = self.receivers.recv(
-            &self.task_queue,
-            &self.timer_scheduler.borrow(),
-            &fully_active,
-        );
+        let mut event = idle_event.unwrap_or_else(|| {
+            self.receivers.recv(
+                &self.task_queue,
+                &self.timer_scheduler.borrow(),
+                &fully_active,
+            )
+        });
         if background {
             set_current_thread_background_qos(false);
         }
@@ -3086,6 +3104,26 @@ impl ScriptThread {
         }
     }
 
+    /// Collect the garbage of exited pipelines now that the thread is idle: a full,
+    /// non-incremental collection, at most every 250 ms so that pages removing many frames do
+    /// not spend their time collecting (a request within 250 ms waits for the next idle time).
+    fn collect_exited_pipelines(&self, cx: &mut JSContext) {
+        let now = Instant::now();
+        if self
+            .last_pipeline_exit_gc
+            .get()
+            .is_some_and(|last| now - last < Duration::from_millis(250))
+        {
+            return;
+        }
+        self.pipeline_exit_gc_pending.set(false);
+        self.last_pipeline_exit_gc.set(Some(now));
+        unsafe {
+            PrepareForFullGC(cx.raw_cx());
+            NonIncrementalGC(cx.raw_cx(), GCOptions::Normal, GCReason::PAGE_HIDE);
+        }
+    }
+
     /// Run a non-incremental shrinking garbage collection, which also discards JIT code, and
     /// return the freed memory to the operating system.
     fn shrink_memory(&self, cx: &mut JSContext) {
@@ -3468,7 +3506,16 @@ impl ScriptThread {
         // to prevent any further incoming networking messages from being handled.
         let document = self.documents.borrow_mut().remove(pipeline_id);
         self.update_thread_qos();
+        // Only a large DOM leaves enough garbage to be worth a collection of its own; script-only
+        // documents (JetStream's frames) would lose their JIT code to it for nothing.
+        const LARGE_DOCUMENT_NODES: usize = 500;
+        let mut large_document = false;
         if let Some(document) = document {
+            large_document = document
+                .upcast::<Node>()
+                .traverse_preorder(ShadowIncluding::Yes)
+                .nth(LARGE_DOCUMENT_NODES)
+                .is_some();
             // We should never have a pipeline that's still an incomplete load, but also has a Document.
             debug_assert!(
                 !self
@@ -3538,6 +3585,13 @@ impl ScriptThread {
         // This prunes any promises that are now no longer active due to this pipeline going away
         // or that have been dropped on other threads.
         LivePromiseReferences::expensive_prune_dropped_promises();
+
+        // The exited document is garbage now. If it was large and this thread hosts other
+        // documents, collect it once the thread is idle (see `handle_messages`), instead of in whichever of their
+        // tasks next crosses a GC threshold.
+        if large_document && self.documents.borrow().iter().next().is_some() {
+            self.pipeline_exit_gc_pending.set(true);
+        }
 
         debug!("{pipeline_id}: Finished pipeline exit");
     }
