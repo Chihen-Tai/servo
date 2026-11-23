@@ -55,12 +55,15 @@ use hyper_serde::Serde;
 use jiff::ZonedDateTime;
 use js::context::{JSContext, NoGC};
 use js::glue::GetWindowProxyClass;
+use js::jsapi::JS::WantEagerMajorGC;
+use js::jsapi::js::GetGCHeapUsage;
 use js::jsapi::{
-    GCOptions, GCReason, JSContext as UnsafeJSContext, NonIncrementalGC, PrepareForFullGC,
+    GCOptions, GCReason, JS_GetRuntime, JSContext as UnsafeJSContext, JSGCParamKey,
+    NonIncrementalGC, PrepareForFullGC,
 };
 use js::jsval::UndefinedValue;
 use js::rust::ParentRuntime;
-use js::rust::wrappers2::{JS_AddInterruptCallback, SetWindowProxyClass};
+use js::rust::wrappers2::{JS_AddInterruptCallback, JS_GetGCParameter, SetWindowProxyClass};
 use layout_api::{LayoutConfig, LayoutFactory, RestyleReason, ScriptThreadFactory};
 use media::WindowGLContext;
 use metrics::MAX_TASK_NS;
@@ -296,6 +299,12 @@ pub struct ScriptThread {
 
     /// When the last garbage collection after a pipeline exit ran.
     last_pipeline_exit_gc: Cell<Option<Instant>>,
+
+    /// The major GC number, heap usage and time first seen at idle after the last major GC
+    /// (see `idle_gc_wanted`).
+    idle_gc_number: Cell<u32>,
+    idle_gc_usage: Cell<u64>,
+    idle_gc_since: Cell<Option<Instant>>,
 
     /// Whether the last "update the rendering" produced a frame or skipped a document that
     /// waits for its canvas images, so that the renderer will send the next animation tick.
@@ -1008,6 +1017,9 @@ impl ScriptThread {
                     last_render_opportunity_time: Default::default(),
                     pipeline_exit_gc_pending: Default::default(),
                     last_pipeline_exit_gc: Default::default(),
+                    idle_gc_number: Cell::new(u32::MAX),
+                    idle_gc_usage: Default::default(),
+                    idle_gc_since: Default::default(),
                     rendering_frame_in_flight: Default::default(),
                     webdriver_rendering_waiters: Default::default(),
                     window_proxies: Default::default(),
@@ -1463,10 +1475,20 @@ impl ScriptThread {
         // spawned lazily while handling it (e.g. the process-wide FetchThread) do not inherit
         // the lowered class.
         let mut idle_event = None;
-        if self.pipeline_exit_gc_pending.get() {
+        let exit_gc = self.pipeline_exit_gc_pending.get();
+        if exit_gc || self.idle_gc_wanted(cx) {
             idle_event = self.receivers.try_recv(&self.task_queue, &fully_active);
-            if idle_event.is_none() {
-                self.collect_exited_pipelines(cx);
+            let timer_due_soon = self
+                .timer_scheduler
+                .borrow()
+                .next_deadline()
+                .is_some_and(|deadline| deadline <= Instant::now() + Duration::from_millis(4));
+            if idle_event.is_none() && !timer_due_soon {
+                if exit_gc {
+                    self.collect_exited_pipelines(cx);
+                } else {
+                    self.collect_garbage_at_idle(cx);
+                }
             }
         }
         let background = self.background_qos.get();
@@ -3121,6 +3143,52 @@ impl ScriptThread {
         unsafe {
             PrepareForFullGC(cx.raw_cx());
             NonIncrementalGC(cx.raw_cx(), GCOptions::Normal, GCReason::PAGE_HIDE);
+        }
+    }
+
+    /// Whether the JS heap has grown enough since the last major GC to collect it now, while
+    /// the thread is idle, rather than inside whichever task next crosses a GC threshold.
+    /// Major GCs are non-incremental (no DOM pre-barriers), so one that the allocation or
+    /// malloc trigger starts runs to completion inside a task; Gecko's GC scheduler
+    /// (`nsJSContext::MaybePokeGC`, `CCGCScheduler`) likewise starts collections eagerly at
+    /// idle time. The trigger is growth by half the heap seen after the last GC (at least
+    /// 4 MiB): below SpiderMonkey's own triggers (1.5-3x the retained heap, and a malloc
+    /// threshold of at least 38 MiB), so that the collection usually happens here, while the
+    /// number of collections of a large heap stays about the same. Also when SpiderMonkey's
+    /// eager trigger says so (see below).
+    #[expect(unsafe_code)]
+    fn idle_gc_wanted(&self, cx: &mut JSContext) -> bool {
+        if !pref!(js_mem_gc_idle_enabled) {
+            return false;
+        }
+        let (number, usage) = unsafe {
+            (
+                JS_GetGCParameter(cx, JSGCParamKey::JSGC_MAJOR_GC_NUMBER),
+                GetGCHeapUsage(cx.raw_cx()),
+            )
+        };
+        if number != self.idle_gc_number.get() {
+            self.idle_gc_number.set(number);
+            self.idle_gc_usage.set(usage);
+            self.idle_gc_since.set(Some(Instant::now()));
+            return false;
+        }
+        let (baseline, since) = (self.idle_gc_usage.get(), self.idle_gc_since.get());
+        if since.is_some_and(|since| since.elapsed() < Duration::from_millis(50)) {
+            return false;
+        }
+        // Also when a zone is within 10-15% of one of SpiderMonkey's own triggers (Gecko's
+        // test, `JS::WantEagerMajorGC`), or a collection was already requested.
+        usage >= baseline + (baseline / 2).max(4 << 20) ||
+            unsafe { WantEagerMajorGC(JS_GetRuntime(cx.raw_cx())) } != GCReason::NO_REASON
+    }
+
+    /// See `idle_gc_wanted`.
+    #[expect(unsafe_code)]
+    fn collect_garbage_at_idle(&self, cx: &mut JSContext) {
+        unsafe {
+            PrepareForFullGC(cx.raw_cx());
+            NonIncrementalGC(cx.raw_cx(), GCOptions::Normal, GCReason::EAGER_ALLOC_TRIGGER);
         }
     }
 
