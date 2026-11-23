@@ -30,9 +30,10 @@ use crate::dom::document::focus::FocusableArea;
 use crate::dom::domstringmap::DOMStringMap;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::virtualmethods::VirtualMethods;
-use crate::dom::node::{Node, NodeTraits};
+use crate::dom::node::{ChildrenMutation, Node, NodeTraits};
 use crate::dom::svg::svgcircleelement::SVGCircleElement;
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
 use crate::dom::svg::svgimageelement::SVGImageElement;
@@ -90,9 +91,34 @@ impl SVGElement {
     }
 }
 
+impl SVGElement {
+    /// Inline SVG is painted from a serialization of its `<svg>` element's subtree, so any
+    /// change inside it must reach the `<svg>` elements around it.
+    fn notify_svg_ancestors(&self, no_gc: &js::context::NoGC) {
+        for ancestor in self
+            .upcast::<Node>()
+            .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
+        {
+            if let Some(svg) = ancestor.downcast::<SVGSVGElement>() {
+                svg.subtree_mutated(no_gc);
+            }
+            if !ancestor.is::<SVGElement>() {
+                break;
+            }
+        }
+    }
+}
+
 impl VirtualMethods for SVGElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.as_element() as &dyn VirtualMethods)
+    }
+
+    fn children_changed(&self, cx: &mut JSContext, mutation: &ChildrenMutation) {
+        if let Some(super_type) = self.super_type() {
+            super_type.children_changed(cx, mutation);
+        }
+        self.notify_svg_ancestors(cx.no_gc());
     }
 
     fn attribute_mutated(
@@ -104,6 +130,7 @@ impl VirtualMethods for SVGElement {
         self.super_type()
             .unwrap()
             .attribute_mutated(cx, attr, mutation);
+        self.notify_svg_ancestors(cx.no_gc());
         let element = self.as_element();
         if let (&local_name!("nonce"), mutation) = (attr.local_name(), mutation) {
             match mutation {
