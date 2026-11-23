@@ -142,7 +142,9 @@ pub fn fallback_font_families(options: FallbackFontSelectionOptions) -> Vec<&'st
             _ if matches!(script, Script::Bopomofo | Script::Han) &&
                 options.language != language!("ja") =>
             {
-                // TODO: Need to differentiate between traditional and simplified Han here!
+                // Sans-serif PingFang, as Firefox's default zh font prefs and Safari use; Songti (serif)
+                // made all Chinese text look like print. The variant follows the user's languages.
+                families.push(pingfang_for_user_languages());
                 families.push("Songti SC");
                 if options.character as u32 > 0x10000 {
                     // macOS installations with MS Office may have these -ExtB fonts
@@ -228,6 +230,32 @@ pub fn fallback_font_families(options: FallbackFontSelectionOptions) -> Vec<&'st
     families
 }
 
+/// "PingFang TC" / "PingFang HK" / "PingFang SC" for the first Chinese entry in the user's
+/// preferred languages (SC if there is none).
+fn pingfang_for_user_languages() -> &'static str {
+    static FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    FAMILY.get_or_init(|| {
+        let Some(languages) = objc2_core_foundation::CFLocale::preferred_languages() else {
+            return "PingFang SC";
+        };
+        // SAFETY: CFLocaleCopyPreferredLanguages returns an array of CFStrings.
+        let languages: CFRetained<objc2_core_foundation::CFArray<CFString>> =
+            unsafe { CFRetained::cast_unchecked(languages) };
+        let first_zh = languages.iter().map(|l| l.to_string()).find(|l| l.starts_with("zh"));
+        pingfang_for_language(first_zh.as_deref().unwrap_or(""))
+    })
+}
+
+fn pingfang_for_language(language: &str) -> &'static str {
+    if language.contains("HK") || language.contains("MO") {
+        "PingFang HK"
+    } else if language.contains("Hant") || language.contains("TW") {
+        "PingFang TC"
+    } else {
+        "PingFang SC"
+    }
+}
+
 pub(crate) fn default_system_generic_font_family(
     generic: GenericFontFamily,
 ) -> LowercaseFontFamilyName {
@@ -240,4 +268,15 @@ pub(crate) fn default_system_generic_font_family(
         GenericFontFamily::SystemUi => "Helvetica",
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pingfang_variant() {
+        assert_eq!(super::pingfang_for_language("zh-Hant-TW"), "PingFang TC");
+        assert_eq!(super::pingfang_for_language("zh-Hant-HK"), "PingFang HK");
+        assert_eq!(super::pingfang_for_language("zh-Hans-CN"), "PingFang SC");
+        assert_eq!(super::pingfang_for_language(""), "PingFang SC");
+    }
 }
