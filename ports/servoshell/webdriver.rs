@@ -234,7 +234,19 @@ impl RunningAppState {
                         continue;
                     };
                     let platform_window = self.platform_window_for_webview(&webview);
+                    platform_window.set_minimized(false);
                     platform_window.maximize(&webview);
+
+                    if let Err(error) = response_sender.send(platform_window.window_rect()) {
+                        warn!("Failed to send response of GetWindowSize: {error}");
+                    }
+                },
+                WebDriverCommandMsg::MinimizeWebView(webview_id, response_sender) => {
+                    let Some(webview) = self.webview_by_id(webview_id) else {
+                        continue;
+                    };
+                    let platform_window = self.platform_window_for_webview(&webview);
+                    platform_window.set_minimized(true);
 
                     if let Err(error) = response_sender.send(platform_window.window_rect()) {
                         warn!("Failed to send response of GetWindowSize: {error}");
@@ -246,6 +258,8 @@ impl RunningAppState {
                     };
 
                     let platform_window = self.platform_window_for_webview(&webview);
+                    // Step 13. Restore the window.
+                    platform_window.set_minimized(false);
                     let scale = platform_window.hidpi_scale_factor();
 
                     let requested_physical_rect =

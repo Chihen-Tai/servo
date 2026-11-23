@@ -1021,6 +1021,24 @@ impl Handler {
         Ok(WebDriverResponse::WindowRect(window_size_response))
     }
 
+    /// <https://w3c.github.io/webdriver/#minimize-window>
+    fn handle_minimize_window(&mut self) -> WebDriverResult<WebDriverResponse> {
+        let webview_id = self.webview_id()?;
+        self.verify_top_level_browsing_context_is_open(webview_id)?;
+        self.handle_any_user_prompts(webview_id)?;
+
+        let (sender, receiver) = generic_channel::oneshot().unwrap();
+        self.send_message_to_embedder(WebDriverCommandMsg::MinimizeWebView(webview_id, sender))?;
+
+        let window_rect = wait_for_oneshot_response(receiver)?;
+        Ok(WebDriverResponse::WindowRect(WindowRectResponse {
+            x: window_rect.min.x,
+            y: window_rect.min.y,
+            width: window_rect.width(),
+            height: window_rect.height(),
+        }))
+    }
+
     fn handle_is_enabled(&self, element: &WebElement) -> WebDriverResult<WebDriverResponse> {
         // Step 1. If session's current browsing context is no longer open,
         // return error with error code no such window.
@@ -2750,6 +2768,7 @@ impl WebDriverHandler<ServoExtensionRoute> for Handler {
             WebDriverCommand::NewWindow(ref parameters) => self.handle_new_window(parameters),
             WebDriverCommand::CloseWindow => self.handle_close_window(),
             WebDriverCommand::MaximizeWindow => self.handle_maximize_window(),
+            WebDriverCommand::MinimizeWindow => self.handle_minimize_window(),
             WebDriverCommand::SwitchToFrame(ref parameters) => {
                 self.handle_switch_to_frame(parameters)
             },

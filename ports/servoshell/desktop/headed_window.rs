@@ -637,9 +637,20 @@ impl HeadedWindow {
             resized = true;
         }
 
+        // winit reports NSWindow occlusion changes (minimized, covered, another Space, locked
+        // screen). Nothing is painted while occluded, so the window keeps its last frame and
+        // shows it again until the page's next frame arrives.
+        if let WindowEvent::Occluded(occluded) = event &&
+            occlusion_tracking_enabled(&state)
+        {
+            window.webview_collection_mut().set_occluded(occluded);
+        }
+
         // If requested to redraw or resized, repaint as soon as possible, so that new buffer
         // contents are available to the window manager.
-        if event == WindowEvent::RedrawRequested || resized {
+        if (event == WindowEvent::RedrawRequested && !window.webview_collection().occluded()) ||
+            resized
+        {
             let mut gui = self.gui.borrow_mut();
             gui.update(&state, &window, self);
             gui.paint(&self.winit_window);
@@ -1214,6 +1225,10 @@ impl PlatformWindow for HeadedWindow {
         self.winit_window.set_maximized(true);
     }
 
+    fn set_minimized(&self, minimized: bool) {
+        self.winit_window.set_minimized(minimized);
+    }
+
     /// Handle servoshell key bindings that may have been prevented by the page in the active webview.
     fn notify_input_event_handled(
         &self,
@@ -1566,5 +1581,16 @@ fn is_browser_shortcut_while_editing(event: &KeyboardEvent) -> bool {
         ),
         Key::Named(NamedKey::Tab | NamedKey::PageUp | NamedKey::PageDown) => true,
         _ => false,
+    }
+}
+
+/// Occluded windows are treated like hidden tabs unless `FERRATE_WINDOW_OCCLUSION=0`
+/// (Firefox: `MOZ_WINDOW_OCCLUSION=0`). Under WebDriver it is off unless the variable is set
+/// to anything else, so benchmarks and tests keep running behind other windows or a locked
+/// screen.
+fn occlusion_tracking_enabled(state: &RunningAppState) -> bool {
+    match std::env::var("FERRATE_WINDOW_OCCLUSION") {
+        Ok(value) => value != "0",
+        Err(_) => state.servoshell_preferences.webdriver_port.get().is_none(),
     }
 }

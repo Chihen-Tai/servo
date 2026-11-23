@@ -476,10 +476,6 @@ pub struct GStreamerPlayer {
     audio_renderer: Option<Arc<Mutex<dyn AudioRenderer>>>,
     #[ignore_malloc_size_of = "External Type"]
     video_renderer: Option<Arc<Mutex<dyn VideoFrameRenderer>>>,
-    /// Indicates whether the setup was succesfully performed and
-    /// we are ready to consume a/v data.
-    #[conditional_malloc_size_of]
-    is_ready: Arc<Once>,
     /// Indicates whether the type of media stream to be played is a live stream.
     stream_type: StreamType,
     /// Decorator used to setup the video sink and process the produced frames.
@@ -540,7 +536,6 @@ impl GStreamerPlayer {
             observer: Arc::new(Mutex::new(observer)),
             audio_renderer,
             video_renderer,
-            is_ready: Arc::new(Once::new()),
             stream_type,
             render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
             download_buffering_enabled: AtomicBool::new(false),
@@ -553,9 +548,12 @@ impl GStreamerPlayer {
         if self.inner.borrow().is_some() {
             return Ok(());
         }
-        if self.stream_type == StreamType::MediaSource
-            && (self.media_source.borrow().is_none() || self.released.get().is_some())
-        {
+        // A released pipeline is only rebuilt by `rebuild_if_released`, so that getters and
+        // data pushed by a fetch still in flight do not bring it back early.
+        if self.released.get().is_some() {
+            return Err(PlayerError::Backend("Decoders are released".to_owned()));
+        }
+        if self.stream_type == StreamType::MediaSource && self.media_source.borrow().is_none() {
             return Err(PlayerError::Backend("No media source to play".to_owned()));
         }
 
@@ -936,7 +934,8 @@ impl GStreamerPlayer {
 
             let sender = Arc::new(Mutex::new(sender));
             let sender_clone = sender.clone();
-            let is_ready_clone = self.is_ready.clone();
+            // Each pipeline (a rebuilt one included) reports ready on its first need-data.
+            let is_ready_clone = Arc::new(Once::new());
             let observer = self.observer.clone();
             let media_source = self.media_source.borrow().clone();
             pipeline.connect("source-setup", false, move |args| {
@@ -1195,20 +1194,21 @@ impl Player for GStreamerPlayer {
         self.setup()
     }
 
-    fn release_decoders(&self) -> Result<(), PlayerError> {
-        // ponytail: only media source players can be rebuilt without refetching; other
-        // players keep their pipeline until a fetch-from-position path exists.
-        if self.stream_type != StreamType::MediaSource || self.released.get().is_some() {
-            return Ok(());
+    fn release_decoders(&self) -> Result<bool, PlayerError> {
+        // Live streams cannot be replayed from a position. A media source player keeps its
+        // track buffers; a fetched (`Seekable`) one is fed again by the caller, from byte 0,
+        // when it resumes.
+        if self.stream_type == StreamType::Stream || self.released.get().is_some() {
+            return Ok(false);
         }
         let state = {
             let inner = self.inner.borrow();
             let Some(inner) = inner.as_ref() else {
-                return Ok(());
+                return Ok(false);
             };
             let inner = inner.lock().unwrap();
             if !inner.paused() {
-                return Ok(());
+                return Ok(false);
             }
             let position = inner
                 .player
@@ -1218,7 +1218,7 @@ impl Player for GStreamerPlayer {
         };
         self.dispose_inner();
         self.released.set(Some(state));
-        Ok(())
+        Ok(true)
     }
 
     fn video_frame_counts(&self) -> (u64, u64) {
