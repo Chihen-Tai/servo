@@ -19,6 +19,7 @@ use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dpi::PhysicalSize;
 use egui::{
@@ -63,6 +64,13 @@ use crate::window::ServoShellWindow;
 pub struct Gui {
     rendering_context: Rc<OffscreenRenderingContext>,
     context: EguiGlow,
+    /// Set when egui asks for an immediate repaint. Delayed requests (the location bar's
+    /// caret blink, tooltips) must not count: treated as immediate, a focused location bar
+    /// repainted the window after every event, so animating pages presented twice per
+    /// refresh and the second present blocked the main thread until the next vblank.
+    // ponytail: delayed repaints are not scheduled, they ride on the next repaint; add a
+    // WaitUntil deadline if a blinking caret on an idle page matters.
+    repaint_now: Arc<AtomicBool>,
     toolbar_height: Length<f32, DeviceIndependentPixel>,
 
     location: String,
@@ -289,9 +297,18 @@ impl Gui {
             });
         });
 
+        let repaint_now = Arc::new(AtomicBool::new(false));
+        let flag = repaint_now.clone();
+        context.egui_ctx.set_request_repaint_callback(move |info| {
+            if info.delay.is_zero() {
+                flag.store(true, Ordering::Relaxed);
+            }
+        });
+
         Self {
             rendering_context,
             context,
+            repaint_now,
             toolbar_height: Default::default(),
             location: initial_url.to_string(),
             location_dirty: false,
@@ -605,7 +622,7 @@ impl Gui {
 
         // If any egui widget requested a repaint, also request a repaint for our
         // containing window. This allows egui widget to animate on their own.
-        if self.context.egui_ctx.has_requested_repaint() {
+        if self.repaint_now.swap(false, Ordering::Relaxed) {
             window.set_needs_repaint();
         }
 
