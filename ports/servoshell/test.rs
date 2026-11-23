@@ -89,7 +89,7 @@ fn test_argument_parsing_special() {
 // Helper function to test url
 fn test_url(input: &str, location: &str, cmdline_if_exists: &str, cmdline_otherwise: &str) {
     assert_eq!(
-        location_bar_input_to_url(input, "https://duckduckgo.com/html/?q=%s")
+        location_bar_input_to_url(input, "https://www.google.com/search?q=%s")
             .unwrap()
             .into_string(),
         location
@@ -163,9 +163,9 @@ fn test_cmdline_and_location_bar_url() {
     );
     test_url(
         "dragonfruit",
-        "https://duckduckgo.com/html/?q=dragonfruit",
+        "https://www.google.com/search?q=dragonfruit",
         "file:///fake/cwd/dragonfruit",
-        "https://duckduckgo.com/html/?q=dragonfruit",
+        "https://www.google.com/search?q=dragonfruit",
     );
     test_url(
         "localhost:8000",
@@ -234,9 +234,9 @@ fn test_cmdline_and_location_bar_url() {
     );
     test_url(
         "dragonfruit",
-        "https://duckduckgo.com/html/?q=dragonfruit",
+        "https://www.google.com/search?q=dragonfruit",
         "file:///C:/fake/cwd/dragonfruit",
-        "https://duckduckgo.com/html/?q=dragonfruit",
+        "https://www.google.com/search?q=dragonfruit",
     );
     test_url(
         "localhost:8000",
@@ -303,19 +303,19 @@ fn test_issue_35754() {
     // starts with dot
     test_url_any_os(
         ".leah.chromebooks.lol",
-        "https://duckduckgo.com/html/?q=.leah.chromebooks.lol",
+        "https://www.google.com/search?q=.leah.chromebooks.lol",
         "file:///fake/cwd/.leah.chromebooks.lol",
         "file:///C:/fake/cwd/.leah.chromebooks.lol",
-        "https://duckduckgo.com/html/?q=.leah.chromebooks.lol",
+        "https://www.google.com/search?q=.leah.chromebooks.lol",
     );
 
     // contains spaces
     test_url_any_os(
         "3.5 kg in lb",
-        "https://duckduckgo.com/html/?q=3.5%20kg%20in%20lb",
+        "https://www.google.com/search?q=3.5%20kg%20in%20lb",
         "file:///fake/cwd/3.5%20kg%20in%20lb",
         "file:///C:/fake/cwd/3.5%20kg%20in%20lb",
-        "https://duckduckgo.com/html/?q=3.5%20kg%20in%20lb",
+        "https://www.google.com/search?q=3.5%20kg%20in%20lb",
     );
 
     // user-local domain

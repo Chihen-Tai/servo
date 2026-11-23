@@ -776,7 +776,7 @@ impl Default for Preferences {
     fn default() -> Self {
         let mut preferences = Self::const_default();
         preferences.user_agent = UserAgentPlatform::default().to_user_agent_string();
-        preferences.shell_searchpage = "https://duckduckgo.com/html/?q=%s".into();
+        preferences.shell_searchpage = "https://www.google.com/search?q=%s".into();
         preferences.shell_homepage = "servo:newtab".into();
         preferences.shell_newtab_page = "servo:newtab".into();
         preferences.network_trr_uri = "https://cloudflare-dns.com/dns-query".into();

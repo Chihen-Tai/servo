@@ -217,6 +217,8 @@ fn search_engine_name(searchpage: &str) -> String {
         .unwrap_or_default();
     if host.contains("duckduckgo") {
         "DuckDuckGo".into()
+    } else if host.contains("google") {
+        "Google".into()
     } else {
         host.strip_prefix("www.").unwrap_or(&host).to_owned()
     }
