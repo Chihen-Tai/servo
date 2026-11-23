@@ -290,6 +290,9 @@ pub struct ScriptThread {
     /// <https://html.spec.whatwg.org/multipage/#last-render-opportunity-time>
     last_render_opportunity_time: Cell<Option<Instant>>,
 
+    /// When the last garbage collection after a pipeline exit ran.
+    last_pipeline_exit_gc: Cell<Option<Instant>>,
+
     /// Whether the last "update the rendering" produced a frame or skipped a document that
     /// waits for its canvas images, so that the renderer will send the next animation tick.
     rendering_frame_in_flight: Cell<bool>,
@@ -999,6 +1002,7 @@ impl ScriptThread {
                     webview_states: Default::default(),
                     documents: DomRefCell::new(DocumentCollection::default()),
                     last_render_opportunity_time: Default::default(),
+                    last_pipeline_exit_gc: Default::default(),
                     rendering_frame_in_flight: Default::default(),
                     webdriver_rendering_waiters: Default::default(),
                     window_proxies: Default::default(),
@@ -3538,6 +3542,23 @@ impl ScriptThread {
         // This prunes any promises that are now no longer active due to this pipeline going away
         // or that have been dropped on other threads.
         LivePromiseReferences::expensive_prune_dropped_promises();
+
+        // The exited document is garbage now. If this thread hosts other documents, collect
+        // it before they run script again, instead of in whichever of their tasks next crosses
+        // a GC threshold (a full, non-incremental collection). At most four times a second, so
+        // that pages removing many frames do not spend their time collecting.
+        let now = Instant::now();
+        if self.documents.borrow().iter().next().is_some() &&
+            self.last_pipeline_exit_gc
+                .get()
+                .is_none_or(|last| now - last >= Duration::from_millis(250))
+        {
+            self.last_pipeline_exit_gc.set(Some(now));
+            unsafe {
+                PrepareForFullGC(cx.raw_cx());
+                NonIncrementalGC(cx.raw_cx(), GCOptions::Normal, GCReason::PAGE_HIDE);
+            }
+        }
 
         debug!("{pipeline_id}: Finished pipeline exit");
     }
