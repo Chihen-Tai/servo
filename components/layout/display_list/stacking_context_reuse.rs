@@ -367,12 +367,17 @@ impl SubtreeReuse {
         let mut hasher = FxHasher::default();
         parent.index.hash(&mut hasher);
         let values = match info {
-            SpatialTreeNodeInfo::ReferenceFrame(info) => [
-                info.origin.x,
-                info.origin.y,
-                info.frame_origin_for_query.x,
-                info.frame_origin_for_query.y,
-            ],
+            SpatialTreeNodeInfo::ReferenceFrame(info) => {
+                for value in info.transform.to_transform().to_array() {
+                    value.to_bits().hash(&mut hasher);
+                }
+                [
+                    info.origin.x,
+                    info.origin.y,
+                    info.frame_origin_for_query.x,
+                    info.frame_origin_for_query.y,
+                ]
+            },
             SpatialTreeNodeInfo::Scroll(info) => rect_values(&info.clip_rect),
             SpatialTreeNodeInfo::Sticky(info) => rect_values(&info.frame_rect),
         };
