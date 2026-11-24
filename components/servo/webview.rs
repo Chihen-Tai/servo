@@ -648,7 +648,9 @@ impl WebView {
         let event: InputEventAndId = event.into();
         let event_id = event.id;
         let webview_id = self.id();
-        let servo = &self.inner().servo;
+        // Not a borrow of `inner()`: Paint handles queued messages before hit testing, and those
+        // can call back into this WebView (`set_animating`).
+        let servo = self.servo();
 
         // Events with a `point` first go to `Paint` for hit testing.
         if event.event.point().is_some() {
