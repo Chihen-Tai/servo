@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use servo_url::ServoUrl;
 use time::{Date, Duration, Month, OffsetDateTime, Time};
 
+const MAX_COOKIE_NAME_VALUE_BYTES: usize = 4096;
+
 /// A stored cookie that wraps the definition in cookie-rs. This is used to implement
 /// various behaviours defined in the spec that rely on an associated request URL,
 /// which cookie-rs and hyper's header parsing do not support.
@@ -77,6 +79,14 @@ impl ServoCookie {
         request: &ServoUrl,
         source: CookieSource,
     ) -> Option<ServoCookie> {
+        // <https://www.ietf.org/archive/id/draft-ietf-httpbis-rfc6265bis-15.html#section-5.7>
+        // step 5: a cookie whose name and value together exceed 4096 octets is ignored, as in
+        // Firefox (`CookieCommons::CheckNameAndValueSize`) and Chrome. YouTube Shorts writes a
+        // ~180 KB `ST-` cookie through `document.cookie`; stored, it made every request to the
+        // site fail (413, or an HTTP/2 header list too large) and the page showed "offline".
+        if cookie.name().len() + cookie.value().len() > MAX_COOKIE_NAME_VALUE_BYTES {
+            return None;
+        }
         let persistent;
         let expiry_time;
 

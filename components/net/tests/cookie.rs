@@ -81,6 +81,12 @@ fn fn_cookie_constructor() {
     let cookie = ServoCookie::new_wrapped(cookie, url, CookieSource::HTTP).unwrap();
     assert_eq!(&**cookie.cookie.domain().as_ref().unwrap(), "example.com");
 
+    // name + value over 4096 octets is ignored
+    let cookie = cookie::Cookie::new("ST-a", "x".repeat(4092));
+    assert!(ServoCookie::new_wrapped(cookie, url, CookieSource::NonHTTP).is_some());
+    let cookie = cookie::Cookie::new("ST-a", "x".repeat(4093));
+    assert!(ServoCookie::new_wrapped(cookie, url, CookieSource::NonHTTP).is_none());
+
     // cookie public domains test
     let cookie = cookie::Cookie::parse(" baz = bar; Domain =  gov.ac").unwrap();
     assert!(ServoCookie::new_wrapped(cookie.clone(), url, CookieSource::HTTP).is_none());
