@@ -3161,7 +3161,15 @@ impl ScriptThread {
     /// (see below).
     #[expect(unsafe_code)]
     fn idle_gc_wanted(&self, cx: &mut JSContext) -> bool {
-        if !pref!(js_mem_gc_idle_enabled) {
+        // Only for threads with a visible document: hidden tabs keep SpiderMonkey's own
+        // triggers, so that their page activity does not add collections.
+        if !pref!(js_mem_gc_idle_enabled) ||
+            !self
+                .documents
+                .borrow()
+                .iter()
+                .any(|(_, document)| document.is_fully_active() && !document.window().throttled())
+        {
             return false;
         }
         let (number, usage) = unsafe {
