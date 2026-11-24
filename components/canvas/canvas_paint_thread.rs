@@ -54,6 +54,11 @@ impl CanvasPaintThread {
         thread::Builder::new()
             .name("Canvas".to_owned())
             .spawn(move || {
+                // Script waits for this thread synchronously (getImageData, measureText).
+                servo_base::threadboost::boost_thread(
+                    servo_base::threadboost::ThreadPriority::Elevated,
+                    servo_base::threadboost::BoostAffinity::Boost,
+                );
                 let _registration = registration;
                 let mut canvas_paint_thread = CanvasPaintThread::new(
                     paint_api);

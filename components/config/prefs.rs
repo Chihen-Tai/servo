@@ -757,9 +757,11 @@ impl Preferences {
             thread_pool_workers_max: 4,
             thread_pool_async_runtime_workers_max: 6,
             thread_pool_fallback_workers: 3,
-            // <https://github.com/linebender/vello/blob/c95b228e1cf73bf96338e8c8ae0d145553f8f99c/sparse_strips/vello_cpu/examples/basic.rs#L51>
-            // According to this example 2-4 give the best results.
-            thread_pool_canvas_workers: 3,
+            // Single-threaded: vello_cpu's multithreaded dispatcher hands every flush to its
+            // workers and spin-waits for all of them, so a frame waits for three thread
+            // wakeups. On a busy machine that made MotionMark's canvas tests take 40+ ms per
+            // frame at a complexity of 1 and collapse (5 of 12 runs scored 1-6; none with 0).
+            thread_pool_canvas_workers: 0,
             thread_pool_webrender_workers_max: 4,
             webgl_testing_context_creation_error: false,
             user_agent: String::new(),
