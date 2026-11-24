@@ -18,8 +18,10 @@ use style::logical_geometry::LogicalAxis;
 use style::properties::ComputedValues;
 use style::servo::selector_parser::PseudoElement;
 
+use crate::PropagatedBoxTreeData;
 use crate::containing_block::{ConstraintSpace, ContainingBlock};
 use crate::context::LayoutContext;
+use crate::dom_traversal::{NodeAndStyleInfo, NonReplacedContents};
 use crate::flow::float::{Clear, ContainingBlockPositionInfo, SequentialLayoutState};
 use crate::flow::{
     BlockContainer, CollapsibleWithParentStartMargin, ContainingBlockPaddingAndBorder,
@@ -38,6 +40,7 @@ pub(crate) struct SameFormattingContextBlock {
     pub base: LayoutBoxBase,
     pub contents: BlockContainer,
     pub contains_floats: bool,
+    propagated_data: PropagatedBoxTreeData,
 }
 
 impl SameFormattingContextBlock {
@@ -45,12 +48,46 @@ impl SameFormattingContextBlock {
         base: LayoutBoxBase,
         contents: BlockContainer,
         contains_floats: bool,
+        propagated_data: PropagatedBoxTreeData,
     ) -> Self {
         Self {
             base,
             contents,
             contains_floats,
+            propagated_data,
         }
+    }
+
+    /// Rebuild the contents of this block from its element, keeping the block itself, as
+    /// [`crate::formatting_contexts::IndependentFormattingContext::rebuild`] does for
+    /// independent formatting contexts. Building a block container only depends on the
+    /// element, its style and the propagated data, but whether it contains floats changes
+    /// how the enclosing block formatting context is laid out, so if that changes this
+    /// returns false and an ancestor has to be rebuilt instead.
+    pub(crate) fn rebuild(
+        &mut self,
+        layout_context: &LayoutContext,
+        info: &NodeAndStyleInfo,
+        contents: NonReplacedContents,
+        is_list_item: bool,
+    ) -> bool {
+        let contents = BlockContainer::construct(
+            layout_context,
+            info,
+            contents,
+            self.propagated_data,
+            is_list_item,
+        );
+        if contents.contains_floats() != self.contains_floats {
+            return false;
+        }
+        self.base.set_subtree_size(contents.subtree_size() + 1);
+        self.contents = contents;
+        self.base.base_fragment_info = info.into();
+        self.base.clear_fragments_and_dirty_fragment_cache();
+        *self.base.cached_inline_content_size.borrow_mut() = None;
+        self.base.repair_style(&info.style);
+        true
     }
 
     pub(crate) fn layout_style(&self) -> LayoutStyle<'_> {

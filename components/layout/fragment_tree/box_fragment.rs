@@ -124,6 +124,11 @@ pub(crate) struct BoxFragment {
     /// transforms.
     pub cumulative_parent_content_rect: SyncPhysicalRectAu,
 
+    /// The cumulative content rect of this fragment when the cumulative content rects of
+    /// its descendants were last computed (see
+    /// [`Fragment::update_cumulative_content_rects`]).
+    pub(crate) descendants_cumulative_content_rect: SyncPhysicalRectAu,
+
     pub padding: PhysicalSides<Au>,
     pub border: PhysicalSides<Au>,
     pub margin: PhysicalSides<Au>,
@@ -208,6 +213,7 @@ impl BoxFragment {
             style: style.into(),
             children,
             cumulative_parent_content_rect: Default::default(),
+            descendants_cumulative_content_rect: SyncPhysicalRectAu::unset(),
             padding,
             border,
             margin,

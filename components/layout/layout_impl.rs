@@ -196,6 +196,14 @@ pub struct LayoutThread {
     /// eagerly calculated.
     need_containing_block_calculation: Cell<bool>,
 
+    /// Whether the next containing block calculation has to visit the whole fragment
+    /// tree, because layout roots were laid out in place since the last one.
+    need_full_containing_block_calculation: Cell<bool>,
+
+    /// The viewport of the last reflow, for building the stacking context tree lazily
+    /// when a scroll offset is queried.
+    last_viewport_details: Cell<ViewportDetails>,
+
     /// Whether or not the existing stacking context tree is dirty and needs to be
     /// rebuilt. This happens after a relayout or overflow update. The reason that we
     /// don't simply clear the stacking context tree when it becomes dirty is that we need
@@ -851,6 +859,22 @@ impl Layout for LayoutThread {
     }
 
     fn scroll_offset(&self, id: ExternalScrollId) -> Option<LayoutVector2D> {
+        // Scroll offsets live in the scroll tree of the stacking context tree. A new tree
+        // starts from the offsets of the previous one, only clamped to the new scroll
+        // ranges, which always contain zero. So a zero (or missing) offset in an outdated
+        // tree is the answer a new tree would give, and building one can wait for the next
+        // reflow that needs it, as `getBoundingClientRect()` does for an unscrolled viewport.
+        if self.need_new_stacking_context_tree.get() {
+            let outdated_offset = self
+                .stacking_context_tree
+                .borrow()
+                .as_ref()
+                .and_then(|tree| tree.paint_info.scroll_tree.scroll_offset(id));
+            if outdated_offset.is_none_or(|offset| offset == LayoutVector2D::zero()) {
+                return outdated_offset;
+            }
+            self.ensure_stacking_context_tree(self.last_viewport_details.get());
+        }
         self.stacking_context_tree
             .borrow_mut()
             .as_mut()
@@ -978,6 +1002,8 @@ impl LayoutThread {
             last_display_list_was_empty: Cell::new(true),
             device_has_changed: false,
             need_containing_block_calculation: Cell::new(false),
+            need_full_containing_block_calculation: Cell::new(false),
+            last_viewport_details: Cell::default(),
             need_new_display_list: Cell::new(false),
             need_new_stacking_context_tree: Cell::new(false),
             pending_fragment_layout: Cell::new(false),
@@ -1225,6 +1251,8 @@ impl LayoutThread {
     )]
     fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
         self.maybe_print_reflow_event(&reflow_request);
+        self.last_viewport_details
+            .set(reflow_request.viewport_details);
 
         let mut scroll_node_update = None;
         if self.can_skip_reflow_request_entirely(&reflow_request) {
@@ -1612,6 +1640,9 @@ impl LayoutThread {
             self.pending_fragment_layout.set(false);
             // Bring the layout roots collected since up to date as a layout without the
             // pending one would, so the full layout below cannot reuse stale contents.
+            if !layout_roots.is_empty() {
+                self.need_full_containing_block_calculation.set(true);
+            }
             if !layout_roots
                 .iter()
                 .all(|layout_root| layout_root.try_layout(&layout_context))
@@ -1672,6 +1703,7 @@ impl LayoutThread {
                 .all(|layout_root| layout_root.try_layout(&layout_context))
             {
                 self.need_containing_block_calculation.set(true);
+                self.need_full_containing_block_calculation.set(true);
                 return (
                     ReflowPhasesRun::RanLayout,
                     std::mem::take(&mut *layout_context.iframe_sizes.lock()),
@@ -2021,12 +2053,12 @@ impl LayoutThread {
             return;
         }
         let fragment_tree = self.fragment_tree.borrow();
-        fragment_tree.as_ref().expect("missing fragment tree").find(
-            |fragment, _level, content_rect| {
-                fragment.set_cumulative_content_rect(content_rect);
-                None::<()>
-            },
-        );
+        fragment_tree
+            .as_ref()
+            .expect("missing fragment tree")
+            .update_cumulative_content_rects(
+                self.need_full_containing_block_calculation.replace(false),
+            );
         self.need_containing_block_calculation.set(false)
     }
 }
@@ -2371,7 +2403,6 @@ impl ReflowPhases {
                 QueryMsg::BoxAreas |
                 QueryMsg::ElementsFromPoint |
                 QueryMsg::FlushForUpdateTheRenderingQuery |
-                QueryMsg::ScrollingAreaOrOffsetQuery |
                 QueryMsg::TextIndexOrSegmentQuery => Self::StackingContextTreeConstruction,
                 QueryMsg::ClientRectQuery |
                 QueryMsg::CurrentCSSZoomQuery |
@@ -2379,6 +2410,8 @@ impl ReflowPhases {
                 QueryMsg::ElementInnerOuterTextQuery |
                 QueryMsg::InnerWindowDimensionsQuery |
                 QueryMsg::OffsetParentQuery |
+                // `scroll_offset` builds the stacking context tree only when it needs it.
+                QueryMsg::ScrollingAreaOrOffsetQuery |
                 QueryMsg::PaddingQuery |
                 QueryMsg::ResolvedFontStyleQuery |
                 QueryMsg::ScrollParentQuery |

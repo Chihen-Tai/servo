@@ -56,9 +56,9 @@ window.onload = () => {
         // - #div1 > #p1
         // - #div1 > #p1::text("Example1") (linebox)
         // - #div1 > #p1::text("Example1")
-        // - #div2
-        // - #div3
-        assert_equals(result.rebuiltFragmentCount, 8, "rebuiltFragmentCount");
+        // #div2 and #div3 are reused: they are independent formatting contexts whose
+        // containing block did not change.
+        assert_equals(result.rebuiltFragmentCount, 6, "rebuiltFragmentCount");
         assert_equals(result.restyleFragmentCount, 0, "restyleFragmentCount");
     }, "Updating div1's width property rebuilds some fragments");
 
@@ -73,11 +73,10 @@ window.onload = () => {
         // We rebuild these fragments:
         // - html
         // - body
-        // - #div1
         // - #div2
         // - #div2 > #section2
-        // - #div3
-        assert_equals(result.rebuiltFragmentCount, 6, "rebuiltFragmentCount");
+        // #div1 and #div3 are reused.
+        assert_equals(result.rebuiltFragmentCount, 4, "rebuiltFragmentCount");
         assert_equals(result.restyleFragmentCount, 0, "restyleFragmentCount");
     }, "Updating div2's width property rebuilds some fragments");
 
@@ -92,14 +91,13 @@ window.onload = () => {
         // We rebuild these fragments:
         // - html
         // - body
-        // - #div1
-        // - #div2
         // - #div3
         // - #div3 > #section3
         // - #div3 > #section3 > #p3
         // - #div3 > #p3::text("Example3") (linebox)
         // - #div3 > #p3::text("Example3")
-        assert_equals(result.rebuiltFragmentCount, 9, "rebuiltFragmentCount");
+        // #div1 and #div2 are reused.
+        assert_equals(result.rebuiltFragmentCount, 7, "rebuiltFragmentCount");
         assert_equals(result.restyleFragmentCount, 0, "restyleFragmentCount");
     }, "Updating div3's width property rebuilds some fragments");
 
@@ -114,11 +112,10 @@ window.onload = () => {
         // We rebuild these fragments:
         // - html
         // - body
-        // - #div1
-        // - #div2
         // - #div3
         // - #div3 > #section3
-        assert_equals(result.rebuiltFragmentCount, 6, "rebuiltFragmentCount");
+        // #div1 and #div2 are reused.
+        assert_equals(result.rebuiltFragmentCount, 4, "rebuiltFragmentCount");
         assert_equals(result.restyleFragmentCount, 0, "restyleFragmentCount");
     }, "Updating div3's height property rebuilds some fragments");
 

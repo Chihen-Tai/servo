@@ -59,6 +59,15 @@ pub(crate) struct LayoutBoxBase {
     /// layout, but cannot be reused directly.
     cached_layout_result_dirty: AtomicBool,
 
+    /// For an independent formatting context laid out as an in-flow block-level box outside
+    /// of a block formatting context with floats, the resulting block-level fragment and the
+    /// inputs that produced it. A hit skips sizing the box and wrapping its cached contents
+    /// in a new fragment, which is most of the cost of a clean sibling of a relaid-out box.
+    /// Only valid while `cached_layout_result_dirty` is false and the contents cache has not
+    /// been replaced since.
+    cached_in_flow_block_level:
+        AtomicRefCell<Option<Box<SameFormattingContextBlockLayoutResultAndInputs>>>,
+
     /// A count of the number of boxes are in this box's subtree (including itself).
     /// This is used as a heuristic to know when to perform parallel layout.
     subtree_size: AtomicUsize,
@@ -79,6 +88,7 @@ impl LayoutBoxBase {
             outer_inline_content_sizes_depend_on_content: AtomicBool::new(true),
             cached_layout_result: AtomicRefCell::default(),
             cached_layout_result_dirty: AtomicBool::default(),
+            cached_in_flow_block_level: AtomicRefCell::default(),
             subtree_size: AtomicUsize::default(),
             fragments: AtomicRefCell::default(),
             parent_box: None,
@@ -135,7 +145,9 @@ impl LayoutBoxBase {
     }
 
     pub(crate) fn set_fragment(&self, fragment: Fragment) {
-        *self.fragments.borrow_mut() = vec![fragment];
+        let mut fragments = self.fragments.borrow_mut();
+        fragments.clear();
+        fragments.push(fragment);
     }
 
     pub(crate) fn clear_fragments(&self) {
@@ -148,6 +160,7 @@ impl LayoutBoxBase {
         self.clear_fragments();
         self.cached_layout_result_dirty
             .store(true, Ordering::Relaxed);
+        *self.cached_in_flow_block_level.borrow_mut() = None;
     }
 
     pub(crate) fn repair_style(&mut self, new_style: &ServoArc<ComputedValues>) {
@@ -170,6 +183,7 @@ impl LayoutBoxBase {
     pub(crate) fn invalidate_caches(&self, damage_set: &ElementDamageSet) -> bool {
         self.cached_layout_result_dirty
             .store(true, Ordering::Relaxed);
+        *self.cached_in_flow_block_level.borrow_mut() = None;
         if !damage_set.on_element.is_empty() ||
             damage_set
                 .from_children
@@ -269,6 +283,7 @@ impl LayoutBoxBase {
     ) {
         self.cached_layout_result_dirty
             .store(false, Ordering::Relaxed);
+        *self.cached_in_flow_block_level.borrow_mut() = None;
         let mut result_and_inputs = IndependentFormattingContextLayoutResultAndInputs {
             result: result.clone(),
             positioning_context: child_positioning_context.clone(),
@@ -307,7 +322,68 @@ impl LayoutBoxBase {
         else {
             return None;
         };
+        self.reuse_block_level_fragment(
+            result,
+            containing_block,
+            collapsible_with_parent_start_margin,
+            ignore_block_margins_for_stretch,
+            has_inline_parent,
+            sequential_layout_state,
+        )
+    }
 
+    /// Like [`Self::cached_same_formatting_context_block_if_applicable`], for an
+    /// independent formatting context laid out as an in-flow block-level box without a
+    /// [`SequentialLayoutState`].
+    pub(crate) fn cached_in_flow_block_level_if_applicable(
+        &self,
+        containing_block: &ContainingBlock,
+        ignore_block_margins_for_stretch: LogicalSides1D<bool>,
+        has_inline_parent: bool,
+    ) -> Option<Arc<BoxFragment>> {
+        if self.cached_layout_result_dirty.load(Ordering::Relaxed) {
+            return None;
+        }
+        let cached = self.cached_in_flow_block_level.borrow();
+        self.reuse_block_level_fragment(
+            cached.as_deref()?,
+            containing_block,
+            None,
+            ignore_block_margins_for_stretch,
+            has_inline_parent,
+            None,
+        )
+    }
+
+    pub(crate) fn cache_in_flow_block_level_layout(
+        &self,
+        containing_block: &ContainingBlock,
+        ignore_block_margins_for_stretch: LogicalSides1D<bool>,
+        has_inline_parent: bool,
+        fragment: Arc<BoxFragment>,
+    ) {
+        if self.cached_layout_result_dirty.load(Ordering::Relaxed) {
+            return;
+        }
+        *self.cached_in_flow_block_level.borrow_mut() = Some(self.block_level_layout_record(
+            containing_block,
+            None,
+            ignore_block_margins_for_stretch,
+            has_inline_parent,
+            fragment,
+            None,
+        ));
+    }
+
+    fn reuse_block_level_fragment(
+        &self,
+        result: &SameFormattingContextBlockLayoutResultAndInputs,
+        containing_block: &ContainingBlock,
+        collapsible_with_parent_start_margin: Option<CollapsibleWithParentStartMargin>,
+        ignore_block_margins_for_stretch: LogicalSides1D<bool>,
+        has_inline_parent: bool,
+        sequential_layout_state: Option<&mut SequentialLayoutState>,
+    ) -> Option<Arc<BoxFragment>> {
         if result.containing_block_size != containing_block.size ||
             result.containing_block_writing_mode != containing_block.style.writing_mode ||
             result.containing_block_justify_items !=
@@ -352,6 +428,29 @@ impl LayoutBoxBase {
         fragment: Arc<BoxFragment>,
         sequential_layout_effect: Option<SequentialLayoutEffect>,
     ) {
+        let record = self.block_level_layout_record(
+            containing_block,
+            collapsible_with_parent_start_margin,
+            ignore_block_margins_for_stretch,
+            has_inline_parent,
+            fragment,
+            sequential_layout_effect,
+        );
+        self.cached_layout_result_dirty
+            .store(false, Ordering::Relaxed);
+        *self.cached_layout_result.borrow_mut() =
+            Some(LayoutResultAndInputs::SameFormattingContextBlock(record));
+    }
+
+    fn block_level_layout_record(
+        &self,
+        containing_block: &ContainingBlock,
+        collapsible_with_parent_start_margin: Option<CollapsibleWithParentStartMargin>,
+        ignore_block_margins_for_stretch: LogicalSides1D<bool>,
+        has_inline_parent: bool,
+        fragment: Arc<BoxFragment>,
+        sequential_layout_effect: Option<SequentialLayoutEffect>,
+    ) -> Box<SameFormattingContextBlockLayoutResultAndInputs> {
         let mut original_offset;
         {
             original_offset = fragment.content_rect().origin;
@@ -361,29 +460,24 @@ impl LayoutBoxBase {
             }
         }
 
-        self.cached_layout_result_dirty
-            .store(false, Ordering::Relaxed);
-        *self.cached_layout_result.borrow_mut() =
-            Some(LayoutResultAndInputs::SameFormattingContextBlock(Box::new(
-                SameFormattingContextBlockLayoutResultAndInputs {
-                    result: SameFormattingContextBlockLayoutResult {
-                        fragment,
-                        original_offset,
-                    },
-                    containing_block_size: containing_block.size.clone(),
-                    containing_block_writing_mode: containing_block.style.writing_mode,
-                    containing_block_justify_items: containing_block
-                        .style
-                        .get_justify_items()
-                        .computed
-                        .0
-                        .0,
-                    collapsible_with_parent_start_margin,
-                    ignore_block_margins_for_stretch,
-                    has_inline_parent,
-                    sequential_layout_effect,
-                },
-            )));
+        Box::new(SameFormattingContextBlockLayoutResultAndInputs {
+            result: SameFormattingContextBlockLayoutResult {
+                fragment,
+                original_offset,
+            },
+            containing_block_size: containing_block.size.clone(),
+            containing_block_writing_mode: containing_block.style.writing_mode,
+            containing_block_justify_items: containing_block
+                .style
+                .get_justify_items()
+                .computed
+                .0
+                .0,
+            collapsible_with_parent_start_margin,
+            ignore_block_margins_for_stretch,
+            has_inline_parent,
+            sequential_layout_effect,
+        })
     }
 
     pub(crate) fn clear_scrollable_overflow_all_on_fragments(&self) {
