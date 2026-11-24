@@ -315,6 +315,11 @@ pub struct Preferences {
     /// will likely lead to memory corruption.
     ///
     /// See <https://github.com/servo/servo/issues/7621>.
+    /// Collect the JS heap while the script thread is idle once it has grown enough since the
+    /// last major GC, instead of in the task that crosses a GC threshold.
+    pub js_mem_gc_idle_enabled: bool,
+    /// The idle GC's growth trigger only applies below this heap size (MiB) after the last GC.
+    pub js_mem_gc_idle_growth_max_heap_mb: u64,
     pub js_mem_gc_incremental_enabled: bool,
     pub js_mem_gc_incremental_slice_ms: u64,
     /// Milliseconds after a `WebView` is hidden at which its script thread runs a shrinking
@@ -674,6 +679,8 @@ impl Preferences {
             js_mem_gc_high_frequency_high_limit_mb: 500,
             js_mem_gc_high_frequency_low_limit_mb: 100,
             js_mem_gc_high_frequency_time_limit_ms: 1000,
+            js_mem_gc_idle_enabled: true,
+            js_mem_gc_idle_growth_max_heap_mb: 64,
             js_mem_gc_incremental_enabled: false,
             js_mem_gc_incremental_slice_ms: 10,
             js_mem_gc_hidden_shrink_delay_ms: 30 * 1000,
