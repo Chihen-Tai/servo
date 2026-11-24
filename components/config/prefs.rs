@@ -338,6 +338,12 @@ pub struct Preferences {
     /// instead of parsing each inner function on its first call (as Firefox does, see
     /// `dom.script_loader.delazification.*`).
     pub js_parse_external_scripts_eagerly: bool,
+    /// JIT Spectre mitigations (index/value masking, object and string guards), on by default
+    /// as in Firefox (`javascript.options.spectre.*`).
+    pub js_spectre_mitigations: bool,
+    /// Turn the Spectre mitigations off in site-isolated content processes, as Firefox does
+    /// (`javascript.options.spectre.disable_for_isolated_content`).
+    pub js_spectre_disable_for_isolated_content: bool,
     pub js_timers_minimum_duration: u64,
     pub js_wasm_baseline_enabled: bool,
     pub js_wasm_enabled: bool,
@@ -694,6 +700,8 @@ impl Preferences {
             js_native_regex_enabled: true,
             js_offthread_compilation_enabled: true,
             js_parse_external_scripts_eagerly: true,
+            js_spectre_mitigations: true,
+            js_spectre_disable_for_isolated_content: true,
             js_timers_minimum_duration: 1000,
             js_wasm_baseline_enabled: true,
             js_wasm_enabled: true,
