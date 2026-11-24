@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use app_units::Au;
 use malloc_size_of_derive::MallocSizeOf;
 use servo_arc::Arc as ServoArc;
-use servo_base::id::AtomicOptionScrollTreeNodeId;
+use servo_base::id::{AtomicOptionScrollTreeNodeId, ScrollTreeNodeId};
 use servo_base::print_tree::PrintTree;
 use style::properties::ComputedValues;
 
@@ -135,6 +135,32 @@ impl PositioningFragment {
                 .store(true, Ordering::Release);
             rect
         }
+    }
+
+    /// The stacking context tree data stored on this fragment and its cached paint bounds.
+    pub(crate) fn stacking_context_tree_data(
+        &self,
+    ) -> (PhysicalRect<Au>, Option<ScrollTreeNodeId>, u32, PhysicalRect<Au>) {
+        (
+            self.cumulative_parent_content_rect.get(),
+            self.spatial_tree_node.get(),
+            self.paint_bounds_generation.load(Ordering::Relaxed),
+            self.paint_bounds.get(),
+        )
+    }
+
+    pub(crate) fn restore_stacking_context_tree_data(
+        &self,
+        data: (PhysicalRect<Au>, Option<ScrollTreeNodeId>, u32, PhysicalRect<Au>),
+    ) {
+        self.cumulative_parent_content_rect.set(data.0);
+        self.spatial_tree_node.set(data.1);
+        self.paint_bounds.set(data.3);
+        self.paint_bounds_generation.store(data.2, Ordering::Relaxed);
+    }
+
+    pub(crate) fn invalidate_paint_bounds(&self) {
+        self.paint_bounds_generation.store(0, Ordering::Relaxed);
     }
 
     /// Like [`super::BoxFragment::paint_bounds`], in the coordinates of this fragment's rect.

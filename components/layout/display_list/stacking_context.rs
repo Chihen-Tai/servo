@@ -11,6 +11,8 @@ use app_units::Au;
 use embedder_traits::ViewportDetails;
 use euclid::{Point2D, Rect, SideOffsets2D, Size2D};
 use malloc_size_of_derive::MallocSizeOf;
+use rustc_hash::FxHashSet;
+use style::dom::OpaqueNode;
 use paint_api::display_list::{
     AxesScrollSensitivity, PaintDisplayListInfo, ReferenceFrameNodeInfo, ScrollType,
     ScrollableNodeInfo, SpatialTreeNodeInfo, StickyNodeInfo, TouchAction,
@@ -40,6 +42,7 @@ use wr::units::{LayoutPixel, LayoutSize};
 
 use super::ClipId;
 use super::clip::StackingContextTreeClipStore;
+use super::stacking_context_reuse::SubtreeReuse;
 use crate::display_list::conversions::ToWebRender;
 use crate::display_list::{
     BuilderForBoxFragment, ContainerTimingRootChain, ContainerTimingRoots, offset_radii,
@@ -54,7 +57,7 @@ use crate::geom::{
 };
 use crate::style_ext::{ComputedValuesExt, TransformExt};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct ContainingBlock {
     /// The SpatialId of the spatial node that contains the children
     /// of this containing block.
@@ -116,14 +119,14 @@ pub(crate) type ContainingBlockInfo<'a> = ContainingBlockManager<'a, ContainingB
 #[derive(Clone, Default)]
 pub(crate) struct StackingContextParentInfo {
     /// The inherited [`FragmentTextDecoration`]s passed down by the parent.
-    text_decorations: Rc<Vec<FragmentTextDecoration>>,
+    pub(super) text_decorations: Rc<Vec<FragmentTextDecoration>>,
     /// Whether or not the parent participates in a 3D rendering context. This is used
     /// to determine if its children do as well.
-    participates_in_a_3d_rendering_context: bool,
+    pub(super) participates_in_a_3d_rendering_context: bool,
     /// If the parent establishes a perspective node, this is its [`ScrollTreeNodeId`].
-    perspective_node: Option<ScrollTreeNodeId>,
+    pub(super) perspective_node: Option<ScrollTreeNodeId>,
     /// The [`ContainerTimingRoots`] established by the parent box.
-    container_timing_roots: ContainerTimingRoots,
+    pub(super) container_timing_roots: ContainerTimingRoots,
 }
 
 impl StackingContextParentInfo {
@@ -221,9 +224,13 @@ pub(crate) struct StackingContextTree {
     /// display list construction, but they are never added here.
     pub clip_store: StackingContextTreeClipStore,
 
-    /// The generation of fragment paint bounds cached for this tree. Every tree gets a new
-    /// one, because fragment geometry can only have changed if the tree was rebuilt.
+    /// The generation of fragment paint bounds cached for this tree. Building the tree for a
+    /// fragment again drops its cached paint bounds; fragments of reused subtrees keep them.
     pub paint_bounds_generation: u32,
+
+    /// What is needed to rebuild this tree in place, reusing unchanged subtrees.
+    #[ignore_malloc_size_of = "Shares its stacking contexts with the tree"]
+    pub(crate) reuse: SubtreeReuse,
 }
 
 static PAINT_BOUNDS_GENERATION: AtomicU32 = AtomicU32::new(1);
@@ -236,11 +243,10 @@ impl StackingContextTree {
         viewport_details: ViewportDetails,
         pipeline_id: wr::PipelineId,
         first_reflow: bool,
+        reuse_subtrees: bool,
         debug: &DiagnosticsLogging,
     ) -> Self {
         let scroll_area = fragment_tree.scroll_area_size();
-
-        let viewport_size = viewport_details.layout_size();
         let paint_info = PaintDisplayListInfo::new(
             viewport_details,
             scroll_area,
@@ -251,7 +257,74 @@ impl StackingContextTree {
             first_reflow,
         );
 
-        let root_scroll_node_id = paint_info.root_scroll_node_id;
+        let mut stacking_context_tree = Self {
+            // This is just a temporary value that will be replaced once we have finished
+            // building the tree.
+            root_stacking_context: StackingContext::root(paint_info.root_scroll_node_id),
+            paint_info,
+            clip_store: StackingContextTreeClipStore::new(reuse_subtrees),
+            paint_bounds_generation: PAINT_BOUNDS_GENERATION.fetch_add(1, Ordering::Relaxed),
+            reuse: SubtreeReuse::new(reuse_subtrees),
+        };
+        stacking_context_tree.build(fragment_tree, Default::default(), debug);
+        stacking_context_tree
+    }
+
+    /// Build this tree again for a new layout of the same document, reusing the parts of
+    /// fragment subtrees that did not change. `dirty_nodes` are the nodes whose fragments
+    /// may have changed in place since the last build, with all their flat tree ancestors.
+    /// Returns false, leaving the tree as it was, when a new tree has to be built instead.
+    pub fn rebuild(
+        &mut self,
+        fragment_tree: &FragmentTree,
+        viewport_details: ViewportDetails,
+        first_reflow: bool,
+        dirty_nodes: FxHashSet<OpaqueNode>,
+        debug: &DiagnosticsLogging,
+    ) -> bool {
+        if self.reuse.needs_new_tree() || self.paint_info.viewport_details != viewport_details {
+            return false;
+        }
+
+        let scroll_area = fragment_tree.scroll_area_size();
+        let root_scroll_node_id = self.paint_info.root_scroll_node_id;
+        let scroll_tree = &mut self.paint_info.scroll_tree;
+        let offset = match &mut scroll_tree.get_node_mut(root_scroll_node_id).info {
+            SpatialTreeNodeInfo::Scroll(info) => {
+                info.content_rect = LayoutRect::from_origin_and_size(LayoutPoint::zero(), scroll_area);
+                info.scroll_sensitivity = fragment_tree.viewport_scroll_sensitivity;
+                std::mem::take(&mut info.offset)
+            },
+            _ => unreachable!("The root scroll node should be a scroll node"),
+        };
+        scroll_tree.restore_scroll_offset(root_scroll_node_id, offset);
+        if let SpatialTreeNodeInfo::Scroll(info) = &scroll_tree.get_node(root_scroll_node_id).info &&
+            info.offset == offset
+        {
+            info.offset_changed.set(false);
+        }
+        self.paint_info.content_size = scroll_area;
+        self.paint_info.first_reflow = first_reflow;
+        self.paint_info.iframes.clear();
+
+        self.build(fragment_tree, dirty_nodes, debug);
+        true
+    }
+
+    fn build(
+        &mut self,
+        fragment_tree: &FragmentTree,
+        dirty_nodes: FxHashSet<OpaqueNode>,
+        debug: &DiagnosticsLogging,
+    ) {
+        let root_scroll_node_id = self.paint_info.root_scroll_node_id;
+        let root_scroll_rect = match &self.paint_info.scroll_tree.get_node(root_scroll_node_id).info {
+            SpatialTreeNodeInfo::Scroll(info) => info.content_rect,
+            _ => LayoutRect::zero(),
+        };
+        self.reuse.begin(dirty_nodes, root_scroll_rect);
+
+        let viewport_size = self.paint_info.viewport_details.layout_size();
         let cb_for_non_fixed_descendants = ContainingBlock::new(
             fragment_tree.initial_containing_block,
             root_scroll_node_id,
@@ -262,7 +335,7 @@ impl StackingContextTree {
         );
         let cb_for_fixed_descendants = ContainingBlock::new(
             fragment_tree.initial_containing_block,
-            paint_info.root_reference_frame_id,
+            self.paint_info.root_reference_frame_id,
             None,
             ClipId::INVALID,
             PhysicalVec::zero(),
@@ -281,19 +354,10 @@ impl StackingContextTree {
             for_absolute_and_fixed_descendants: &cb_for_fixed_descendants,
         };
 
-        let mut stacking_context_tree = Self {
-            // This is just a temporary value that will be replaced once we have finished
-            // building the tree.
-            root_stacking_context: StackingContext::root(root_scroll_node_id),
-            paint_info,
-            clip_store: Default::default(),
-            paint_bounds_generation: PAINT_BOUNDS_GENERATION.fetch_add(1, Ordering::Relaxed),
-        };
-
         let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
         if let Some(root_box_fragment) = fragment_tree.root_box_fragment() {
             root_box_fragment.build_stacking_context_tree(
-                &mut stacking_context_tree,
+                self,
                 &containing_block_info,
                 &mut root_stacking_context,
                 &StackingContextParentInfo::default(),
@@ -301,15 +365,53 @@ impl StackingContextTree {
         }
 
         root_stacking_context.sort();
-        stacking_context_tree.root_stacking_context = root_stacking_context;
-
-        if debug.is_enabled(DiagnosticsLoggingOption::StackingContextTree) {
-            stacking_context_tree
-                .root_stacking_context
-                .print(&mut PrintTree::new("Stacking Context Tree"));
+        self.root_stacking_context = root_stacking_context;
+        self.reuse
+            .finish(self.paint_info.scroll_tree.nodes.len(), self.clip_store.len());
+        // Only the root scroll node can have moved: other nodes are new or unchanged.
+        if let SpatialTreeNodeInfo::Scroll(info) = &self
+            .paint_info
+            .scroll_tree
+            .get_node(root_scroll_node_id)
+            .info &&
+            info.offset_changed.get()
+        {
+            self.paint_info.scroll_tree.invalidate_changed_transforms();
         }
 
-        stacking_context_tree
+        if debug.is_enabled(DiagnosticsLoggingOption::StackingContextTree) {
+            self.root_stacking_context
+                .print(&mut PrintTree::new("Stacking Context Tree"));
+        }
+    }
+
+    /// Add a node to the scroll tree, or, when the tree is built in place, return an
+    /// existing node with the same parent and contents.
+    fn add_scroll_tree_node(
+        &mut self,
+        parent: ScrollTreeNodeId,
+        info: SpatialTreeNodeInfo,
+    ) -> ScrollTreeNodeId {
+        let key = self.reuse.scroll_tree_node_key(parent, &info);
+        if let Some(key) = key &&
+            let Some(id) = self.reuse.existing_scroll_tree_node(
+                &self.paint_info.scroll_tree,
+                key,
+                parent,
+                &info,
+            )
+        {
+            return id;
+        }
+        let id = self
+            .paint_info
+            .scroll_tree
+            .add_scroll_tree_node(Some(parent), info);
+        if let Some(key) = key {
+            self.reuse
+                .insert_scroll_tree_node(&mut self.paint_info.scroll_tree, key, id);
+        }
+        id
     }
 
     fn push_reference_frame(
@@ -321,8 +423,8 @@ impl StackingContextTree {
         transform: LayoutTransform,
         kind: wr::ReferenceFrameKind,
     ) -> ScrollTreeNodeId {
-        self.paint_info.scroll_tree.add_scroll_tree_node(
-            Some(parent_scroll_node_id),
+        self.add_scroll_tree_node(
+            parent_scroll_node_id,
             SpatialTreeNodeInfo::ReferenceFrame(ReferenceFrameNodeInfo {
                 origin,
                 frame_origin_for_query,
@@ -342,8 +444,8 @@ impl StackingContextTree {
         scroll_sensitivity: AxesScrollSensitivity,
         touch_action: TouchAction,
     ) -> ScrollTreeNodeId {
-        self.paint_info.scroll_tree.add_scroll_tree_node(
-            Some(parent_scroll_node_id),
+        self.add_scroll_tree_node(
+            parent_scroll_node_id,
             SpatialTreeNodeInfo::Scroll(ScrollableNodeInfo {
                 external_id,
                 content_rect,
@@ -364,8 +466,8 @@ impl StackingContextTree {
         vertical_offset_bounds: StickyOffsetBounds,
         horizontal_offset_bounds: StickyOffsetBounds,
     ) -> ScrollTreeNodeId {
-        self.paint_info.scroll_tree.add_scroll_tree_node(
-            Some(parent_scroll_node_id),
+        self.add_scroll_tree_node(
+            parent_scroll_node_id,
             SpatialTreeNodeInfo::Sticky(StickyNodeInfo {
                 frame_rect,
                 margins,
@@ -417,7 +519,7 @@ impl StackingContextTree {
 }
 
 /// The text decorations for a Fragment, collecting during [`StackingContextTree`] construction.
-#[derive(Clone, Debug, MallocSizeOf)]
+#[derive(Clone, Debug, MallocSizeOf, PartialEq)]
 pub(crate) struct FragmentTextDecoration {
     pub line: TextDecorationLine,
     pub color: AbsoluteColor,
@@ -475,8 +577,10 @@ pub struct StackingContext {
     /// a stacking context or a stacking container.
     pub(crate) context_type: StackingContextType,
 
-    /// Child [`StackingContext`]s of this [`StackingContext`].
-    pub(crate) children: Vec<StackingContext>,
+    /// Child [`StackingContext`]s of this [`StackingContext`]. They are shared with the
+    /// records of the subtrees that added them, see [`SubtreeReuse`].
+    #[conditional_malloc_size_of]
+    pub(crate) children: Vec<Rc<StackingContext>>,
 
     /// The offset of the containing block, used to properly paint child fragments of this
     /// stacking context or stacking container.
@@ -635,6 +739,9 @@ impl Fragment {
                     Some(Fragment::Box(box_fragment)) => box_fragment,
                     _ => unreachable!("Found hoisted box with missing or non-BoxFragment."),
                 };
+                stacking_context_tree
+                    .reuse
+                    .note_placeholder(fragment, box_fragment);
 
                 box_fragment.build_stacking_context_tree(
                     stacking_context_tree,
@@ -704,6 +811,23 @@ impl BoxFragment {
             return;
         }
 
+        let reuse_key =
+            stacking_context_tree
+                .reuse
+                .key_for(self, containing_block_info, parent_info);
+        if let Some(key) = &reuse_key {
+            if stacking_context_tree
+                .reuse
+                .try_reuse(self, key, parent_stacking_context)
+            {
+                return;
+            }
+            stacking_context_tree
+                .reuse
+                .begin_subtree(parent_stacking_context.children.len());
+        }
+        stacking_context_tree.reuse.count_fragment();
+
         self.clear_stacking_context_tree_traversal_data();
         self.build_stacking_context_tree_maybe_creating_reference_frames(
             stacking_context_tree,
@@ -712,6 +836,12 @@ impl BoxFragment {
             parent_stacking_context,
             parent_info,
         );
+
+        if let Some(key) = reuse_key {
+            stacking_context_tree
+                .reuse
+                .end_subtree(self, key, parent_stacking_context);
+        }
     }
 
     fn build_stacking_context_tree_maybe_creating_reference_frames(
@@ -895,7 +1025,7 @@ impl BoxFragment {
 
         parent_stacking_context
             .children
-            .push(child_stacking_context);
+            .push(Rc::new(child_stacking_context));
         parent_stacking_context
             .children
             .append(&mut stolen_children);
@@ -1228,6 +1358,7 @@ impl BoxFragment {
         if style.get_box().position != ComputedPosition::Sticky {
             return None;
         }
+        stacking_context_tree.reuse.note_sticky();
 
         let scroll_frame_size_for_resolve = match scroll_frame_size {
             Some(size) => size,
@@ -1530,6 +1661,8 @@ impl PositioningFragment {
         let cumulative_containing_block = containing_block
             .rect
             .translate(containing_block.accumulated_reference_frame_offset);
+        stacking_context_tree.reuse.count_fragment();
+        self.invalidate_paint_bounds();
         self.set_cumulative_content_rect(&cumulative_containing_block);
         self.spatial_tree_node
             .set(Some(containing_block.scroll_node_id));

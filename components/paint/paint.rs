@@ -505,6 +505,11 @@ impl Paint {
                     );
                 }
             },
+            PaintMessage::UpdateOpacities(webview_id, pipeline_id, opacities) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.update_opacities(webview_id, pipeline_id, opacities);
+                }
+            },
             PaintMessage::GenerateFrame(painter_ids) => {
                 for painter_id in painter_ids {
                     if let Some(mut painter) = self.maybe_painter_mut(painter_id) {

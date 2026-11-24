@@ -8,7 +8,8 @@ use std::sync::atomic::Ordering;
 use layout_api::{
     DangerousStyleElement, DangerousStyleNode, LayoutDamage, LayoutElement, LayoutNode,
 };
-use script::layout_dom::ServoLayoutNode;
+use script::layout_dom::{ServoDangerousStyleElement, ServoLayoutNode};
+use style::servo::restyle_damage::ServoRestyleDamage;
 use style::context::{SharedStyleContext, StyleContext};
 use style::dom::{NodeInfo, TElement, TNode};
 use style::selector_parser::RestyleDamage;
@@ -105,6 +106,19 @@ pub(crate) fn compute_damage_and_rebuild_box_tree<'dom>(
         damage_from_environment,
         layout_roots,
     );
+
+    if !layout_context.changed_nodes.lock().is_empty() {
+        let mut changed_nodes = layout_context.changed_nodes.lock();
+        #[expect(unsafe_code)]
+        let mut maybe_parent_node = unsafe { dirty_root.dangerous_flat_tree_parent() };
+        while let Some(parent_node) = maybe_parent_node {
+            changed_nodes.push(parent_node.opaque());
+            #[expect(unsafe_code)]
+            {
+                maybe_parent_node = unsafe { parent_node.dangerous_flat_tree_parent() };
+            }
+        }
+    }
 
     // If there was no box tree at all at this point, a full box tree / fragment
     // tree layout is necessary and there is no point processing any other damage.
@@ -206,7 +220,11 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
         dangerous_style_element.unset_dirty_descendants();
     };
 
+    let changed_nodes_before = layout_context.changed_nodes.lock().len();
     if is_display_none {
+        if !element_damage.is_empty() {
+            layout_context.changed_nodes.lock().push(node.opaque());
+        }
         node.unset_all_boxes();
         return element_damage | damage_from_parent;
     }
@@ -231,6 +249,13 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
         layout_roots,
     );
 
+    {
+        let mut changed_nodes = layout_context.changed_nodes.lock();
+        if !element_damage.is_empty() || changed_nodes.len() > changed_nodes_before {
+            changed_nodes.push(node.opaque());
+        }
+    }
+
     // Apply the calculated damage to this element (perhaps triggering box tree layout),
     // and propagate resulting damage to ancestors.
     damage_set.apply_damage(layout_context, layout_roots)
@@ -250,6 +275,37 @@ impl BoxDamageAction<'_> {
     fn rebuilds_box(&self) -> bool {
         matches!(self, Self::RebuildAncestor | Self::TryRebuild)
     }
+}
+
+/// If the only change to the style of `node` that affects painting is to an opacity strictly
+/// between 0 and 1, from another such opacity, the new opacity. This has to be called before
+/// the boxes of `node` get the new style.
+fn new_opacity_if_only_change(
+    node: ServoLayoutNode<'_>,
+    context: &SharedStyleContext,
+) -> Option<f32> {
+    let mut boxes = 0;
+    node.with_layout_box_base_including_pseudos(|_| boxes += 1);
+    if boxes != 1 {
+        return None;
+    }
+    let old_style = node.with_layout_box_base(|base| base.style.clone())?;
+    let new_style = node.style(context);
+    let old_opacity = old_style.get_effects().opacity;
+    let new_opacity = new_style.get_effects().opacity;
+    let in_range = |opacity: f32| opacity > 0.0 && opacity < 1.0;
+    if old_opacity == new_opacity || !in_range(old_opacity) || !in_range(new_opacity) {
+        return None;
+    }
+    let mut with_old_opacity = (*new_style).clone();
+    with_old_opacity.mutate_effects().set_opacity(old_opacity);
+    ServoRestyleDamage::compute_style_difference::<ServoDangerousStyleElement>(
+        &old_style,
+        &with_old_opacity,
+    )
+    .damage
+    .is_empty()
+    .then_some(new_opacity)
 }
 
 pub(crate) struct ElementDamageSet<'a> {
@@ -460,6 +516,16 @@ impl<'a> ElementDamageSet<'a> {
         // we run fragment tree layout, we need to update any preserved layout data
         // structures' style references.
         if !self.on_element.is_empty() && !will_rebuild_box {
+            let opacity = (self.on_element == LayoutDamage::Repaint)
+                .then(|| new_opacity_if_only_change(self.node, &layout_context.style_context))
+                .flatten();
+            {
+                let mut opacity_changes = layout_context.opacity_changes.lock();
+                match opacity {
+                    Some(opacity) => opacity_changes.0.push((self.node.opaque(), opacity)),
+                    None => opacity_changes.1 += 1,
+                }
+            }
             self.node.repair_style(&layout_context.style_context);
 
             // Fragments keep their paint bounds across restyles that do not lay them out

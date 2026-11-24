@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Reference: stacking context tree parts reused across layouts</title>
+<style>
+body { margin: 0; }
+#cb { position: relative; width: 300px; height: 120px; background: #eee; }
+#static { padding: 10px; }
+.abs { position: absolute; right: 10px; bottom: 10px; width: 40px; height: 40px; background: green; }
+.clip { overflow: hidden; width: 100px; height: 30px; border-radius: 8px; background: teal; }
+.pos { position: relative; width: 60px; height: 40px; }
+#a { background: blue; z-index: 2; margin-top: -20px; left: 20px; }
+#b { background: orange; z-index: 1; }
+.moved { transform: translateX(30px); width: 40px; height: 20px; background: purple; }
+.sticky { position: sticky; top: 0; height: 20px; background: gold; }
+#tall { height: 50px; }
+</style>
+<div id="cb">
+  <div id="static">
+    <div class="clip"><div style="height: 60px; background: navy; width: 50px"></div></div>
+    <div class="abs"></div>
+  </div>
+</div>
+<div class="pos" id="b"></div>
+<div class="pos" id="a"></div>
+<div class="moved"></div>
+<div style="height: 100px; overflow: auto">
+  <div class="sticky"></div>
+  <div id="tall"></div>
+  <div style="height: 200px"></div>
+</div>

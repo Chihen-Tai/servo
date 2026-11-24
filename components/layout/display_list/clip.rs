@@ -5,6 +5,9 @@
 use std::cell::LazyCell;
 
 use app_units::Au;
+use std::hash::{Hash, Hasher};
+
+use rustc_hash::{FxHashMap, FxHasher};
 use malloc_size_of_derive::MallocSizeOf;
 use servo_base::id::ScrollTreeNodeId;
 use style::values::computed::basic_shape::{BasicShape, ClipPath};
@@ -50,12 +53,29 @@ pub(crate) struct Clip {
 /// A simple vector of [`Clip`] that is built during `StackingContextTree` construction.
 /// These are later turned into WebRender clips and clip chains during WebRender display
 /// list construction.
-#[derive(Clone, Default, MallocSizeOf)]
-pub(crate) struct StackingContextTreeClipStore(pub Vec<Clip>);
+#[derive(Default, MallocSizeOf)]
+pub(crate) struct StackingContextTreeClipStore {
+    pub clips: Vec<Clip>,
+    /// When the stacking context tree is built in place: the clips by value, so that a clip
+    /// equal to an existing one gets its id, see `SubtreeReuse`.
+    #[ignore_malloc_size_of = "Lookup table"]
+    by_value: Option<FxHashMap<u64, Vec<usize>>>,
+}
 
 impl StackingContextTreeClipStore {
+    pub(crate) fn new(share_equal_clips: bool) -> Self {
+        Self {
+            by_value: share_equal_clips.then(Default::default),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.clips.len()
+    }
+
     pub(super) fn get(&self, clip_id: ClipId) -> &Clip {
-        &self.0[clip_id.0]
+        &self.clips[clip_id.0]
     }
 
     pub(crate) fn add(
@@ -65,14 +85,39 @@ impl StackingContextTreeClipStore {
         parent_scroll_node_id: ScrollTreeNodeId,
         parent_clip_id: ClipId,
     ) -> ClipId {
-        let id = ClipId(self.0.len());
-        self.0.push(Clip {
+        let key = self.by_value.as_ref().map(|_| {
+            let mut hasher = FxHasher::default();
+            (parent_scroll_node_id.index, parent_clip_id.0).hash(&mut hasher);
+            for value in super::stacking_context_reuse::rect_values(&rect) {
+                value.to_bits().hash(&mut hasher);
+            }
+            hasher.finish()
+        });
+        if let (Some(by_value), Some(key)) = (&self.by_value, key) &&
+            let Some(&index) = by_value.get(&key).and_then(|indices| {
+                indices.iter().find(|index| {
+                    let clip = &self.clips[**index];
+                    clip.rect == rect &&
+                        clip.radii == radii &&
+                        clip.parent_scroll_node_id == parent_scroll_node_id &&
+                        clip.parent_clip_id == parent_clip_id
+                })
+            })
+        {
+            return ClipId(index);
+        }
+
+        let id = ClipId(self.clips.len());
+        self.clips.push(Clip {
             id,
             radii,
             rect,
             parent_scroll_node_id,
             parent_clip_id,
         });
+        if let (Some(by_value), Some(key)) = (&mut self.by_value, key) {
+            by_value.entry(key).or_default().push(id.0);
+        }
         id
     }
 
