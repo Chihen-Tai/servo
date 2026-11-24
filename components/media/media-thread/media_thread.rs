@@ -4,6 +4,7 @@
 
 use std::thread;
 
+use euclid::default::Size2D;
 use log::{trace, warn};
 use paint_api::{WebRenderExternalImageIdManager, WebRenderImageHandlerType};
 use rustc_hash::FxHashMap;
@@ -72,8 +73,15 @@ impl GLPlayerThread {
                 }
             },
             GLPlayerMsg::Lock(id, handler_sender) => {
-                if let Some(sender) = self.players.get(&id) {
-                    sender.send(GLPlayerMsgForward::Lock(handler_sender)).ok();
+                // WebRender blocks on the answer: a player unregistered after WebRender
+                // looked its id up still gets one (no texture), or the main thread hangs.
+                match self.players.get(&id) {
+                    Some(sender) => {
+                        sender.send(GLPlayerMsgForward::Lock(handler_sender)).ok();
+                    },
+                    None => {
+                        let _ = handler_sender.send((0, Size2D::zero(), 0));
+                    },
                 }
             },
             GLPlayerMsg::Unlock(id) => {

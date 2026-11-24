@@ -667,10 +667,16 @@ impl ExternalImageHandler for WebRenderExternalImageHandlers {
         _channel_index: u8,
         _is_composited: bool,
     ) -> ExternalImage<'_> {
-        let handler_type = self
-            .id_manager()
-            .get(&key)
-            .expect("Tried to get unknown external image");
+        // A video's id is unregistered when its player goes away, before WebRender has
+        // processed the deletion of the images that use it: a frame built in between still
+        // names it. Draw nothing for it, as Gecko does for a texture host that is gone
+        // (`InvalidToWrExternalImage`), instead of panicking on the main thread.
+        let Some(handler_type) = self.id_manager().get(&key) else {
+            return ExternalImage {
+                uv: TexelRect::invalid(),
+                source: ExternalImageSource::Invalid,
+            };
+        };
         match handler_type {
             WebRenderImageHandlerType::WebGl => {
                 let (source, size) = self.webgl_handler.as_mut().unwrap().lock(key.0);
@@ -713,10 +719,9 @@ impl ExternalImageHandler for WebRenderExternalImageHandlers {
     /// Unlock the external image. The WR should not read the image
     /// content after this call.
     fn unlock(&mut self, key: ExternalImageId, _channel_index: u8) {
-        let handler_type = self
-            .id_manager()
-            .get(&key)
-            .expect("Tried to get unknown external image");
+        let Some(handler_type) = self.id_manager().get(&key) else {
+            return;
+        };
         match handler_type {
             WebRenderImageHandlerType::WebGl => self.webgl_handler.as_mut().unwrap().unlock(key.0),
             WebRenderImageHandlerType::Media => self.media_handler.as_mut().unwrap().unlock(key.0),
