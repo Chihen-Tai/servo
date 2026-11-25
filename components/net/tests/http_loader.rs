@@ -2212,3 +2212,39 @@ fn test_stale_while_revalidate_serves_cached_and_revalidates_in_background() {
 
     let _ = server.close();
 }
+
+#[test]
+fn test_resend_after_closed_reused_connection_or_unprocessed_stream() {
+    use std::io::{Error, ErrorKind};
+
+    use net::test::is_reset_before_response;
+
+    #[derive(Debug)]
+    struct Wrapper(Box<dyn std::error::Error + Send + Sync>);
+    impl std::fmt::Display for Wrapper {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "wrapper")
+        }
+    }
+    impl std::error::Error for Wrapper {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&*self.0)
+        }
+    }
+    let wrapped = |error: Box<dyn std::error::Error + Send + Sync>| {
+        is_reset_before_response(&Wrapper(error))
+    };
+
+    // A reused TLS connection the server had closed (rustls reports UnexpectedEof).
+    assert!(wrapped(Box::new(Error::new(
+        ErrorKind::UnexpectedEof,
+        "peer closed connection without sending TLS close_notify"
+    ))));
+    assert!(wrapped(Box::new(Error::from(ErrorKind::ConnectionReset))));
+    // HTTP/2 streams the server did not process.
+    assert!(wrapped(Box::new(h2::Error::from(h2::Reason::REFUSED_STREAM))));
+    // Not safe to resend: the server may have processed the request, or never got it.
+    assert!(!wrapped(Box::new(h2::Error::from(h2::Reason::INTERNAL_ERROR))));
+    assert!(!wrapped(Box::new(Error::from(ErrorKind::ConnectionRefused))));
+    assert!(!wrapped(Box::new(Error::from(ErrorKind::TimedOut))));
+}

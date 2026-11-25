@@ -679,6 +679,7 @@ async fn obtain_response(
         headers.clone(),
     );
     let is_secure_scheme = url.is_secure_scheme();
+    let error_url = url.clone();
 
     // Generally, we use a persistent connection, so we will also set other PerformanceResourceTiming
     //   attributes to this as well (domain_lookup_start, domain_lookup_end, connect_start, connect_end,
@@ -701,7 +702,9 @@ async fn obtain_response(
         // listen queue overflows resets connections, and without this those loads failed.
         let mut attempt = 1;
         while let (Err(error), Some((method, uri, headers))) = (&result, &retry) {
-            if attempt >= 10 || !is_reset_before_response(error) {
+            if attempt >= 10 ||
+                !is_reset_before_response(error as &(dyn std::error::Error + 'static))
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10 * attempt)).await;
@@ -773,7 +776,7 @@ async fn obtain_response(
             )))
         })
         .map_err(move |error| {
-            warn!("network error: {error:?}");
+            warn!("network error: {error_url}: {error:?}");
             NetworkError::from_hyper_error(
                 &error,
                 override_manager.remove_certificate_failing_verification(host.as_str()),
@@ -794,16 +797,24 @@ async fn obtain_response(
 /// Setup the callback mechanism to forward chunks from the request received to the `chunk_requester`.
 /// Whether a request failed because the connection was reset or closed before a response head
 /// arrived (the server did not process it), so a safe request can be sent again.
-fn is_reset_before_response(error: &hyper_util::client::legacy::Error) -> bool {
-    let error: &(dyn std::error::Error + 'static) = error;
+///
+/// Also, as Gecko does: a TLS connection the server closed while it was being reused
+/// (`UnexpectedEof`, "peer closed connection without sending TLS close_notify"), and an HTTP/2
+/// stream the server did not process: one failed by a GOAWAY (RFC 9113 §6.8) or refused with
+/// REFUSED_STREAM (§8.7).
+pub fn is_reset_before_response(error: &(dyn std::error::Error + 'static)) -> bool {
     std::iter::successors(Some(error), |&error| error.source()).any(|error| {
         if let Some(error) = error.downcast_ref::<std::io::Error>() {
             return matches!(
                 error.kind(),
                 std::io::ErrorKind::ConnectionReset |
                     std::io::ErrorKind::ConnectionAborted |
-                    std::io::ErrorKind::BrokenPipe
+                    std::io::ErrorKind::BrokenPipe |
+                    std::io::ErrorKind::UnexpectedEof
             );
+        }
+        if let Some(error) = error.downcast_ref::<h2::Error>() {
+            return error.is_go_away() || error.reason() == Some(h2::Reason::REFUSED_STREAM);
         }
         error
             .downcast_ref::<hyper::Error>()
