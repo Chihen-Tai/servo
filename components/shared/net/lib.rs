@@ -1460,6 +1460,32 @@ pub fn ends_with_ignore_ascii_case(string: &str, suffix: &str) -> bool {
         string.as_bytes()[string.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
+/// The language tag to send for a system locale. macOS reports Chinese with a script subtag and
+/// the system region, e.g. `zh-Hant-US` for Traditional Chinese with the region set to the US.
+/// Many servers do not understand the script subtag and serve Simplified Chinese (Facebook) or
+/// English, so, as Gecko and Blink do, Traditional Chinese becomes `zh-TW` (`zh-HK`, `zh-MO`) and
+/// Simplified Chinese `zh-CN` (`zh-SG`). Other locales are kept.
+pub fn web_locale(locale: &str) -> String {
+    let parts: Vec<&str> = locale.split(['-', '_']).collect();
+    let region = parts.get(2).map(|region| region.to_ascii_uppercase());
+    let (regions, default): (&[&str], &str) = match parts.as_slice() {
+        [language, script, ..] if language.eq_ignore_ascii_case("zh") => {
+            if script.eq_ignore_ascii_case("hant") {
+                (&["TW", "HK", "MO"], "TW")
+            } else if script.eq_ignore_ascii_case("hans") {
+                (&["CN", "SG"], "CN")
+            } else {
+                return locale.to_owned();
+            }
+        },
+        _ => return locale.to_owned(),
+    };
+    let region = region
+        .filter(|region| regions.contains(&region.as_str()))
+        .unwrap_or_else(|| default.to_owned());
+    format!("zh-{region}")
+}
+
 /// Returns the cached current system locale, or en-US by default.
 pub fn get_current_locale() -> &'static (String, HeaderValue) {
     static CURRENT_LOCALE: OnceLock<(String, HeaderValue)> = OnceLock::new();
@@ -1467,7 +1493,7 @@ pub fn get_current_locale() -> &'static (String, HeaderValue) {
     CURRENT_LOCALE.get_or_init(|| {
         let locale_override = servo_config::pref!(intl_locale_override);
         let locale = if locale_override.is_empty() {
-            sys_locale::get_locale().unwrap_or_else(|| "en-US".into())
+            web_locale(&sys_locale::get_locale().unwrap_or_else(|| "en-US".into()))
         } else {
             locale_override
         };
