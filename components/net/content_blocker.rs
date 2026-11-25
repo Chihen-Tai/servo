@@ -15,7 +15,7 @@ use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use content_security_policy::Destination;
 use http_body_util::BodyExt;
-use log::{debug, warn};
+use log::{info, warn};
 use net_traits::request::{Origin, Referrer, Request};
 use parking_lot::RwLock;
 use servo_config::pref;
@@ -364,7 +364,7 @@ pub(crate) fn should_block(request: &Request) -> bool {
     };
     let blocked = engine.check_network_request(&adblock_request).should_block();
     if blocked {
-        debug!("content blocking: blocked {url} ({kind}) from {source}");
+        info!("content blocking: blocked {url} ({kind}) from {source}");
     }
     blocked
 }
