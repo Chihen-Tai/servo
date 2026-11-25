@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>FontFaceSet.check() and the status of css-connected FontFaces</title>
+<link rel="help" href="https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-check">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+@font-face { font-family: CheckFont; src: url(/fonts/Ahem.ttf); }
+@font-face { font-family: MissingFont; src: url(/fonts/does-not-exist.ttf); }
+</style>
+<script>
+test(() => {
+  assert_equals(typeof document.fonts.check, "function");
+  assert_true(document.fonts.check("16px NoSuchFamilyAnywhere"), "no matching face");
+  assert_throws_dom("SyntaxError", () => document.fonts.check("not a font"));
+}, "check() exists, is true without matching faces and throws on a bad font");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  const faces = Object.fromEntries([...document.fonts].map(face => [face.family, face]));
+  faces.MissingFont.loaded.catch(() => {});
+  assert_equals(faces.CheckFont.status, "loaded");
+  assert_equals(faces.MissingFont.status, "error");
+  assert_true(document.fonts.check("16px CheckFont"));
+  assert_false(document.fonts.check("16px MissingFont"));
+  assert_equals(await faces.CheckFont.loaded, faces.CheckFont);
+}, "css-connected faces are settled when document.fonts.ready resolves");
+
+promise_test(async () => {
+  const face = new FontFace("ScriptFace", "url(/fonts/Ahem.ttf)");
+  document.fonts.add(face);
+  assert_false(document.fonts.check("16px ScriptFace"), "before load()");
+  await face.load();
+  assert_true(document.fonts.check("16px ScriptFace"), "after load()");
+}, "check() follows the status of a FontFace added from script");
+</script>

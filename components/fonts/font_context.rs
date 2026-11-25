@@ -620,6 +620,17 @@ impl FontContext {
             .fetch_sub(1, Ordering::SeqCst);
     }
 
+    /// Whether the font of a `@font-face` rule has finished loading and is in the web fonts.
+    pub fn is_web_font_loaded(&self, web_font: &ServoArc<FontFaceRuleInfo>) -> bool {
+        self.web_fonts.read().families.values().any(|templates| {
+            templates.templates.iter().any(|template| {
+                template
+                    .font_face_rule()
+                    .is_some_and(|rule| ServoArc::ptr_eq(&*rule, web_font))
+            })
+        })
+    }
+
     /// Returns true iff a `@font-face` rule is part of the active set.
     ///
     /// A font face rule might be removed from this set if its stylesheet is removed for example.
