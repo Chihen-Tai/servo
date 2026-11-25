@@ -314,6 +314,13 @@ impl HTMLStyleElement {
         if let Some(s) = self.stylesheet.safe_borrow_mut(no_gc).take() {
             self.stylesheet_list_owner()
                 .remove_stylesheet(StylesheetSource::Element(Dom::from_ref(self.upcast())), &s);
+            if let Some(shadow_root) = self
+                .upcast::<Node>()
+                .containing_shadow_root()
+                .filter(|shadow_root| shadow_root.upcast::<Node>().is_connected())
+            {
+                shadow_root.invalidate_stylesheets(no_gc);
+            }
             let _ = self
                 .stylesheetcontents_cache_key
                 .safe_borrow_mut(no_gc)

@@ -214,7 +214,8 @@ impl ShadowRoot {
         owner_node: &Element,
         sheet: Arc<Stylesheet>,
     ) {
-        let stylesheets = &mut self.author_styles.borrow_mut().stylesheets;
+        let mut author_styles = self.author_styles.borrow_mut();
+        let stylesheets = &mut author_styles.stylesheets;
 
         // FIXME(stevennovaryo): This is almost identical with the one in Document::add_stylesheet.
         let insertion_point = stylesheets
@@ -238,6 +239,10 @@ impl ShadowRoot {
             insertion_point,
             self.document.style_shared_author_lock(),
         );
+        drop(author_styles);
+        // Unlike a document's sheets, which reach layout's stylist directly, the shadow root's
+        // set is only flushed once the document is told that shadow root styles changed.
+        self.invalidate_stylesheets(no_gc);
     }
 
     /// Append a constructed stylesheet to the back of shadow root stylesheet set.
