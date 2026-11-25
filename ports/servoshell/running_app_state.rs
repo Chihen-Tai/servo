@@ -1086,6 +1086,8 @@ impl RunningAppState {
         response_sender: Option<Sender<()>>,
     ) {
         if let Some(webview) = self.webview_by_id(webview_id) {
+            #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+            crate::desktop::tracing::jank::log("I", &[std::time::Instant::now()], 0.0);
             let event_id = webview.notify_input_event(input_event);
             if let Some(response_sender) = response_sender {
                 self.pending_webdriver_events

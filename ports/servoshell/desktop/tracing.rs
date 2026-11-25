@@ -108,3 +108,41 @@ mod from_winit {
         }
     }
 }
+
+/// Main-thread timing log for `bench-new/jank.py`, enabled by `FERRATE_JANK_LOG=<path>`.
+/// Lines: `<kind> <end, ms since the Unix epoch> <duration ms> [<duration ms>]`.
+pub(crate) mod jank {
+    use std::fs::File;
+    use std::io::Write;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    static LOG: LazyLock<Option<Mutex<File>>> = LazyLock::new(|| {
+        let path = std::env::var_os("FERRATE_JANK_LOG")?;
+        File::create(path).ok().map(Mutex::new)
+    });
+
+    /// Log `kind` with the time since each of `starts`, if any is at least `min_ms`.
+    pub(crate) fn log(kind: &str, starts: &[Instant], min_ms: f64) {
+        let Some(log) = LOG.as_ref() else { return };
+        let now = Instant::now();
+        let durations: Vec<f64> = starts
+            .iter()
+            .map(|start| (now - *start).as_secs_f64() * 1000.0)
+            .collect();
+        if durations.iter().all(|d| *d < min_ms) {
+            return;
+        }
+        let epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64() *
+            1000.0;
+        let mut line = format!("{kind} {epoch:.3}");
+        for d in durations {
+            line += &format!(" {d:.3}");
+        }
+        line.push('\n');
+        let _ = log.lock().unwrap().write_all(line.as_bytes());
+    }
+}

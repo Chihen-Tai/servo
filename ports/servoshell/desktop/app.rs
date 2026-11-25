@@ -262,6 +262,7 @@ impl ApplicationHandler<AppEvent> for App {
         window_event: WindowEvent,
     ) {
         let now = Instant::now();
+        let _jank = JankScope("W", now);
         trace_winit_event!(
             window_event,
             "@{:?} (+{:?}) {window_event:?}",
@@ -288,6 +289,7 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, app_event: AppEvent) {
+        let _jank = JankScope("U", Instant::now());
         let AppState::Running(state) = &self.state else {
             return;
         };
@@ -324,6 +326,7 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
+            let _jank = JankScope("N", Instant::now());
             if !self.pump_servo_event_loop(event_loop.into()) {
                 event_loop.exit();
             }
@@ -338,6 +341,15 @@ impl ApplicationHandler<AppEvent> for App {
             state.servo.network_manager().store_http_cache_to_disk();
         }
         self.state = AppState::ShuttingDown;
+    }
+}
+
+/// Logs a main-thread event handler that ran for 8 ms or more (`FERRATE_JANK_LOG`).
+struct JankScope(&'static str, Instant);
+
+impl Drop for JankScope {
+    fn drop(&mut self) {
+        super::tracing::jank::log(self.0, &[self.1], 8.0);
     }
 }
 
