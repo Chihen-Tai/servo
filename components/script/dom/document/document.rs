@@ -4815,16 +4815,37 @@ impl Document {
             "domComplete" => self.navigation_timing().dom_complete.get(),
             "loadEventStart" => self.navigation_timing().load_event_start.get(),
             "loadEventEnd" => self.navigation_timing().load_event_end.get(),
-            "redirectStart" | "redirectEnd" | "secureConnectionStart" | "responseEnd" => self
-                .resource_fetch_timing()
-                .as_ref()
-                .and_then(|resource_fetch_timing| match name {
-                    "redirectStart" => resource_fetch_timing.redirect_start,
-                    "redirectEnd" => resource_fetch_timing.redirect_end,
-                    "secureConnectionStart" => resource_fetch_timing.secure_connection_start,
-                    "responseEnd" => resource_fetch_timing.response_end,
-                    _ => None,
-                }),
+            "domLoading" => self.navigation_timing().dom_loading.get(),
+            "redirectStart" |
+            "redirectEnd" |
+            "fetchStart" |
+            "domainLookupStart" |
+            "domainLookupEnd" |
+            "connectStart" |
+            "connectEnd" |
+            "secureConnectionStart" |
+            "requestStart" |
+            "responseStart" |
+            "responseEnd" => {
+                self.resource_fetch_timing().as_ref().and_then(|timing| {
+                    // <https://w3c.github.io/navigation-timing/#performancetiming>: with no DNS
+                    // lookup or a reused connection, these equal fetchStart.
+                    let lookup = timing.domain_lookup_start.or(timing.fetch_start);
+                    match name {
+                        "redirectStart" => timing.redirect_start,
+                        "redirectEnd" => timing.redirect_end,
+                        "fetchStart" => timing.fetch_start,
+                        "domainLookupStart" | "domainLookupEnd" => lookup,
+                        "connectStart" => timing.connect_start.or(lookup),
+                        "connectEnd" => timing.connect_end.or(lookup),
+                        "secureConnectionStart" => timing.secure_connection_start,
+                        "requestStart" => timing.request_start,
+                        "responseStart" => timing.response_start,
+                        "responseEnd" => timing.response_end,
+                        _ => None,
+                    }
+                })
+            },
             _ => {
                 return Err(Error::Operation(Some(format!(
                     "{name} hasn't been implemented."

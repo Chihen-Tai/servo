@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>performance.measure() with the navigation timing fetch attributes as marks</title>
+<link rel="help" href="https://w3c.github.io/user-timing/#convert-a-name-to-a-timestamp">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+async_test(t => {
+  window.addEventListener("load", t.step_func_done(() => {
+    // These used to throw an OperationError ("fetchStart hasn't been implemented.").
+    for (const name of ["fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart",
+                        "connectEnd", "domLoading"]) {
+      const measure = performance.measure("from-" + name, name);
+      assert_greater_than_equal(measure.startTime, 0, name);
+      assert_greater_than_equal(measure.duration, 0, name);
+    }
+  }));
+}, "performance.measure() accepts the fetch attributes and domLoading as marks");
+</script>
