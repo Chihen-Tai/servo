@@ -1361,6 +1361,12 @@ impl MediaSourceStore {
     /// Playback: the next frame of `track` in decode order, if it has been appended.
     pub fn next_frame(&mut self, track: usize) -> Option<CodedFrame> {
         let buffer = &mut self.tracks[track];
+        // Nothing handed out and no seek: start where the media starts, which can be hours
+        // from 0 (live streams), but not before 0 (audio priming frames).
+        if buffer.next_dts.is_none() && buffer.seek_target.is_none() {
+            let start = buffer.buffered().first()?.start.max(0.);
+            buffer.seek_target = Some((start * NS) as i64);
+        }
         if let Some(target) = buffer.seek_target {
             buffer.next_dts = Some(buffer.start_for(target)?);
             buffer.seek_target = None;
@@ -1670,6 +1676,13 @@ mod tests {
         store.reset_track(track);
         store.process_frames(track, frames(160..210), 0., window);
         assert_eq!(store.buffered(track), vec![1.0..1.5, 2.0..2.1]);
+
+        // Without a seek, playback starts where the media starts.
+        assert_eq!(store.next_frame(track).unwrap().pts, 1_000_000_000);
+        let mut store = MediaSourceStore::default();
+        let track = store.add_track(TrackKind::Video);
+        store.process_frames(track, frames(0..150), 46790., 0.0..f64::INFINITY);
+        assert_eq!(store.next_frame(track).unwrap().pts, 46_790_000_000_000);
     }
 
     #[test]
