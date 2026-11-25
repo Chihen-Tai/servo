@@ -619,8 +619,15 @@ impl SourceBuffer {
         if let Some(store) = self.store() {
             {
                 let mut store = store.lock().unwrap();
-                for (_, index) in self.track_buffers.borrow().iter() {
-                    store.remove(*index, start, end);
+                let tracks = self.track_buffers.borrow();
+                let mut removed_last = false;
+                for (_, index) in tracks.iter() {
+                    removed_last |= store.remove(*index, start, end);
+                }
+                if removed_last {
+                    for (_, index) in tracks.iter() {
+                        store.reset_track(*index);
+                    }
                 }
             }
             MediaSourceStore::notify(&store);
