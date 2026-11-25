@@ -146,13 +146,14 @@ partial /*sealed*/ interface Document {
   boolean hasFocus();
   // [CEReactions]
   // attribute DOMString designMode;
-  [CEReactions, Throws, Pref="dom_exec_command_enabled"]
+  // Always exposed: with dom_exec_command_enabled off only "copy" and "cut" run.
+  [CEReactions, Throws]
   boolean execCommand(DOMString commandId, optional boolean showUI = false, optional (TrustedHTML or DOMString) value = "");
-  [Pref="dom_exec_command_enabled"] boolean queryCommandEnabled(DOMString commandId);
-  [Pref="dom_exec_command_enabled"] boolean queryCommandIndeterm(DOMString commandId);
-  [Pref="dom_exec_command_enabled"] boolean queryCommandState(DOMString commandId);
-  [Pref="dom_exec_command_enabled"] boolean queryCommandSupported(DOMString commandId);
-  [Pref="dom_exec_command_enabled"] DOMString queryCommandValue(DOMString commandId);
+  boolean queryCommandEnabled(DOMString commandId);
+  boolean queryCommandIndeterm(DOMString commandId);
+  boolean queryCommandState(DOMString commandId);
+  boolean queryCommandSupported(DOMString commandId);
+  DOMString queryCommandValue(DOMString commandId);
   readonly attribute boolean hidden;
   readonly attribute DocumentVisibilityState visibilityState;
 
