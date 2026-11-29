@@ -940,8 +940,12 @@ impl RunningAppState {
     ) -> bool {
         self.handle_webdriver_messages(create_platform_window);
 
+        let jank_start = std::time::Instant::now();
         self.servo.spin_event_loop();
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::desktop::tracing::jank::log("S", &[jank_start], 8.0);
         self.downloads.after_spin(&self.windows.borrow());
+        let jank_start = std::time::Instant::now();
 
         let mut places_changed = crate::places::get().is_some_and(|places| places.take_changed());
         #[cfg(not(any(target_os = "android", target_env = "ohos")))]
@@ -961,6 +965,8 @@ impl RunningAppState {
         for window in windows {
             window.handle_interface_commands(self, create_platform_window);
         }
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        crate::desktop::tracing::jank::log("G", &[jank_start], 8.0);
 
         if self.servoshell_preferences.exit_after_stable_image && self.achieved_stable_image.get() {
             self.schedule_exit();
@@ -1086,6 +1092,8 @@ impl RunningAppState {
         response_sender: Option<Sender<()>>,
     ) {
         if let Some(webview) = self.webview_by_id(webview_id) {
+            #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+            crate::desktop::tracing::jank::log("I", &[std::time::Instant::now()], 0.0);
             let event_id = webview.notify_input_event(input_event);
             if let Some(response_sender) = response_sender {
                 self.pending_webdriver_events

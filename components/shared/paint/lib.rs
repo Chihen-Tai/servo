@@ -91,6 +91,9 @@ pub enum PaintMessage {
     SetFrameTreeForWebView(WebViewId, SendableFrameTree),
     /// Set whether to use less resources by stopping animations.
     SetThrottled(WebViewId, PipelineId, bool),
+    /// The pipeline's document has a non-passive `wheel` or `mousewheel` listener, so wheel
+    /// scrolling over it waits for script to see whether the event is canceled.
+    SetHasNonPassiveWheelListeners(WebViewId, PipelineId),
     /// WebRender has produced a new frame. This message informs `Paint` that
     /// the frame is ready. It contains a bool to indicate if it needs to composite, the
     /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
@@ -385,6 +388,20 @@ impl CrossProcessPaintApi {
     pub fn generate_frame(&self, painter_ids: Vec<PainterId>) {
         if let Err(error) = self.0.send(PaintMessage::GenerateFrame(painter_ids)) {
             warn!("Error generating frame: {error}");
+        }
+    }
+
+    /// See [`PaintMessage::SetHasNonPassiveWheelListeners`].
+    pub fn set_has_non_passive_wheel_listeners(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::SetHasNonPassiveWheelListeners(
+            webview_id,
+            pipeline_id,
+        )) {
+            warn!("Error sending SetHasNonPassiveWheelListeners: {error}");
         }
     }
 

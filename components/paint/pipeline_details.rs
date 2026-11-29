@@ -41,6 +41,10 @@ pub(crate) struct PipelineDetails {
     /// Whether to use less resources by stopping animations.
     pub throttled: bool,
 
+    /// Whether the document has a non-passive wheel listener. If not, wheel events over it
+    /// scroll right away instead of after script has handled them.
+    pub has_non_passive_wheel_listeners: bool,
+
     /// The `Paint`-side [ScrollTree]. This is used to allow finding and scrolling
     /// nodes in `Paint` before forwarding new offsets to WebRender.
     pub scroll_tree: ScrollTree,
@@ -102,6 +106,7 @@ impl PipelineDetails {
             animations_running: false,
             animation_callbacks_running: false,
             throttled: false,
+            has_non_passive_wheel_listeners: false,
             scroll_tree: ScrollTree::default(),
             opacities: Default::default(),
             first_paint_metric: PaintMetricState::Waiting,

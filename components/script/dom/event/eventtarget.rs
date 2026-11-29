@@ -475,9 +475,15 @@ impl EventTarget {
     }
 
     /// Notify the global about a listener being added for a given event type.
-    fn notify_listener_added(&self, ty: &Atom) {
+    fn notify_listener_added(&self, ty: &Atom, passive: bool) {
         if let Some(interest) = self.interest_for_event_type(ty) {
             self.global().register_interest(interest);
+        }
+        if !passive &&
+            matches!(&**ty, "wheel" | "mousewheel") &&
+            let Some(window) = self.global().downcast::<Window>()
+        {
+            window.note_non_passive_wheel_listener();
         }
         #[cfg(feature = "gamepad")]
         if matches!(&**ty, "gamepadconnected" | "gamepaddisconnected") &&
@@ -602,7 +608,7 @@ impl EventTarget {
                         passive: self.default_passive_value(&ty),
                         removed: false,
                     })));
-                    self.notify_listener_added(&ty)
+                    self.notify_listener_added(&ty, self.default_passive_value(&ty))
                 }
             },
         }
@@ -988,7 +994,7 @@ impl EventTarget {
                 passive,
                 removed: false,
             })));
-            self.notify_listener_added(&ty);
+            self.notify_listener_added(&ty, passive);
         }
     }
 

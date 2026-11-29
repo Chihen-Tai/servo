@@ -5,7 +5,7 @@
 use std::cell::{Cell, LazyCell};
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
@@ -41,31 +41,36 @@ use servo_geometry::DeviceIndependentPixel;
 use smallvec::SmallVec;
 use style_traits::CSSPixel;
 use webrender::{
-    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, SceneBuilderHooks,
-    ShaderPrecacheFlags, Transaction, UploadMethod,
+    AsyncPropertySampler, FrameMsg, MemoryReport, ONE_TIME_USAGE_HINT, RenderApi,
+    RenderBackendHooks, SceneBuilderHooks, ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
     DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutVector2D, WorldPoint,
 };
 use webrender_api::{
-    self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
-    DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId, FontInstanceFlags,
-    FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation,
-    ImageData, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId, PropertyBinding,
-    PropertyBindingKey, PropertyValue, ReferenceFrameKind, RenderReasons, SampledScrollOffset,
-    SpaceAndClipInfo, SpatialId, TransformStyle,
+    self, ApiHitTester, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect,
+    DisplayListPayload, DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId,
+    FontInstanceFlags, FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey,
+    FontVariation, HitTestResult, ImageData, ImageKey, NativeFontHandle,
+    PipelineId as WebRenderPipelineId, PropertyBinding, PropertyBindingKey, PropertyValue,
+    ReferenceFrameKind, RenderReasons, SampledScrollOffset, SpaceAndClipInfo, SpatialId,
+    TransformStyle,
 };
 use wr_malloc_size_of::MallocSizeOfOps;
 
 use crate::Paint;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
-use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
+use crate::refresh_driver::{
+    AnimationRefreshDriverObserver, BaseRefreshDriver, RefreshDriverObserver,
+};
 use crate::render_notifier::RenderNotifier;
 use crate::screenshot::ScreenshotTaker;
 use crate::web_content_animation::WebContentAnimator;
 #[cfg(feature = "webgl")]
 use crate::webrender_external_images::WebGLExternalImages;
-use crate::webview_renderer::{PinchZoomResult, ScrollResult, UnknownWebView, WebViewRenderer};
+use crate::webview_renderer::{
+    PinchZoomResult, ScrollResult, SmoothScrollTarget, UnknownWebView, WebViewRenderer,
+};
 
 /// A [`Painter`] is responsible for all of the painting to a particular [`RenderingContext`].
 /// This holds all of the WebRender specific data structures and state necessary for painting
@@ -139,6 +144,12 @@ pub(crate) struct Painter {
 
     /// A counter used to generate new property binding keys for [`WebView`]s.
     property_binding_key_counter: Cell<u64>,
+
+    /// The scroll offsets last sent to WebRender, which it applies to every frame it builds.
+    scroll_offset_sampler: ScrollOffsetSampler,
+
+    /// WebRender's hit tester for the last frame it built. See [`Self::hit_test_last_frame`].
+    hit_tester: Arc<dyn ApiHitTester>,
 }
 
 impl Drop for Painter {
@@ -235,6 +246,7 @@ impl Painter {
         ));
 
         let painter_id = PainterId::next();
+        let scroll_offset_sampler = ScrollOffsetSampler::default();
         let (mut webrender_renderer, webrender_api_sender) = webrender::create_webrender_instance(
             webrender_gl.clone(),
             Box::new(RenderNotifier::new(painter_id, paint.paint_proxy.clone())),
@@ -265,6 +277,7 @@ impl Painter {
                 render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
                 scene_builder_hooks: Some(Box::new(BoostWebRenderThread)),
                 shared_font_namespace: Some(painter_id.into()),
+                sampler: Some(Box::new(scroll_offset_sampler.clone())),
                 ..Default::default()
             },
             None,
@@ -275,6 +288,9 @@ impl Painter {
 
         let webrender_api = webrender_api_sender.create_api_by_client(painter_id.into());
         let webrender_document = webrender_api.add_document(rendering_context.size2d().to_i32());
+        let hit_tester = webrender_api
+            .request_hit_tester(webrender_document)
+            .resolve();
 
         let gl_renderer = webrender_gl.get_string(gleam::gl::RENDERER);
         let gl_version = webrender_gl.get_string(gleam::gl::VERSION);
@@ -303,6 +319,8 @@ impl Painter {
                 (*timer_refresh_driver).clone(),
             ),
             property_binding_key_counter: Default::default(),
+            scroll_offset_sampler,
+            hit_tester,
         };
         painter.assert_gl_framebuffer_complete();
         painter.clear_background();
@@ -322,12 +340,14 @@ impl Painter {
             .webview_renderers
             .values_mut()
             .filter_map(|webview_renderer| {
-                let (zoom, scroll_result) = webview_renderer
-                    .process_pending_scroll_and_pinch_zoom_events(&self.webrender_api);
+                let (zoom, scroll_result) =
+                    webview_renderer.process_pending_scroll_and_pinch_zoom_events();
                 need_zoom = need_zoom || (zoom == PinchZoomResult::DidPinchZoom);
                 scroll_result
             })
             .collect();
+
+        self.start_smooth_scrolls();
 
         let dynamic_properties_updated =
             self.web_content_animator.update(&self.webview_renderers) || need_zoom;
@@ -638,8 +658,22 @@ impl Painter {
     ) -> Vec<PaintHitTestResult> {
         // DevicePoint and WorldPoint are the same for us.
         let world_point = WorldPoint::from_untyped(point.to_untyped());
-        let results = webrender_api.hit_test(webrender_document, world_point);
+        Self::paint_hit_test_results(webrender_api.hit_test(webrender_document, world_point))
+    }
 
+    /// Hit test against the scene and scroll offsets of the last frame WebRender built, without
+    /// waiting for the render backend, which may be busy building the next frame (Gecko's APZ
+    /// hit tests the same way). For scrolling, hover and the cursor, where being a frame behind
+    /// does not matter.
+    pub(crate) fn hit_test_last_frame(
+        hit_tester: &dyn ApiHitTester,
+        point: DevicePoint,
+    ) -> Vec<PaintHitTestResult> {
+        let world_point = WorldPoint::from_untyped(point.to_untyped());
+        Self::paint_hit_test_results(hit_tester.hit_test(world_point))
+    }
+
+    fn paint_hit_test_results(results: HitTestResult) -> Vec<PaintHitTestResult> {
         results
             .items
             .iter()
@@ -811,6 +845,8 @@ impl Painter {
     /// TODO(mrobinson): Could we only send offsets for the branch being modified
     /// and not the entire scene?
     fn update_transaction_with_all_scroll_offsets(&self, transaction: &mut Transaction) {
+        let mut sampled = self.scroll_offset_sampler.0.lock().unwrap();
+        sampled.clear();
         for webview_renderer in self.webview_renderers.values() {
             for details in webview_renderer.pipelines.values() {
                 for node in details.scroll_tree.nodes.iter() {
@@ -818,6 +854,9 @@ impl Painter {
                     else {
                         continue;
                     };
+                    // Zero too: WebRender would otherwise keep the offset it last sampled for a
+                    // node that a new display list brings back to the start.
+                    sampled.insert(external_id, offset);
                     // Skip scroll offsets that are zero, as they are the default.
                     if offset == LayoutVector2D::zero() {
                         continue;
@@ -848,6 +887,15 @@ impl Painter {
             self.add_dynamic_properties_to_transaction(&mut transaction);
         }
 
+        // Scrolling and animated properties do not wait for scenes still being built from new
+        // display lists: WebRender's own advice for panning and zooming. The sampler keeps
+        // those scenes from bringing back older offsets when they are swapped in.
+        transaction.skip_scene_builder();
+        let mut sampled = self.scroll_offset_sampler.0.lock().unwrap();
+        for update in &scroll_offset_updates {
+            sampled.insert(update.external_scroll_id, update.offset);
+        }
+        drop(sampled);
         for update in scroll_offset_updates {
             transaction.set_scroll_offsets(
                 update.external_scroll_id,
@@ -1037,6 +1085,11 @@ impl Painter {
             return;
         };
 
+        self.scroll_offset_sampler
+            .0
+            .lock()
+            .unwrap()
+            .insert(external_scroll_id, offset);
         let mut transaction = Transaction::new();
         transaction.set_scroll_offsets(
             external_scroll_id,
@@ -1058,12 +1111,26 @@ impl Painter {
         let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
             return;
         };
-        let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
-        let did_pinch_zoom = pinch_zoom_result == PinchZoomResult::DidPinchZoom;
-        self.maybe_send_scroll_and_dynamic_property_updates_transaction(
-            did_pinch_zoom,
-            scroll_results,
-        );
+        webview_renderer.start_smooth_scroll(SmoothScrollTarget::Viewport, delta);
+        self.start_smooth_scrolls();
+    }
+
+    /// Drive the smooth scrolls that just started (see
+    /// [`WebViewRenderer::start_smooth_scroll`]) at each frame start until they end.
+    fn start_smooth_scrolls(&mut self) {
+        let started: Vec<_> = self
+            .webview_renderers
+            .values_mut()
+            .filter_map(|webview_renderer| {
+                std::mem::take(&mut webview_renderer.smooth_scroll_started)
+                    .then_some(webview_renderer.id)
+            })
+            .collect();
+        for webview_id in started {
+            self.refresh_driver
+                .add_observer(Rc::new(SmoothScrollRefreshDriverObserver { webview_id }));
+            self.set_needs_repaint(RepaintReason::FrameStart);
+        }
     }
 
     pub(crate) fn update_epoch(
@@ -1382,6 +1449,7 @@ impl Painter {
                 self.refresh_driver.clone(),
                 self.webrender_document,
                 property_binding_key,
+                self.hit_tester.clone(),
             ));
     }
 
@@ -1602,13 +1670,11 @@ impl Painter {
             return;
         };
 
-        let Some(hit_test_result) = Self::hit_test_at_point_with_api_and_document(
-            &self.webrender_api,
-            self.webrender_document,
-            last_mouse_move_position,
-        )
-        .first()
-        .cloned() else {
+        let Some(hit_test_result) =
+            Self::hit_test_last_frame(&*self.hit_tester, last_mouse_move_position)
+                .first()
+                .cloned()
+        else {
             return;
         };
 
@@ -1751,6 +1817,59 @@ pub(crate) enum PaintMetricState {
     ),
     /// The metric has been sent to the constellation and no more work needs to be done.
     Sent,
+}
+
+/// Advances a [`WebViewRenderer`]'s smooth scroll at each frame start. See
+/// [`WebViewRenderer::start_smooth_scroll`].
+struct SmoothScrollRefreshDriverObserver {
+    webview_id: WebViewId,
+}
+
+impl RefreshDriverObserver for SmoothScrollRefreshDriverObserver {
+    fn frame_started(&self, painter: &mut Painter) -> bool {
+        let Some(webview_renderer) = painter.webview_renderers.get_mut(&self.webview_id) else {
+            return false;
+        };
+        let (pinch_zoom_result, scroll_results, running) = webview_renderer.smooth_scroll_step();
+        painter.maybe_send_scroll_and_dynamic_property_updates_transaction(
+            pinch_zoom_result == PinchZoomResult::DidPinchZoom,
+            scroll_results,
+        );
+        if running {
+            // Paint at the next frame start even if this step moved nothing new into view.
+            painter.set_needs_repaint(RepaintReason::FrameStart);
+        }
+        running
+    }
+}
+
+/// The latest scroll offsets `Paint` has given WebRender, by scroll node. WebRender asks for
+/// them before building each frame, as Gecko's APZ sampler provides async scroll offsets
+/// (`APZSampler`), so a scene built from an older display list cannot undo a newer scroll.
+#[derive(Clone, Default)]
+struct ScrollOffsetSampler(Arc<Mutex<FxHashMap<ExternalScrollId, LayoutVector2D>>>);
+
+impl AsyncPropertySampler for ScrollOffsetSampler {
+    fn register(&self) {}
+
+    fn sample(&self, _: DocumentId, _: Option<u64>) -> Vec<FrameMsg> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, offset)| {
+                FrameMsg::SetScrollOffsets(
+                    *id,
+                    vec![SampledScrollOffset {
+                        offset: *offset,
+                        generation: 0,
+                    }],
+                )
+            })
+            .collect()
+    }
+
+    fn deregister(&self) {}
 }
 
 /// Hook implementation to boost webrender thread priority.

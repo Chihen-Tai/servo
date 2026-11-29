@@ -5,12 +5,14 @@
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use embedder_traits::{
     AnimationState, InputEvent, InputEventAndId, InputEventId, InputEventResult,
     PaintHitTestResult, Scroll, TouchEvent, TouchEventType, ViewportDetails, WebViewPoint,
-    WheelEvent,
+    WheelEvent, WheelMode,
 };
 use euclid::{Box2D, Rect, Scale, Size2D, Vector2D};
 use log::{debug, warn};
@@ -32,7 +34,9 @@ use webrender_api::units::{
     Au, DevicePixel, DevicePoint, DeviceRect, DeviceVector2D, LayoutTransform, LayoutVector2D,
     RectExt,
 };
-use webrender_api::{DocumentId, ExternalScrollId, PropertyBindingKey, ScrollLocation};
+use webrender_api::{
+    ApiHitTester, DocumentId, ExternalScrollId, PropertyBindingKey, ScrollLocation,
+};
 
 use crate::paint::RepaintReason;
 use crate::painter::Painter;
@@ -103,7 +107,15 @@ pub(crate) struct WebViewRenderer {
     /// A map of pending wheel events. These are events that have been sent to script,
     /// but are waiting for processing. When they are handled by script, they may trigger
     /// scroll events depending on whether `preventDefault()` was called on the event.
-    pending_wheel_events: FxHashMap<InputEventId, WheelEvent>,
+    /// The `bool` is whether the event scrolls smoothly (it came from a mouse wheel's notch).
+    pending_wheel_events: FxHashMap<InputEventId, (WheelEvent, bool)>,
+    /// See [`Painter::hit_test_last_frame`].
+    hit_tester: Arc<dyn ApiHitTester>,
+    /// A keyboard or mouse-wheel scroll that is still animating. See [`Self::start_smooth_scroll`].
+    smooth_scroll: Option<SmoothScroll>,
+    /// Whether a smooth scroll started while none was running, so `Painter` has to start
+    /// driving [`Self::smooth_scroll_step`] at frame starts.
+    pub(crate) smooth_scroll_started: bool,
     /// Touch input state machine
     touch_handler: TouchHandler,
     /// "Desktop-style" zoom that resizes the viewport to fit the window.
@@ -146,6 +158,7 @@ impl WebViewRenderer {
         refresh_driver: Rc<BaseRefreshDriver>,
         webrender_document: DocumentId,
         pinch_zoom_property_binding_key: PropertyBindingKey<LayoutTransform>,
+        hit_tester: Arc<dyn ApiHitTester>,
     ) -> Self {
         let hidpi_scale_factor = viewport_details.hidpi_scale_factor;
         let size = viewport_details.size * viewport_details.hidpi_scale_factor;
@@ -160,6 +173,9 @@ impl WebViewRenderer {
             touch_handler: TouchHandler::new(webview_id),
             pending_scroll_zoom_events: Default::default(),
             pending_wheel_events: Default::default(),
+            hit_tester,
+            smooth_scroll: None,
+            smooth_scroll_started: false,
             page_zoom: DEFAULT_PAGE_ZOOM,
             pinch_zoom: PinchZoom::new(rect),
             hidpi_scale_factor: Scale::new(hidpi_scale_factor.0),
@@ -431,6 +447,11 @@ impl WebViewRenderer {
             Some(point) => {
                 let hit_test_result = match event.event {
                     InputEvent::Touch(_) => self.touch_handler.get_hit_test_result_cache_value(),
+                    InputEvent::Wheel(_) | InputEvent::MouseMove(_) => {
+                        Painter::hit_test_last_frame(&*self.hit_tester, point)
+                            .into_iter()
+                            .nth(0)
+                    },
                     _ => None,
                 }
                 .or_else(|| self.hit_test(render_api, point).into_iter().nth(0));
@@ -467,6 +488,18 @@ impl WebViewRenderer {
             }
         }
 
+        // Like other browsers' compositors, scroll right away unless a non-passive wheel
+        // listener could cancel the scroll; script still gets the (then uncancelable) event.
+        if let (InputEvent::Wheel(_), Some(hit)) = (&event.event, &hit_test_result) &&
+            !self
+                .pipelines
+                .get(&hit.pipeline_id)
+                .is_some_and(|pipeline| pipeline.has_non_passive_wheel_listeners) &&
+            let Some(wheel_event) = self.pending_wheel_events.remove(&event.id)
+        {
+            self.scroll_for_wheel_event(wheel_event);
+        }
+
         if let Err(error) = self.embedder_to_constellation_sender.send(
             EmbedderToConstellationMessage::ForwardInputEvent(self.id, event, hit_test_result),
         ) {
@@ -481,15 +514,20 @@ impl WebViewRenderer {
         &mut self,
         render_api: &RenderApi,
         repaint_reason: &Cell<RepaintReason>,
-        event_and_id: InputEventAndId,
+        mut event_and_id: InputEventAndId,
     ) -> bool {
         if let InputEvent::Touch(touch_event) = event_and_id.event {
             return self.on_touch_event(render_api, repaint_reason, touch_event, event_and_id.id);
         }
 
-        if let InputEvent::Wheel(wheel_event) = event_and_id.event {
+        if let InputEvent::Wheel(wheel_event) = &mut event_and_id.event {
+            // Line deltas come from the notches of a mouse wheel, already converted to pixels by
+            // the embedder. They scroll smoothly, as in Firefox and Safari, and the page sees
+            // pixel deltas, as for other wheels.
+            let smooth = wheel_event.delta.mode == WheelMode::DeltaLine;
+            wheel_event.delta.mode = WheelMode::DeltaPixel;
             self.pending_wheel_events
-                .insert(event_and_id.id, wheel_event);
+                .insert(event_and_id.id, (*wheel_event, smooth));
         }
 
         self.dispatch_input_event_with_hit_testing(render_api, event_and_id)
@@ -809,7 +847,6 @@ impl WebViewRenderer {
     /// It is up to the caller to ensure that these events update the rendering appropriately.
     pub(crate) fn process_pending_scroll_and_pinch_zoom_events(
         &mut self,
-        render_api: &RenderApi,
     ) -> (PinchZoomResult, Option<ScrollResult>) {
         if self.pending_scroll_zoom_events.is_empty() {
             return (PinchZoomResult::DidNotPinchZoom, None);
@@ -873,7 +910,6 @@ impl WebViewRenderer {
 
         let scroll_result = combined_scroll_event.and_then(|combined_event| {
             self.scroll_node_at_device_point(
-                render_api,
                 combined_event.point.to_f32(),
                 combined_event.scroll,
                 combined_event.scroll_type,
@@ -907,7 +943,6 @@ impl WebViewRenderer {
     /// scrolled, the id, and the final scroll delta.
     fn scroll_node_at_device_point(
         &mut self,
-        render_api: &RenderApi,
         cursor: DevicePoint,
         scroll: Scroll,
         scroll_type: ScrollType,
@@ -927,7 +962,7 @@ impl WebViewRenderer {
             .touch_handler
             .get_hit_test_result_cache_value()
             .map(|result| vec![result])
-            .unwrap_or_else(|| self.hit_test(render_api, cursor));
+            .unwrap_or_else(|| Painter::hit_test_last_frame(&*self.hit_tester, cursor));
 
         // Iterate through all hit test results, processing only the first node of each pipeline.
         // This is needed to propagate the scroll events from a pipeline representing an iframe to
@@ -1023,6 +1058,69 @@ impl WebViewRenderer {
             offset,
         };
         (pinch_zoom_result, vec![scroll_result])
+    }
+
+    /// Scroll by `delta` over [`SMOOTH_SCROLL_DURATION`], as Firefox and Safari animate keyboard
+    /// and mouse-wheel scrolling, instead of jumping there. A new scroll of the same target while
+    /// one is animating continues from where it is towards the sum of both. `delta` is in CSS
+    /// pixels for [`SmoothScrollTarget::Viewport`] and device pixels otherwise.
+    pub(crate) fn start_smooth_scroll(&mut self, target: SmoothScrollTarget, delta: LayoutVector2D) {
+        let previous = self.smooth_scroll.take();
+        let remaining = previous
+            .as_ref()
+            .filter(|previous| previous.target.same_kind(&target))
+            .map_or(LayoutVector2D::zero(), |previous| previous.total - previous.applied);
+        self.smooth_scroll_started |= previous.is_none();
+        self.smooth_scroll = Some(SmoothScroll {
+            target,
+            start: Instant::now(),
+            total: remaining + delta,
+            applied: LayoutVector2D::zero(),
+        });
+    }
+
+    /// Advance the animation of [`Self::start_smooth_scroll`] at a frame start: an ease-out
+    /// curve, so the page moves at once and settles gently. The `bool` is whether it is still
+    /// running.
+    pub(crate) fn smooth_scroll_step(&mut self) -> (PinchZoomResult, Vec<ScrollResult>, bool) {
+        let Some(smooth_scroll) = self.smooth_scroll.as_mut() else {
+            return (PinchZoomResult::DidNotPinchZoom, vec![], false);
+        };
+        // Sampled one display frame ahead, so that the frame right after a scroll started
+        // already moves (its result is displayed about a frame later anyway).
+        let progress = ((smooth_scroll.start.elapsed() + Duration::from_micros(16_667))
+            .as_secs_f32() /
+            SMOOTH_SCROLL_DURATION.as_secs_f32())
+        .min(1.0);
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        let target = smooth_scroll.total * eased;
+        let step = target - smooth_scroll.applied;
+        smooth_scroll.applied = target;
+        let scroll_target = smooth_scroll.target;
+        let running = progress < 1.0;
+        if !running {
+            self.smooth_scroll = None;
+        }
+        match scroll_target {
+            SmoothScrollTarget::Viewport => {
+                let (pinch_zoom_result, scroll_results) = self.scroll_viewport_by_delta(step);
+                (pinch_zoom_result, scroll_results, running)
+            },
+            SmoothScrollTarget::NodeAt(point) => {
+                self.on_scroll_window_event(
+                    Scroll::Delta(step.cast_unit::<DevicePixel>().into()),
+                    point,
+                    ScrollType::InputEvents,
+                );
+                let (pinch_zoom_result, scroll_result) =
+                    self.process_pending_scroll_and_pinch_zoom_events();
+                (
+                    pinch_zoom_result,
+                    scroll_result.into_iter().collect(),
+                    running,
+                )
+            },
+        }
     }
 
     /// Send [`PinchZoom`] update to the script's root pipeline.
@@ -1202,11 +1300,25 @@ impl WebViewRenderer {
         if let Some(wheel_event) = self.pending_wheel_events.remove(&id) &&
             !result.contains(InputEventResult::DefaultPrevented)
         {
-            // A scroll delta for a wheel event is the inverse of the wheel delta.
-            let scroll_delta =
-                DeviceVector2D::new(-wheel_event.delta.x as f32, -wheel_event.delta.y as f32);
-            self.notify_scroll_event(Scroll::Delta(scroll_delta.into()), wheel_event.point);
+            self.scroll_for_wheel_event(wheel_event);
         }
+    }
+
+    fn scroll_for_wheel_event(&mut self, (wheel_event, smooth): (WheelEvent, bool)) {
+        // A scroll delta for a wheel event is the inverse of the wheel delta.
+        let scroll_delta =
+            DeviceVector2D::new(-wheel_event.delta.x as f32, -wheel_event.delta.y as f32);
+        if smooth {
+            let point = wheel_event
+                .point
+                .as_device_point(self.device_pixels_per_page_pixel());
+            self.start_smooth_scroll(
+                SmoothScrollTarget::NodeAt(point),
+                scroll_delta.cast_unit(),
+            );
+            return;
+        }
+        self.notify_scroll_event(Scroll::Delta(scroll_delta.into()), wheel_event.point);
     }
 
     /// Get the transform from page to device pixels of this [`WebViewRenderer`]
@@ -1286,3 +1398,33 @@ impl WebViewRenderer {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnknownWebView(pub WebViewId);
+
+/// How long a keyboard or mouse-wheel scroll animates: Firefox's
+/// `general.smoothScroll.{lines,pages,mouseWheel}.durationMaxMS`.
+const SMOOTH_SCROLL_DURATION: Duration = Duration::from_millis(150);
+
+/// What a smooth scroll moves. See [`WebViewRenderer::start_smooth_scroll`].
+#[derive(Clone, Copy)]
+pub(crate) enum SmoothScrollTarget {
+    /// The viewport, as keyboard scrolling does (see [`WebViewRenderer::scroll_viewport_by_delta`]).
+    Viewport,
+    /// The scroll node at a point, as wheel scrolling does.
+    NodeAt(DevicePoint),
+}
+
+impl SmoothScrollTarget {
+    fn same_kind(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Viewport, Self::Viewport) | (Self::NodeAt(_), Self::NodeAt(_))
+        )
+    }
+}
+
+/// See [`WebViewRenderer::start_smooth_scroll`].
+struct SmoothScroll {
+    target: SmoothScrollTarget,
+    start: Instant,
+    total: LayoutVector2D,
+    applied: LayoutVector2D,
+}

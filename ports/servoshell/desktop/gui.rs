@@ -655,8 +655,11 @@ impl Gui {
         self.rendering_context
             .parent_context()
             .prepare_for_rendering();
+        let paint_start = std::time::Instant::now();
         self.context.paint(window);
+        let present_start = std::time::Instant::now();
         self.rendering_context.parent_context().present();
+        super::tracing::jank::log("P", &[paint_start, present_start], 0.0);
     }
 
     /// Updates the location field from the given [`RunningAppState`], unless the user has started

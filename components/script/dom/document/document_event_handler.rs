@@ -45,11 +45,13 @@ use script_traits::{ConstellationInputEvent, MouseButtons};
 use servo_config::pref;
 use servo_constellation_traits::{
     KeyboardScroll, LoadData, NavigationHistoryBehavior, ScriptToConstellationMessage,
+    ScrollStateUpdate,
 };
 use servo_url::ServoUrl;
 use style::Atom;
 use style_traits::CSSPixel;
 use webrender_api::ExternalScrollId;
+use webrender_api::units::LayoutVector2D;
 
 #[cfg(feature = "gamepad")]
 use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::PermissionName;
@@ -202,6 +204,12 @@ pub(crate) struct DocumentEventHandler {
     /// Pending input events, to be handled at the next rendering opportunity.
     #[no_trace]
     pending_input_events: DomRefCell<Vec<ConstellationInputEvent>>,
+    /// Scroll offsets from the renderer that arrived while input events were pending, and the
+    /// nodes they scrolled. See [`Self::set_scroll_states_from_renderer`].
+    #[no_trace]
+    #[ignore_malloc_size_of = "Plain data"]
+    deferred_scroll_states:
+        DomRefCell<Option<(FxHashMap<ExternalScrollId, LayoutVector2D>, Vec<ExternalScrollId>)>>,
     /// The index of the last mouse move event in the pending input events queue.
     mouse_move_event_index: DomRefCell<Option<usize>>,
     /// The [`InputEventId`]s of mousemove events that have been coalesced.
@@ -266,6 +274,7 @@ impl DocumentEventHandler {
         Self {
             window: Dom::from_ref(window),
             pending_input_events: Default::default(),
+            deferred_scroll_states: Default::default(),
             mouse_move_event_index: Default::default(),
             coalesced_mouse_move_event_ids: Default::default(),
             wheel_event_index: Default::default(),
@@ -334,6 +343,36 @@ impl DocumentEventHandler {
         }
 
         pending_input_events.push(event);
+    }
+
+    /// Apply scroll offsets from the renderer, or, while input events are pending, after
+    /// they are handled. The renderer scrolls on wheel input without waiting for script, so
+    /// the offsets a wheel event causes can arrive before script dispatches that event; it
+    /// must still find its target in the page as it was when it happened. In Gecko, content
+    /// gets input and APZ's scroll offsets in order for the same reason.
+    pub(crate) fn set_scroll_states_from_renderer(&self, scroll_states: ScrollStateUpdate) {
+        if !self.has_pending_input_events() {
+            return self.apply_scroll_states(scroll_states.offsets, &[scroll_states.scrolled_node]);
+        }
+        let mut deferred = self.deferred_scroll_states.borrow_mut();
+        let (offsets, scrolled_nodes) = deferred.get_or_insert_default();
+        *offsets = scroll_states.offsets;
+        if !scrolled_nodes.contains(&scroll_states.scrolled_node) {
+            scrolled_nodes.push(scroll_states.scrolled_node);
+        }
+    }
+
+    fn apply_scroll_states(
+        &self,
+        offsets: FxHashMap<ExternalScrollId, LayoutVector2D>,
+        scrolled_nodes: &[ExternalScrollId],
+    ) {
+        self.window
+            .layout_mut()
+            .set_scroll_offsets_from_renderer(&offsets);
+        for scrolled_node in scrolled_nodes {
+            self.handle_embedder_scroll_event(*scrolled_node);
+        }
     }
 
     /// Whether or not this [`Document`] has any pending input events to be processed during
@@ -446,6 +485,11 @@ impl DocumentEventHandler {
                 id: event.event.id,
                 result,
             });
+        }
+
+        let deferred_scroll_states = self.deferred_scroll_states.borrow_mut().take();
+        if let Some((offsets, scrolled_nodes)) = deferred_scroll_states {
+            self.apply_scroll_states(offsets, &scrolled_nodes);
         }
 
         self.notify_embedder_that_events_were_handled(input_event_outcomes);
@@ -2477,6 +2521,12 @@ impl DocumentEventHandler {
             self.window
                 .paint_api()
                 .scroll_viewport_by_delta(self.window.webview_id(), delta);
+            // The renderer animates the scroll and tells script the new offsets as it goes. Home
+            // and End also go to their absolute target below, in case the renderer has scrolled
+            // further than script knows yet.
+            if !matches!(scroll, KeyboardScroll::Home | KeyboardScroll::End) {
+                return;
+            }
         }
 
         // If this is the viewport and we cannot scroll, try to ask a parent viewport to scroll,

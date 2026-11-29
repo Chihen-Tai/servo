@@ -31,7 +31,7 @@ mod menubar;
 #[cfg(target_os = "macos")]
 mod menubar_macos;
 mod protocols;
-mod tracing;
+pub(crate) mod tracing;
 mod update;
 mod webview_widget;
 #[cfg(feature = "webxr")]

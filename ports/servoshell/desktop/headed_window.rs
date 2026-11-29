@@ -652,7 +652,9 @@ impl HeadedWindow {
             resized
         {
             let mut gui = self.gui.borrow_mut();
+            let jank_start = std::time::Instant::now();
             gui.update(&state, &window, self);
+            super::tracing::jank::log("Q", &[jank_start], 8.0);
             gui.paint(&self.winit_window);
             self.keep_page_ime_allowed(&gui);
         }
@@ -843,10 +845,12 @@ impl HeadedWindow {
                 },
                 WindowEvent::MouseWheel { delta, .. } => {
                     let (delta_x, delta_y, mode) = match delta {
+                        // In pixels, but marked as lines: Paint scrolls mouse-wheel notches
+                        // smoothly.
                         MouseScrollDelta::LineDelta(delta_x, delta_y) => (
                             (delta_x * LINE_WIDTH) as f64,
                             (delta_y * LINE_HEIGHT) as f64,
-                            WheelMode::DeltaPixel,
+                            WheelMode::DeltaLine,
                         ),
                         MouseScrollDelta::PixelDelta(delta) => {
                             (delta.x, delta.y, WheelMode::DeltaPixel)
