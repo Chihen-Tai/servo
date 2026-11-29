@@ -1063,8 +1063,9 @@ impl TrackBuffer {
     }
 
     /// Removes the frames presented within `[start, end)` and the frames that depend on
-    /// them, up to the next random access point.
-    fn remove(&mut self, start: i64, end: i64) {
+    /// them, up to the next random access point. Returns whether the last appended frame
+    /// was among them.
+    fn remove(&mut self, start: i64, end: i64) -> bool {
         // B-frames are presented at most a few seconds after they are decoded.
         let from = start.saturating_sub(10 * 1_000_000_000);
         let doomed: Vec<i64> = self
@@ -1074,7 +1075,7 @@ impl TrackBuffer {
             .map(|(dts, _)| *dts)
             .collect();
         let Some(&first) = doomed.first() else {
-            return;
+            return false;
         };
         // Everything decoded after the first removed frame depends on it until the next
         // random access point.
@@ -1084,12 +1085,15 @@ impl TrackBuffer {
             .take_while(|(_, frame)| !frame.keyframe)
             .map(|(dts, _)| *dts)
             .collect();
+        let mut removed_last = false;
         for dts in doomed.into_iter().chain(dependents) {
             if let Some(frame) = self.frames.remove(&dts) {
                 self.bytes -= frame.data.len();
+                removed_last |= self.last_dts == Some(dts);
             }
         }
         self.ranges = None;
+        removed_last
     }
 
     fn insert(&mut self, frame: CodedFrame) {
@@ -1243,9 +1247,11 @@ impl MediaSourceStore {
             }
             // Step 1.14. Remove the existing frames this one overlaps.
             match buffer.highest_end {
-                None => buffer.remove(frame.pts, frame.end()),
+                None => {
+                    buffer.remove(frame.pts, frame.end());
+                },
                 Some(highest_end) if highest_end <= frame.pts => {
-                    buffer.remove(highest_end, frame.end())
+                    buffer.remove(highest_end, frame.end());
                 },
                 Some(_) => {},
             }
@@ -1267,16 +1273,18 @@ impl MediaSourceStore {
         buffer.need_random_access_point = true;
     }
 
-    /// <https://w3c.github.io/media-source/#dfn-coded-frame-removal>
-    pub fn remove(&mut self, track: usize, start: f64, end: f64) {
+    /// <https://w3c.github.io/media-source/#dfn-coded-frame-removal>, steps 3.1-3.3 for
+    /// one track. Returns whether the last appended frame was removed: then step 3.2.1
+    /// resets the append state of every track buffer of the source buffer (`reset_track`).
+    /// Removing older data, as live players do while they append, leaves it alone: the
+    /// next frames of the group being appended do not wait for a random access point.
+    pub fn remove(&mut self, track: usize, start: f64, end: f64) -> bool {
         let end = if end.is_finite() {
             (end * NS) as i64
         } else {
             i64::MAX
         };
-        let buffer = &mut self.tracks[track];
-        buffer.remove((start * NS) as i64, end);
-        buffer.need_random_access_point = true;
+        self.tracks[track].remove((start * NS) as i64, end)
     }
 
     pub fn buffered(&mut self, track: usize) -> Vec<Range<f64>> {
@@ -1290,6 +1298,7 @@ impl MediaSourceStore {
     pub fn evict(&mut self, tracks: &[usize], current_time: f64, incoming: usize) -> bool {
         let now = (current_time * NS) as i64;
         let mut fits = true;
+        let mut reset = false;
         for &track in tracks {
             let buffer = &mut self.tracks[track];
             let threshold = match buffer.kind {
@@ -1308,7 +1317,7 @@ impl MediaSourceStore {
                 .map(|frame| frame.pts)
                 .next_back();
             if let Some(keep_from) = keep_from {
-                buffer.remove(i64::MIN, keep_from);
+                reset |= buffer.remove(i64::MIN, keep_from);
             }
             // Then frames from the tail, past the next keyframe after the current time.
             if buffer.bytes + incoming > threshold {
@@ -1328,10 +1337,15 @@ impl MediaSourceStore {
                     }
                 }
                 if let Some(start) = tail_start {
-                    buffer.remove(start, i64::MAX);
+                    reset |= buffer.remove(start, i64::MAX);
                 }
             }
             fits &= buffer.bytes + incoming <= threshold;
+        }
+        if reset {
+            for &track in tracks {
+                self.reset_track(track);
+            }
         }
         fits
     }
@@ -1347,6 +1361,12 @@ impl MediaSourceStore {
     /// Playback: the next frame of `track` in decode order, if it has been appended.
     pub fn next_frame(&mut self, track: usize) -> Option<CodedFrame> {
         let buffer = &mut self.tracks[track];
+        // Nothing handed out and no seek: start where the media starts, which can be hours
+        // from 0 (live streams), but not before 0 (audio priming frames).
+        if buffer.next_dts.is_none() && buffer.seek_target.is_none() {
+            let start = buffer.buffered().first()?.start.max(0.);
+            buffer.seek_target = Some((start * NS) as i64);
+        }
         if let Some(target) = buffer.seek_target {
             buffer.next_dts = Some(buffer.start_for(target)?);
             buffer.seek_target = None;
@@ -1614,6 +1634,55 @@ mod tests {
             (200_000_000, true, 720)
         );
         assert_eq!(store.next_frame(track).unwrap().pts, 210_000_000);
+    }
+
+    /// Live players append a group of pictures in pieces and remove old data in between
+    /// (mpegts.js on live.bilibili.com). Only removing the last appended frame makes the
+    /// next append wait for a keyframe (coded frame removal, step 3.2.1).
+    #[test]
+    fn removing_old_data_keeps_the_group_being_appended() {
+        let config = Arc::new(TrackConfig {
+            codec: Codec::H264,
+            codec_private: vec![],
+            in_band_parameters: false,
+            width: 0,
+            height: 0,
+            rate: 0,
+            channels: 0,
+        });
+        let frames = |range: std::ops::Range<i64>| {
+            range
+                .map(|i| CodedFrame {
+                    track: 1,
+                    pts: i * 10_000_000,
+                    dts: i * 10_000_000,
+                    duration: 10_000_000,
+                    keyframe: i % 100 == 0,
+                    data: Arc::new(vec![0]),
+                    config: config.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut store = MediaSourceStore::default();
+        let track = store.add_track(TrackKind::Video);
+        let window = 0.0..f64::INFINITY;
+        store.process_frames(track, frames(0..150), 0., window.clone());
+        assert!(!store.remove(track, 0., 1.));
+        store.process_frames(track, frames(150..160), 0., window.clone());
+        assert_eq!(store.buffered(track), vec![1.0..1.6]);
+
+        // Removing the tail takes the last appended frame: wait for the next keyframe.
+        assert!(store.remove(track, 1.5, f64::INFINITY));
+        store.reset_track(track);
+        store.process_frames(track, frames(160..210), 0., window);
+        assert_eq!(store.buffered(track), vec![1.0..1.5, 2.0..2.1]);
+
+        // Without a seek, playback starts where the media starts.
+        assert_eq!(store.next_frame(track).unwrap().pts, 1_000_000_000);
+        let mut store = MediaSourceStore::default();
+        let track = store.add_track(TrackKind::Video);
+        store.process_frames(track, frames(0..150), 46790., 0.0..f64::INFINITY);
+        assert_eq!(store.next_frame(track).unwrap().pts, 46_790_000_000_000);
     }
 
     #[test]

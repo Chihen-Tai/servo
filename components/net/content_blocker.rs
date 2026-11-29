@@ -24,8 +24,8 @@ use crate::async_runtime::spawn_task;
 use crate::connector::ServoClient;
 
 /// Bump when list selection or conversion changes, to invalidate cached engines.
-const ENGINE_FILE: &str = "engine-v3.dat";
-const STANDARD_ENGINE_FILE: &str = "engine-standard-v2.dat";
+const ENGINE_FILE: &str = "engine-v4.dat";
+const STANDARD_ENGINE_FILE: &str = "engine-standard-v3.dat";
 const MAX_LIST_AGE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 
 /// (file name, url). Disconnect is converted to ABP syntax by [`disconnect_to_abp`].
@@ -265,6 +265,33 @@ async fn fetch(client: &ServoClient, url: &str) -> Option<Vec<u8>> {
 fn disconnect_to_abp(json: &str, categories_to_block: &[&str]) -> Option<String> {
     let root: serde_json::Value = serde_json::from_str(json).ok()?;
     let categories = root.get("categories")?.as_object()?;
+    // Every domain and site of an entity, over all categories (also the ones not blocked): an
+    // entity's pages may load its own trackers. Disconnect lists ttvnw.net under
+    // Analytics/Amazon but twitch.tv only under Content/Amazon, and often omits the entity's own
+    // site (the key, e.g. "https://bilibili.com") from its domains (["s1.hdslb.com"]).
+    let mut entity_domains: std::collections::HashMap<&str, Vec<String>> = Default::default();
+    for entries in categories.values().filter_map(|c| c.as_array()) {
+        for entry in entries.iter().filter_map(|e| e.as_object()) {
+            for (name, sites) in entry.iter().filter_map(|(n, v)| Some((n, v.as_object()?))) {
+                let all = entity_domains.entry(name.as_str()).or_default();
+                let hosts = sites.keys().filter_map(|site| {
+                    let host = url::Url::parse(site).ok()?.host_str()?.to_owned();
+                    Some(host.strip_prefix("www.").unwrap_or(&host).to_owned())
+                });
+                let listed = sites
+                    .values()
+                    .filter_map(|d| d.as_array())
+                    .flatten()
+                    .filter_map(|d| d.as_str().map(str::to_owned));
+                for domain in listed.chain(hosts) {
+                    if !all.contains(&domain) {
+                        all.push(domain);
+                    }
+                }
+            }
+        }
+    }
+
     let mut out = String::new();
     let mut seen = HashSet::new();
     for category in categories_to_block {
@@ -272,30 +299,19 @@ fn disconnect_to_abp(json: &str, categories_to_block: &[&str]) -> Option<String>
             continue;
         };
         for entry in entries.iter().filter_map(|e| e.as_object()) {
-            for sites in entry.values().filter_map(|v| v.as_object()) {
-                let domains: Vec<&str> = sites
-                    .values()
-                    .filter_map(|d| d.as_array())
-                    .flatten()
-                    .filter_map(|d| d.as_str())
-                    .collect();
-                // The entity's own site (the key, e.g. "https://bilibili.com") is often not among
-                // its tracker domains (["s1.hdslb.com"]); without it the site's own CDN is blocked.
-                let mut exempt_domains: Vec<String> = domains.iter().map(|d| d.to_string()).collect();
-                for site in sites.keys().filter_map(|site| url::Url::parse(site).ok()) {
-                    let Some(host) = site.host_str() else { continue };
-                    let host = host.strip_prefix("www.").unwrap_or(host).to_owned();
-                    if !exempt_domains.contains(&host) {
-                        exempt_domains.push(host);
-                    }
-                }
-                let exempt = exempt_domains
+            for (name, sites) in entry.iter().filter_map(|(n, v)| Some((n, v.as_object()?))) {
+                let exempt = entity_domains[name.as_str()]
                     .iter()
                     .map(|d| format!("~{d}"))
                     .collect::<Vec<_>>()
                     .join("|");
-                for domain in &domains {
-                    if seen.insert(*domain) {
+                let domains = sites
+                    .values()
+                    .filter_map(|d| d.as_array())
+                    .flatten()
+                    .filter_map(|d| d.as_str());
+                for domain in domains {
+                    if seen.insert(domain) {
                         out.push_str(&format!("||{domain}^$third-party,domain={exempt}\n"));
                     }
                 }
@@ -399,6 +415,14 @@ mod tests {
             "https://ad.doubleclick.net/x.js",
             "https://www.google.com/"
         ));
+    }
+
+    #[test]
+    fn disconnect_conversion_exempts_entity_across_categories() {
+        let json = r#"{"categories":{"Analytics":[{"Amazon":{"http://www.amazon.com/":["ttvnw.net"]}}],"Content":[{"Amazon":{"http://www.amazon.com/":["twitch.tv"]}}]}}"#;
+        let rules = disconnect_to_abp(json, DISCONNECT_CATEGORIES).unwrap();
+        assert!(rules.contains("||ttvnw.net^$third-party,domain=~ttvnw.net|~amazon.com|~twitch.tv"), "{rules}");
+        assert!(!rules.contains("||twitch.tv^"));
     }
 
     #[test]

@@ -499,7 +499,9 @@ fn append_svg_declarations(
                 }
             }
         }
-        for &id in RESET_SVG_PROPERTIES {
+        // The root's own opacity is painted by its CSS box; writing it here as well would
+        // apply it twice, and from a serialization that a style-only change never refreshes.
+        for &id in RESET_SVG_PROPERTIES.iter().filter(|_| parent.is_some()) {
             let value = computed_string(style, id);
             if value != computed_string(initial, id) {
                 push(id, value);
@@ -527,9 +529,13 @@ impl StyledSvgSerialize<'_> {
             element.local_name().clone(),
         );
         let style_name = QualName::new(None, ns!(), local_name!("style"));
-        let mut declarations = element
-            .get_string_attribute(&local_name!("style"))
-            .to_string();
+        // The root's style attribute is already in its computed style, and its opacity is
+        // painted by its CSS box.
+        let mut declarations = if is_root {
+            String::new()
+        } else {
+            element.get_string_attribute(&local_name!("style")).to_string()
+        };
         let style = element.style_without_reflow();
         if let Some(style) = &style {
             let is_container = matches!(

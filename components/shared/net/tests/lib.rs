@@ -246,17 +246,3 @@ fn parse_blob_url_with_opaque_origin() {
 
     assert_eq!(uuid, expected_uuid);
 }
-
-#[test]
-fn test_chinese_script_subtags_become_regions() {
-    use net_traits::web_locale;
-    assert_eq!(web_locale("zh-Hant-US"), "zh-TW");
-    assert_eq!(web_locale("zh-Hant-TW"), "zh-TW");
-    assert_eq!(web_locale("zh-Hant-HK"), "zh-HK");
-    assert_eq!(web_locale("zh-Hant"), "zh-TW");
-    assert_eq!(web_locale("zh-Hans-US"), "zh-CN");
-    assert_eq!(web_locale("zh_Hans_SG"), "zh-SG");
-    assert_eq!(web_locale("zh-TW"), "zh-TW");
-    assert_eq!(web_locale("en-US"), "en-US");
-    assert_eq!(web_locale("sr-Latn-RS"), "sr-Latn-RS");
-}

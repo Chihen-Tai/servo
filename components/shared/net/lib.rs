@@ -1460,30 +1460,32 @@ pub fn ends_with_ignore_ascii_case(string: &str, suffix: &str) -> bool {
         string.as_bytes()[string.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
-/// The language tag to send for a system locale. macOS reports Chinese with a script subtag and
-/// the system region, e.g. `zh-Hant-US` for Traditional Chinese with the region set to the US.
-/// Many servers do not understand the script subtag and serve Simplified Chinese (Facebook) or
-/// English, so, as Gecko and Blink do, Traditional Chinese becomes `zh-TW` (`zh-HK`, `zh-MO`) and
-/// Simplified Chinese `zh-CN` (`zh-SG`). Other locales are kept.
-pub fn web_locale(locale: &str) -> String {
-    let parts: Vec<&str> = locale.split(['-', '_']).collect();
-    let region = parts.get(2).map(|region| region.to_ascii_uppercase());
-    let (regions, default): (&[&str], &str) = match parts.as_slice() {
-        [language, script, ..] if language.eq_ignore_ascii_case("zh") => {
-            if script.eq_ignore_ascii_case("hant") {
-                (&["TW", "HK", "MO"], "TW")
-            } else if script.eq_ignore_ascii_case("hans") {
-                (&["CN", "SG"], "CN")
-            } else {
-                return locale.to_owned();
-            }
-        },
-        _ => return locale.to_owned(),
-    };
-    let region = region
-        .filter(|region| regions.contains(&region.as_str()))
-        .unwrap_or_else(|| default.to_owned());
-    format!("zh-{region}")
+/// The system locale as the web expects it. macOS reports Chinese as script plus the device's
+/// region ("zh-Hant-US"), which sites and `lang=auto` widgets do not match; browsers send the
+/// conventional language-region tag instead ("zh-TW", "zh-HK", "zh-CN").
+fn web_locale(system: &str) -> String {
+    let mut parts = system.split('-');
+    if parts.next() != Some("zh") {
+        return system.to_owned();
+    }
+    let rest: Vec<&str> = parts.collect();
+    let hong_kong = rest.iter().any(|part| matches!(*part, "HK" | "MO"));
+    if rest.contains(&"Hant") {
+        if hong_kong { "zh-HK" } else { "zh-TW" }.to_owned()
+    } else if rest.contains(&"Hans") {
+        "zh-CN".to_owned()
+    } else {
+        system.to_owned()
+    }
+}
+
+#[test]
+fn web_locale_maps_chinese_scripts() {
+    assert_eq!(web_locale("zh-Hant-US"), "zh-TW");
+    assert_eq!(web_locale("zh-Hant-HK"), "zh-HK");
+    assert_eq!(web_locale("zh-Hans-US"), "zh-CN");
+    assert_eq!(web_locale("zh-TW"), "zh-TW");
+    assert_eq!(web_locale("en-US"), "en-US");
 }
 
 /// Returns the cached current system locale, or en-US by default.
