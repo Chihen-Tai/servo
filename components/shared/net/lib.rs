@@ -1460,6 +1460,34 @@ pub fn ends_with_ignore_ascii_case(string: &str, suffix: &str) -> bool {
         string.as_bytes()[string.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
+/// The system locale as the web expects it. macOS reports Chinese as script plus the device's
+/// region ("zh-Hant-US"), which sites and `lang=auto` widgets do not match; browsers send the
+/// conventional language-region tag instead ("zh-TW", "zh-HK", "zh-CN").
+fn web_locale(system: &str) -> String {
+    let mut parts = system.split('-');
+    if parts.next() != Some("zh") {
+        return system.to_owned();
+    }
+    let rest: Vec<&str> = parts.collect();
+    let hong_kong = rest.iter().any(|part| matches!(*part, "HK" | "MO"));
+    if rest.contains(&"Hant") {
+        if hong_kong { "zh-HK" } else { "zh-TW" }.to_owned()
+    } else if rest.contains(&"Hans") {
+        "zh-CN".to_owned()
+    } else {
+        system.to_owned()
+    }
+}
+
+#[test]
+fn web_locale_maps_chinese_scripts() {
+    assert_eq!(web_locale("zh-Hant-US"), "zh-TW");
+    assert_eq!(web_locale("zh-Hant-HK"), "zh-HK");
+    assert_eq!(web_locale("zh-Hans-US"), "zh-CN");
+    assert_eq!(web_locale("zh-TW"), "zh-TW");
+    assert_eq!(web_locale("en-US"), "en-US");
+}
+
 /// Returns the cached current system locale, or en-US by default.
 pub fn get_current_locale() -> &'static (String, HeaderValue) {
     static CURRENT_LOCALE: OnceLock<(String, HeaderValue)> = OnceLock::new();
@@ -1467,7 +1495,7 @@ pub fn get_current_locale() -> &'static (String, HeaderValue) {
     CURRENT_LOCALE.get_or_init(|| {
         let locale_override = servo_config::pref!(intl_locale_override);
         let locale = if locale_override.is_empty() {
-            sys_locale::get_locale().unwrap_or_else(|| "en-US".into())
+            web_locale(&sys_locale::get_locale().unwrap_or_else(|| "en-US".into()))
         } else {
             locale_override
         };

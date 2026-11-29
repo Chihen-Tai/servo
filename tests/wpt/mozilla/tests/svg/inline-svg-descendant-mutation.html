@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Attribute, style and tree changes inside an inline svg repaint it</title>
+<link rel="match" href="inline-svg-descendant-mutation-ref.html">
+<html class="reftest-wait">
+<svg width="40" height="40"><g><path id="fill" d="M0 0h40v40H0z" fill="rgb(255, 0, 0)"/></g></svg>
+<svg width="40" height="40"><path id="d" d="M0 0h10v10H0z" fill="rgb(0, 128, 0)"/></svg>
+<svg width="40" height="40"><path id="style" d="M0 0h40v40H0z" style="fill: rgb(255, 0, 0)"/></svg>
+<svg width="40" height="40"><g id="parent"><path id="remove" d="M0 0h40v40H0z" fill="rgb(255, 0, 0)"/></g></svg>
+<svg width="40" height="40"><path d="M0 0h40v40H0z" fill="rgb(255, 0, 0)"/></svg>
+<script>
+  onload = () => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
+    document.getElementById("fill").setAttribute("fill", "rgb(0, 128, 0)");
+    document.getElementById("d").setAttribute("d", "M0 0h40v40H0z");
+    document.getElementById("style").style.fill = "rgb(0, 128, 0)";
+    const parent = document.getElementById("parent");
+    document.getElementById("remove").remove();
+    const added = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    added.setAttribute("d", "M0 0h40v40H0z");
+    added.setAttribute("fill", "rgb(0, 128, 0)");
+    parent.appendChild(added);
+    document.querySelectorAll("svg")[4].innerHTML = '<path d="M0 0h40v40H0z" fill="rgb(0, 128, 0)"/>';
+    requestAnimationFrame(() => document.documentElement.classList.remove("reftest-wait"));
+  }, 200)));
+</script>

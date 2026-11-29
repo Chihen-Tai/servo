@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A style element inserted into or removed from a shadow root after layout applies</title>
+<link rel="help" href="https://drafts.csswg.org/css-scoping/#shadow-dom">
+<link rel="help" href="https://html.spec.whatwg.org/multipage/#update-a-style-block">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<div id="host"></div>
+<script>
+test(() => {
+  const root = host.attachShadow({mode: "closed"});
+  const target = document.createElement("div");
+  root.appendChild(target);
+  assert_equals(getComputedStyle(target).width, `${host.offsetWidth}px`);
+
+  const style = document.createElement("style");
+  style.textContent = "div { width: 30px; }";
+  root.appendChild(style);
+  assert_equals(getComputedStyle(target).width, "30px", "after insertion");
+
+  style.remove();
+  assert_equals(getComputedStyle(target).width, `${host.offsetWidth}px`, "after removal");
+});
+</script>

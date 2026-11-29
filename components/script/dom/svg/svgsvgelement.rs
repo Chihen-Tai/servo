@@ -13,7 +13,7 @@ use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::SVGElementData;
 use markup5ever::serialize::{Serialize, Serializer};
-use net_traits::image_cache::ImageCacheResult;
+use net_traits::image_cache::{ImageCacheResult, ImageOrMetadataAvailable};
 use net_traits::request::RequestId;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, ResourceFetchTiming, ResourceTimingType,
@@ -102,14 +102,23 @@ impl SVGSVGElement {
         )
     }
 
-    pub(crate) fn serialize_and_cache_subtree(&self, cx: &mut js::context::JSContext) {
+    /// Returns whether the serialization changed. Layout also asks for one when a descendant
+    /// was restyled, which may happen while the current serialization is still being decoded:
+    /// serializing then would evict the one being painted, so it waits for the next layout.
+    pub(crate) fn serialize_and_cache_subtree(&self, cx: &mut js::context::JSContext) -> bool {
+        if let Some(Ok(url)) = &*self.cached_serialized_data_url.borrow() &&
+            self.serialization_is_loading(url)
+        {
+            self.defer_serialization();
+            return false;
+        }
         self.needs_serialization.set(false);
         let new_url = self.serialize_subtree(cx);
         let mut current = self.cached_serialized_data_url.borrow_mut();
         let is_new = |url: &ServoUrl| matches!(&new_url, Some(Ok(new)) if new == url);
         if let Some(Ok(old)) = &*current {
             if is_new(old) {
-                return;
+                return false;
             }
             let old_previous = self.previous_data_url.borrow_mut().replace(old.clone());
             if let Some(old_previous) = old_previous.filter(|url| !is_new(url)) {
@@ -117,6 +126,24 @@ impl SVGSVGElement {
             }
         }
         *current = Some(new_url.unwrap_or(Err(())));
+        true
+    }
+
+    fn serialization_is_loading(&self, url: &ServoUrl) -> bool {
+        let window = self.owner_window();
+        matches!(
+            window
+                .image_cache()
+                .get_cached_image_status(url.clone(), window.origin().immutable(), None),
+            ImageCacheResult::Pending(_) |
+                ImageCacheResult::Available(ImageOrMetadataAvailable::MetadataAvailable(..))
+        )
+    }
+
+    /// A serialization layout asked for has to wait; the next layout that rebuilds this
+    /// element's box (after the pending load or rasterization) asks again.
+    pub(crate) fn defer_serialization(&self) {
+        self.needs_serialization.set(true);
     }
 
     fn serialize_subtree(&self, cx: &mut js::context::JSContext) -> Option<Result<ServoUrl, ()>> {
@@ -163,6 +190,14 @@ impl SVGSVGElement {
             hasher.finish()
         ))
         .ok()?;
+
+        // A change undone (a `:hover` ending, a class toggled back) serializes to the previous
+        // URL, whose decoded image the image cache dropped when the newer one was rasterized:
+        // load it again rather than reuse the stale entry, which would paint nothing.
+        let previous = self.previous_data_url.borrow().clone();
+        if previous.as_ref() == Some(&url) {
+            self.evict_serialization(&url);
+        }
 
         let window = self.owner_window();
         let image_cache = window.image_cache();
@@ -499,7 +534,9 @@ fn append_svg_declarations(
                 }
             }
         }
-        for &id in RESET_SVG_PROPERTIES {
+        // The root's own opacity is painted by its CSS box; writing it here as well would
+        // apply it twice, and from a serialization that a style-only change never refreshes.
+        for &id in RESET_SVG_PROPERTIES.iter().filter(|_| parent.is_some()) {
             let value = computed_string(style, id);
             if value != computed_string(initial, id) {
                 push(id, value);
@@ -527,9 +564,13 @@ impl StyledSvgSerialize<'_> {
             element.local_name().clone(),
         );
         let style_name = QualName::new(None, ns!(), local_name!("style"));
-        let mut declarations = element
-            .get_string_attribute(&local_name!("style"))
-            .to_string();
+        // The root's style attribute is already in its computed style, and its opacity is
+        // painted by its CSS box.
+        let mut declarations = if is_root {
+            String::new()
+        } else {
+            element.get_string_attribute(&local_name!("style")).to_string()
+        };
         let style = element.style_without_reflow();
         if let Some(style) = &style {
             let is_container = matches!(

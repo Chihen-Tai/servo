@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>currentColor in an inline svg follows a color change on an ancestor outside it</title>
+<link rel="match" href="inline-svg-dynamic-style-ref.html">
+<html class="reftest-wait">
+<style>
+  .c { color: rgb(255, 0, 0); }
+  .c.on, body.on .c { color: rgb(0, 128, 0); }
+  path { fill: currentColor; }
+</style>
+<div class="c" id="d"><svg width="40" height="40"><path d="M0 0h40v40H0z"/></svg></div>
+<svg width="40" height="40" class="c"><path d="M0 0h40v40H0z"/></svg>
+<span class="c"><svg width="40" height="40"><g><path d="M0 0h40v40H0z"/></g></svg></span>
+<script>
+  onload = () => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
+    document.getElementById("d").classList.add("on");
+    document.body.classList.add("on");
+    requestAnimationFrame(() => document.documentElement.classList.remove("reftest-wait"));
+  }, 200)));
+</script>

@@ -173,6 +173,8 @@ struct Feed {
     appsrc: glib::WeakRef<gstreamer_app::AppSrc>,
     wants_data: AtomicBool,
     eos_sent: AtomicBool,
+    /// Whether the start seek was seen: basesrc seeks every appsrc to 0 when it starts.
+    started: AtomicBool,
     pending_seek: Mutex<Option<i64>>,
     config: Mutex<Option<Arc<TrackConfig>>>,
 }
@@ -256,6 +258,7 @@ pub fn attach(src: &gstreamer::Element, store: &Arc<Mutex<MediaSourceStore>>) {
             appsrc: appsrc.downgrade(),
             wants_data: AtomicBool::new(false),
             eos_sent: AtomicBool::new(false),
+            started: AtomicBool::new(false),
             pending_seek: Mutex::new(None),
             config: Mutex::new(None),
         });
@@ -271,6 +274,12 @@ pub fn attach(src: &gstreamer::Element, store: &Arc<Mutex<MediaSourceStore>>) {
                 })
                 .enough_data(move |_| enough.wants_data.store(false, Ordering::Relaxed))
                 .seek_data(move |_, time| {
+                    // The start seek is not a seek: playback begins where the store
+                    // was told to (a rebuilt pipeline) or at the first keyframe, as the
+                    // media may start far from 0 (live streams, a DVR window).
+                    if !seek.started.swap(true, Ordering::Relaxed) && time == 0 {
+                        return true;
+                    }
                     // The store is not locked here: the appsrc may hold its own lock.
                     *seek.pending_seek.lock().unwrap() = Some(time as i64);
                     true

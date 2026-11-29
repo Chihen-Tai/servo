@@ -141,6 +141,17 @@ impl AnimationManager {
         true
     }
 
+    /// Whether an element in `root`'s subtree has an animation or transition that still ticks.
+    pub(crate) fn has_running_animations_within(&self, root: &Node) -> bool {
+        let rooted_nodes = self.rooted_animation_nodes.borrow();
+        self.sets.sets.read().iter().any(|(key, set)| {
+            set.needs_animation_ticks() &&
+                rooted_nodes
+                    .get(&NoTrace(key.node))
+                    .is_some_and(|node| root.is_inclusive_ancestor_of(node))
+        })
+    }
+
     pub(crate) fn update_for_new_timeline_value(&self, window: &Window, now: f64) {
         let pipeline_id = window.pipeline_id();
         let mut sets = self.sets.sets.write();
