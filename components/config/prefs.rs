@@ -571,7 +571,7 @@ impl Preferences {
             dom_canvas_backend: String::new(),
             dom_canvas_msg_buffer_size: 16,
             dom_composition_event_enabled: false,
-            dom_cookiestore_enabled: false,
+            dom_cookiestore_enabled: true,
             dom_credential_management_enabled: false,
             dom_crypto_subtle_enabled: true,
             dom_document_dblclick_dist: 1,
