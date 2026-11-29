@@ -854,11 +854,13 @@ impl Painter {
                     else {
                         continue;
                     };
+                    // Zero too: WebRender would otherwise keep the offset it last sampled for a
+                    // node that a new display list brings back to the start.
+                    sampled.insert(external_id, offset);
                     // Skip scroll offsets that are zero, as they are the default.
                     if offset == LayoutVector2D::zero() {
                         continue;
                     }
-                    sampled.insert(external_id, offset);
                     transaction.set_scroll_offsets(
                         external_id,
                         vec![SampledScrollOffset {
