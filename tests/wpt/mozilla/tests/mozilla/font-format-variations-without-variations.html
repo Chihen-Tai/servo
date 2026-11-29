@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>"-variations" font formats load without font variation support</title>
+<link rel="help" href="https://drafts.csswg.org/css-fonts-4/#src-desc">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+@font-face { font-family: CssVariations; src: url(/fonts/Ahem.ttf) format("woff2-variations"); }
+</style>
+<script>
+for (const format of ["woff-variations", "truetype-variations", "opentype-variations", "woff2-variations"]) {
+  promise_test(() => new FontFace("Load_" + format, `url(/fonts/Ahem.ttf) format("${format}")`).load(),
+    `FontFace with format("${format}") loads`);
+}
+promise_test(async () => {
+  await document.fonts.ready;
+  const face = [...document.fonts].find(face => face.family == "CssVariations");
+  assert_equals(face.status, "loaded");
+}, '@font-face with format("woff2-variations") loads');
+</script>
