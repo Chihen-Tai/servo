@@ -17,7 +17,7 @@ use embedder_traits::{
 use euclid::{Box2D, Rect, Scale, Size2D, Vector2D};
 use log::{debug, warn};
 use malloc_size_of::MallocSizeOf;
-use paint_api::display_list::ScrollType;
+use paint_api::display_list::{ScrollTree, ScrollType};
 use paint_api::viewport_description::{
     DEFAULT_PAGE_ZOOM, MAX_PAGE_ZOOM, MIN_PAGE_ZOOM, ViewportDescription,
 };
@@ -111,8 +111,13 @@ pub(crate) struct WebViewRenderer {
     pending_wheel_events: FxHashMap<InputEventId, (WheelEvent, bool)>,
     /// See [`Painter::hit_test_last_frame`].
     hit_tester: Arc<dyn ApiHitTester>,
-    /// A keyboard or mouse-wheel scroll that is still animating. See [`Self::start_smooth_scroll`].
-    smooth_scroll: Option<SmoothScroll>,
+    /// The smooth scrolls still animating: at most one keyboard or mouse-wheel scroll (see
+    /// [`Self::start_smooth_scroll`]) and any number of script scrolls, one per scroll node (see
+    /// [`Self::start_script_smooth_scroll`]).
+    smooth_scrolls: Vec<SmoothScroll>,
+    /// Whether [`Self::smooth_scroll_step`] is applying a step of a smooth scroll that has not
+    /// ended, which [`Self::send_scroll_positions_to_layout_for_pipeline`] tells script.
+    smooth_scroll_step_running: bool,
     /// Whether a smooth scroll started while none was running, so `Painter` has to start
     /// driving [`Self::smooth_scroll_step`] at frame starts.
     pub(crate) smooth_scroll_started: bool,
@@ -174,7 +179,8 @@ impl WebViewRenderer {
             pending_scroll_zoom_events: Default::default(),
             pending_wheel_events: Default::default(),
             hit_tester,
-            smooth_scroll: None,
+            smooth_scrolls: Vec::new(),
+            smooth_scroll_step_running: false,
             smooth_scroll_started: false,
             page_zoom: DEFAULT_PAGE_ZOOM,
             pinch_zoom: PinchZoom::new(rect),
@@ -292,6 +298,7 @@ impl WebViewRenderer {
         };
 
         let offsets = details.scroll_tree.scroll_offsets();
+        let script_scroll_generation = details.script_scroll_generation;
 
         // This might be true if we have not received a display list from the layout
         // associated with this pipeline yet. In that case, the layout is not ready to
@@ -307,6 +314,8 @@ impl WebViewRenderer {
                 ScrollStateUpdate {
                     scrolled_node,
                     offsets,
+                    smooth_scrolling: self.smooth_scroll_step_running,
+                    script_scroll_generation,
                 },
             ),
         );
@@ -916,6 +925,10 @@ impl WebViewRenderer {
             )
         });
         if let Some(ref scroll_result) = scroll_result {
+            self.cancel_script_smooth_scroll(
+                scroll_result.hit_test_result.pipeline_id,
+                scroll_result.external_scroll_id,
+            );
             self.send_scroll_positions_to_layout_for_pipeline(
                 scroll_result.hit_test_result.pipeline_id,
                 scroll_result.external_scroll_id,
@@ -1046,6 +1059,7 @@ impl WebViewRenderer {
             external_scroll_id,
         };
 
+        self.cancel_script_smooth_scroll(root_pipeline_id, external_scroll_id);
         self.send_scroll_positions_to_layout_for_pipeline(root_pipeline_id, external_scroll_id);
 
         if pinch_zoom_result == PinchZoomResult::DidPinchZoom {
@@ -1065,62 +1079,298 @@ impl WebViewRenderer {
     /// one is animating continues from where it is towards the sum of both. `delta` is in CSS
     /// pixels for [`SmoothScrollTarget::Viewport`] and device pixels otherwise.
     pub(crate) fn start_smooth_scroll(&mut self, target: SmoothScrollTarget, delta: LayoutVector2D) {
-        let previous = self.smooth_scroll.take();
-        let remaining = previous
-            .as_ref()
-            .filter(|previous| previous.target.same_kind(&target))
-            .map_or(LayoutVector2D::zero(), |previous| previous.total - previous.applied);
-        self.smooth_scroll_started |= previous.is_none();
-        self.smooth_scroll = Some(SmoothScroll {
+        let none_running = self.smooth_scrolls.is_empty();
+        let previous = self
+            .smooth_scrolls
+            .iter()
+            .position(|smooth_scroll| smooth_scroll.target.requested().is_none())
+            .map(|index| self.smooth_scrolls.remove(index));
+        let remaining = match previous {
+            Some(ref previous) if previous.target.same_kind(&target) => {
+                previous.total - previous.applied
+            },
+            Some(ref previous) => {
+                self.report_smooth_scroll_end(previous);
+                LayoutVector2D::zero()
+            },
+            None => LayoutVector2D::zero(),
+        };
+        self.smooth_scroll_started |= none_running;
+        self.smooth_scrolls.push(SmoothScroll {
             target,
             start: Instant::now(),
             total: remaining + delta,
             applied: LayoutVector2D::zero(),
+            velocity: LayoutVector2D::zero(),
+            scrolled: previous
+                .filter(|previous| previous.target.same_kind(&target))
+                .and_then(|previous| previous.scrolled),
+            started: true,
         });
     }
 
-    /// Advance the animation of [`Self::start_smooth_scroll`] at a frame start: an ease-out
-    /// curve, so the page moves at once and settles gently. The `bool` is whether it is still
-    /// running.
-    pub(crate) fn smooth_scroll_step(&mut self) -> (PinchZoomResult, Vec<ScrollResult>, bool) {
-        let Some(smooth_scroll) = self.smooth_scroll.as_mut() else {
-            return (PinchZoomResult::DidNotPinchZoom, vec![], false);
+    /// Smoothly scroll the scroll node `scroll_id` of `pipeline_id` to `requested` (CSS
+    /// pixels), for a script or CSS `scroll-behavior: smooth` scroll. A scroll of the same node
+    /// that is still animating is retargeted from where it is, keeping its velocity, so it does
+    /// not jump; one to the same place goes on undisturbed. The motion is Firefox's for
+    /// CSSOM-View smooth scrolls (see [`spring`]), so it lasts longer for longer distances.
+    pub(crate) fn start_script_smooth_scroll(
+        &mut self,
+        pipeline_id: PipelineId,
+        scroll_id: ExternalScrollId,
+        requested: LayoutVector2D,
+    ) {
+        let none_running = self.smooth_scrolls.is_empty();
+        let previous = self
+            .smooth_scrolls
+            .iter()
+            .position(|smooth_scroll| smooth_scroll.target.is_node(pipeline_id, scroll_id))
+            .map(|index| self.smooth_scrolls.remove(index));
+        let smallest_visible_increment = 1.0 / self.device_pixels_per_page_pixel().get();
+        let Some(scroll_tree) = self
+            .pipelines
+            .get(&pipeline_id)
+            .map(|details| &details.scroll_tree)
+        else {
+            return;
         };
-        // Sampled one display frame ahead, so that the frame right after a scroll started
-        // already moves (its result is displayed about a frame later anyway).
-        let progress = ((smooth_scroll.start.elapsed() + Duration::from_micros(16_667))
-            .as_secs_f32() /
-            SMOOTH_SCROLL_DURATION.as_secs_f32())
-        .min(1.0);
-        let eased = 1.0 - (1.0 - progress).powi(3);
-        let target = smooth_scroll.total * eased;
-        let step = target - smooth_scroll.applied;
-        smooth_scroll.applied = target;
-        let scroll_target = smooth_scroll.target;
-        let running = progress < 1.0;
-        if !running {
-            self.smooth_scroll = None;
-        }
-        match scroll_target {
-            SmoothScrollTarget::Viewport => {
-                let (pinch_zoom_result, scroll_results) = self.scroll_viewport_by_delta(step);
-                (pinch_zoom_result, scroll_results, running)
+        let Some(current) = scroll_tree.scroll_offset(scroll_id) else {
+            // The node has not been displayed yet (script scrolled during load): start once it
+            // is. See `smooth_scroll_step`.
+            self.smooth_scroll_started |= none_running;
+            self.smooth_scrolls.push(SmoothScroll {
+                target: SmoothScrollTarget::Node {
+                    pipeline_id,
+                    scroll_id,
+                    destination: requested,
+                    requested,
+                },
+                start: Instant::now(),
+                total: LayoutVector2D::zero(),
+                applied: LayoutVector2D::zero(),
+                velocity: LayoutVector2D::zero(),
+                scrolled: Some((pipeline_id, scroll_id)),
+                started: false,
+            });
+            return;
+        };
+        let destination = script_scroll_destination(scroll_tree, scroll_id, requested);
+        let mut smooth_scroll = match previous {
+            Some(previous) if previous.target.requested() == Some(requested) => {
+                self.smooth_scrolls.push(previous);
+                return;
             },
-            SmoothScrollTarget::NodeAt(point) => {
-                self.on_scroll_window_event(
-                    Scroll::Delta(step.cast_unit::<DevicePixel>().into()),
-                    point,
-                    ScrollType::InputEvents,
-                );
-                let (pinch_zoom_result, scroll_result) =
-                    self.process_pending_scroll_and_pinch_zoom_events();
-                (
-                    pinch_zoom_result,
-                    scroll_result.into_iter().collect(),
-                    running,
-                )
+            Some(previous) => previous,
+            None => SmoothScroll {
+                target: SmoothScrollTarget::Viewport,
+                start: Instant::now(),
+                total: LayoutVector2D::zero(),
+                applied: LayoutVector2D::zero(),
+                velocity: LayoutVector2D::zero(),
+                scrolled: Some((pipeline_id, scroll_id)),
+                started: true,
             },
+        };
+        smooth_scroll.started = true;
+        smooth_scroll.target = SmoothScrollTarget::Node {
+            pipeline_id,
+            scroll_id,
+            destination,
+            requested,
+        };
+        let total = destination - current;
+        if total.x.abs() < smallest_visible_increment &&
+            total.y.abs() < smallest_visible_increment &&
+            destination == requested
+        {
+            // Nothing to animate: go exactly there and report the end.
+            if self
+                .scroll_node_to(pipeline_id, scroll_id, destination)
+                .is_none()
+            {
+                self.send_scroll_positions_to_layout_for_pipeline(pipeline_id, scroll_id);
+            }
+            return;
         }
+        smooth_scroll.retarget_spring(current, destination);
+        self.smooth_scroll_started |= none_running;
+        self.smooth_scrolls.push(smooth_scroll);
+    }
+
+    /// Stop the smooth scroll that script started on a scroll node, when script scrolls it
+    /// instantly or the user scrolls it (as in Firefox and Chromium; a user scroll of another
+    /// node leaves it running).
+    pub(crate) fn cancel_script_smooth_scroll(
+        &mut self,
+        pipeline_id: PipelineId,
+        scroll_id: ExternalScrollId,
+    ) {
+        if let Some(index) = self
+            .smooth_scrolls
+            .iter()
+            .position(|smooth_scroll| smooth_scroll.target.is_node(pipeline_id, scroll_id))
+        {
+            let smooth_scroll = self.smooth_scrolls.remove(index);
+            self.report_smooth_scroll_end(&smooth_scroll);
+        }
+    }
+
+    /// Tell script that a smooth scroll ended before reaching its end (see
+    /// [`ScrollStateUpdate::smooth_scrolling`]), so it fires `scrollend`.
+    fn report_smooth_scroll_end(&self, smooth_scroll: &SmoothScroll) {
+        if let Some((pipeline_id, scroll_id)) = smooth_scroll.scrolled {
+            self.send_scroll_positions_to_layout_for_pipeline(pipeline_id, scroll_id);
+        }
+    }
+
+    /// Advance the smooth scrolls at a frame start: keyboard and mouse-wheel scrolls along an
+    /// ease-out curve, so the page moves at once and settles gently, script scrolls along
+    /// [`spring`]. The `bool` is whether any is still running.
+    pub(crate) fn smooth_scroll_step(&mut self) -> (PinchZoomResult, Vec<ScrollResult>, bool) {
+        let mut pinch_zoom_result = PinchZoomResult::DidNotPinchZoom;
+        let mut scroll_results = vec![];
+        let smallest_visible_increment = 1.0 / self.device_pixels_per_page_pixel().get();
+        for mut smooth_scroll in std::mem::take(&mut self.smooth_scrolls) {
+            if let SmoothScrollTarget::Node {
+                pipeline_id,
+                scroll_id,
+                destination,
+                requested,
+            } = smooth_scroll.target
+            {
+                let scroll_tree = self
+                    .pipelines
+                    .get(&pipeline_id)
+                    .map(|details| &details.scroll_tree);
+                let Some((scroll_tree, current)) = scroll_tree.and_then(|scroll_tree| {
+                    Some((scroll_tree, scroll_tree.scroll_offset(scroll_id)?))
+                }) else {
+                    // Not displayed yet: wait for a display list with the node, for a while.
+                    if !smooth_scroll.started &&
+                        smooth_scroll.start.elapsed() < STALE_SCROLL_TREE_WAIT
+                    {
+                        self.smooth_scrolls.push(smooth_scroll);
+                    }
+                    continue;
+                };
+                // The scroll range may have been out of date (script changed the content
+                // just before scrolling) or may have changed since.
+                let new_destination = script_scroll_destination(scroll_tree, scroll_id, requested);
+                if !smooth_scroll.started || new_destination != destination {
+                    smooth_scroll.started = true;
+                    smooth_scroll.target = SmoothScrollTarget::Node {
+                        pipeline_id,
+                        scroll_id,
+                        destination: new_destination,
+                        requested,
+                    };
+                    smooth_scroll.retarget_spring(current, new_destination);
+                }
+            }
+            let elapsed = sample_time(smooth_scroll.start);
+            let (applied, running) = match smooth_scroll.target {
+                SmoothScrollTarget::Node {
+                    destination,
+                    requested,
+                    ..
+                } => {
+                    let (remaining, velocity) =
+                        spring(smooth_scroll.total, smooth_scroll.velocity, elapsed);
+                    // Gecko's AxisPhysicsMSDModel::IsFinished, with APZ's threshold of one
+                    // pixel on screen.
+                    // Gives a destination outside the known scroll range a moment for a newer
+                    // display list to widen the range.
+                    let finished = remaining.x.abs() < smallest_visible_increment &&
+                        remaining.y.abs() < smallest_visible_increment &&
+                        velocity.x.abs() <= 2.0 * smallest_visible_increment &&
+                        velocity.y.abs() <= 2.0 * smallest_visible_increment &&
+                        (destination == requested || elapsed > STALE_SCROLL_RANGE_GRACE);
+                    match finished {
+                        true => (smooth_scroll.total, false),
+                        false => (smooth_scroll.total - remaining, true),
+                    }
+                },
+                _ => {
+                    let progress = (elapsed / SMOOTH_SCROLL_DURATION.as_secs_f32()).min(1.0);
+                    let eased = 1.0 - (1.0 - progress).powi(3);
+                    (smooth_scroll.total * eased, progress < 1.0)
+                },
+            };
+            let step = applied - smooth_scroll.applied;
+            smooth_scroll.applied = applied;
+            self.smooth_scroll_step_running = running;
+            let (step_pinch_zoom_result, step_scroll_results) = match smooth_scroll.target {
+                SmoothScrollTarget::Viewport => self.scroll_viewport_by_delta(step),
+                SmoothScrollTarget::NodeAt(point) => {
+                    self.on_scroll_window_event(
+                        Scroll::Delta(step.cast_unit::<DevicePixel>().into()),
+                        point,
+                        ScrollType::InputEvents,
+                    );
+                    let (pinch_zoom_result, scroll_result) =
+                        self.process_pending_scroll_and_pinch_zoom_events();
+                    (pinch_zoom_result, scroll_result.into_iter().collect())
+                },
+                SmoothScrollTarget::Node {
+                    pipeline_id,
+                    scroll_id,
+                    destination,
+                    ..
+                } => {
+                    let remaining = smooth_scroll.total - applied;
+                    let scroll_result =
+                        self.scroll_node_to(pipeline_id, scroll_id, destination - remaining);
+                    (PinchZoomResult::DidNotPinchZoom, scroll_result.into_iter().collect())
+                },
+            };
+            self.smooth_scroll_step_running = false;
+            if !running && step_scroll_results.is_empty() {
+                self.report_smooth_scroll_end(&smooth_scroll);
+            }
+            if step_pinch_zoom_result == PinchZoomResult::DidPinchZoom {
+                pinch_zoom_result = PinchZoomResult::DidPinchZoom;
+            }
+            if let Some(scroll_result) = step_scroll_results.last() {
+                smooth_scroll.scrolled = Some((
+                    scroll_result.hit_test_result.pipeline_id,
+                    scroll_result.external_scroll_id,
+                ));
+            }
+            scroll_results.extend(step_scroll_results);
+            if running {
+                self.smooth_scrolls.push(smooth_scroll);
+            }
+        }
+        let running = !self.smooth_scrolls.is_empty();
+        (pinch_zoom_result, scroll_results, running)
+    }
+
+    /// Scroll a node to `offset` for a script smooth scroll and tell script.
+    fn scroll_node_to(
+        &mut self,
+        pipeline_id: PipelineId,
+        scroll_id: ExternalScrollId,
+        offset: LayoutVector2D,
+    ) -> Option<ScrollResult> {
+        let offset = self
+            .pipelines
+            .get_mut(&pipeline_id)?
+            .scroll_tree
+            .set_scroll_offset_for_node_with_external_scroll_id(
+                scroll_id,
+                offset,
+                ScrollType::Script,
+            )?;
+        self.send_scroll_positions_to_layout_for_pipeline(pipeline_id, scroll_id);
+        Some(ScrollResult {
+            hit_test_result: PaintHitTestResult {
+                pipeline_id,
+                point_in_viewport: Default::default(),
+                external_scroll_id: scroll_id,
+            },
+            external_scroll_id: scroll_id,
+            offset,
+        })
     }
 
     /// Send [`PinchZoom`] update to the script's root pipeline.
@@ -1403,13 +1653,51 @@ pub struct UnknownWebView(pub WebViewId);
 /// `general.smoothScroll.{lines,pages,mouseWheel}.durationMaxMS`.
 const SMOOTH_SCROLL_DURATION: Duration = Duration::from_millis(150);
 
-/// What a smooth scroll moves. See [`WebViewRenderer::start_smooth_scroll`].
+/// The stiffness of the spring that script smooth scrolls follow: Firefox's
+/// `layout.css.scroll-snap.spring-constant` ("Tuning of the smooth scroll motion used by
+/// CSSOM-View scroll-behavior"), with its `layout.css.scroll-snap.damping-ratio` of 1.
+const SPRING_CONSTANT: f32 = 250.0;
+
+/// The time since `start` at which a smooth scroll is sampled, in seconds: one display frame
+/// ahead, so that the frame right after a scroll started already moves (its result is
+/// displayed about a frame later anyway).
+fn sample_time(start: Instant) -> f32 {
+    (start.elapsed() + Duration::from_micros(16_667)).as_secs_f32()
+}
+
+/// The distance still to go and the velocity, `seconds` into a script smooth scroll that had
+/// `total` to go and started at `velocity` (CSS pixels per second). This is the motion of
+/// Firefox's CSSOM-View smooth scrolls (Gecko's AxisPhysicsMSDModel, MPL-2.0): a unit mass on
+/// a critically damped spring pulling it to the destination, here in closed form where Gecko
+/// integrates it with RK4 at 120 Hz. Nine tenths of any distance are covered in 0.25 s; the
+/// rest settles, so a longer distance ends later: on a 2x display after 0.61 s for 100 pixels
+/// and 0.82 s for 2000.
+fn spring(total: LayoutVector2D, velocity: LayoutVector2D, seconds: f32) -> (LayoutVector2D, LayoutVector2D) {
+    let omega = SPRING_CONSTANT.sqrt();
+    let decay = (-omega * seconds).exp();
+    let b = total * omega - velocity;
+    (
+        (total + b * seconds) * decay,
+        (velocity + b * (omega * seconds)) * decay,
+    )
+}
+
+/// What a smooth scroll moves. See [`WebViewRenderer::start_smooth_scroll`] and
+/// [`WebViewRenderer::start_script_smooth_scroll`].
 #[derive(Clone, Copy)]
 pub(crate) enum SmoothScrollTarget {
     /// The viewport, as keyboard scrolling does (see [`WebViewRenderer::scroll_viewport_by_delta`]).
     Viewport,
     /// The scroll node at a point, as wheel scrolling does.
     NodeAt(DevicePoint),
+    /// A scroll node that script scrolls, the offset it scrolls it to, and the offset script
+    /// asked for (which may be out of the scroll range known here).
+    Node {
+        pipeline_id: PipelineId,
+        scroll_id: ExternalScrollId,
+        destination: LayoutVector2D,
+        requested: LayoutVector2D,
+    },
 }
 
 impl SmoothScrollTarget {
@@ -1419,6 +1707,42 @@ impl SmoothScrollTarget {
             (Self::Viewport, Self::Viewport) | (Self::NodeAt(_), Self::NodeAt(_))
         )
     }
+
+    fn is_node(&self, pipeline: PipelineId, node: ExternalScrollId) -> bool {
+        matches!(self, Self::Node { pipeline_id, scroll_id, .. }
+            if *pipeline_id == pipeline && *scroll_id == node)
+    }
+
+    /// The offset script asked for, for a script smooth scroll.
+    fn requested(&self) -> Option<LayoutVector2D> {
+        match self {
+            Self::Node { requested, .. } => Some(*requested),
+            _ => None,
+        }
+    }
+}
+
+/// How long a script smooth scroll to an offset outside the scroll range waits for a display
+/// list with a larger range before it ends. See [`WebViewRenderer::smooth_scroll_step`].
+const STALE_SCROLL_RANGE_GRACE: f32 = 0.1;
+
+/// How long a script smooth scroll of a scroll node that has not been displayed yet waits for
+/// a display list with it before it is dropped.
+const STALE_SCROLL_TREE_WAIT: Duration = Duration::from_secs(2);
+
+/// Where a script smooth scroll of `scroll_id` to `requested` goes. A viewport's offset script
+/// has already clamped with its newer layout; an element's is clamped here.
+fn script_scroll_destination(
+    scroll_tree: &ScrollTree,
+    scroll_id: ExternalScrollId,
+    requested: LayoutVector2D,
+) -> LayoutVector2D {
+    if scroll_id.is_root() {
+        return requested;
+    }
+    scroll_tree
+        .clamp_scroll_offset(scroll_id, requested)
+        .unwrap_or(requested)
 }
 
 /// See [`WebViewRenderer::start_smooth_scroll`].
@@ -1427,4 +1751,63 @@ struct SmoothScroll {
     start: Instant,
     total: LayoutVector2D,
     applied: LayoutVector2D,
+    /// The velocity a script smooth scroll started with. See [`spring`].
+    velocity: LayoutVector2D,
+    /// The scroll node it moved last, whose end script has to hear about.
+    scrolled: Option<(PipelineId, ExternalScrollId)>,
+    /// Whether it has started moving; a script smooth scroll of a node not displayed yet
+    /// waits for it.
+    started: bool,
+}
+
+impl SmoothScroll {
+    /// Restart a script smooth scroll from `current` towards `destination`, keeping the
+    /// velocity it has now.
+    fn retarget_spring(&mut self, current: LayoutVector2D, destination: LayoutVector2D) {
+        let velocity = spring(self.total, self.velocity, sample_time(self.start)).1;
+        self.total = destination - current;
+        // Gecko's ClampVelocityToMaximum (ScrollAnimationMSDPhysics.cpp): no faster than the
+        // spring could move from here, so the retargeted scroll does not overshoot.
+        let limit = self.total.abs() * SPRING_CONSTANT.sqrt();
+        self.velocity = LayoutVector2D::new(
+            velocity.x.clamp(-limit.x, limit.x),
+            velocity.y.clamp(-limit.y, limit.y),
+        );
+        self.start = Instant::now();
+        self.applied = LayoutVector2D::zero();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spring_settles_monotonically_and_takes_longer_for_longer_distances() {
+        let settle_time = |distance: f32| {
+            let total = LayoutVector2D::new(0.0, distance);
+            let mut previous = distance;
+            for millisecond in 0..3000 {
+                let (remaining, velocity) =
+                    spring(total, LayoutVector2D::zero(), millisecond as f32 / 1000.0);
+                assert!(remaining.y <= previous && remaining.y >= 0.0, "overshoot or reversal");
+                previous = remaining.y;
+                if remaining.y < 0.5 && velocity.y.abs() <= 1.0 {
+                    return millisecond;
+                }
+            }
+            panic!("did not settle");
+        };
+        let short = settle_time(100.0);
+        let long = settle_time(2000.0);
+        assert!((400..700).contains(&short), "{short}");
+        assert!(long > short && long < 1000, "{long}");
+    }
+
+    #[test]
+    fn spring_keeps_its_velocity_when_retargeted() {
+        let total = LayoutVector2D::new(0.0, 500.0);
+        let (_, velocity) = spring(total, LayoutVector2D::new(0.0, 800.0), 0.0);
+        assert_eq!(velocity.y, 800.0);
+    }
 }

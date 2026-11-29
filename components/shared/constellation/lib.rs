@@ -291,4 +291,10 @@ pub struct ScrollStateUpdate {
     /// A map containing the scroll offsets of the entire scroll tree. This is necessary,
     /// because scroll events can cause other nodes to scroll due to sticky positioning.
     pub offsets: FxHashMap<ExternalScrollId, LayoutVector2D>,
+    /// Whether `scrolled_node` is still in a smooth scroll that the renderer animates, so
+    /// script fires `scrollend` only once it ends.
+    pub smooth_scrolling: bool,
+    /// The last generation (see `PaintMessage::ScriptScrollNodeTo`) of the pipeline's script scrolls that the renderer
+    /// had seen when it sent this, so script can drop offsets from before its latest scroll.
+    pub script_scroll_generation: u64,
 }

@@ -18,7 +18,7 @@ use app_units::Au;
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use cssparser::match_ignore_ascii_case;
 use dom_struct::dom_struct;
-use euclid::Rect;
+use euclid::{Rect, Vector2D};
 use hashlink::LruCache;
 use html5ever::serialize::TraversalScope;
 use html5ever::serialize::TraversalScope::{ChildrenOnly, IncludeNode};
@@ -950,6 +950,10 @@ impl Element {
             ),
         };
 
+        // How far the smooth scrolls of inner scrolling boxes, which have not moved yet, will
+        // still move the target: outer boxes scroll to where it will be.
+        let mut pending_smooth_scroll = Vector2D::<f32, CSSPixel>::zero();
+
         // Step 1: For each ancestor element or viewport that establishes a scrolling box `scrolling
         // box`, in order of innermost to outermost scrolling box, run these substeps:
         let mut parent_scrolling_box = self.scrolling_box(ScrollContainerQueryFlags::empty());
@@ -966,7 +970,10 @@ impl Element {
             // determine the scroll-into-view position of `target` with `behavior` as the scroll
             // behavior, `block` as the block flow position, `inline` as the inline base direction
             // position and `scrolling box` as the scrolling box.
-            let target_rect = get_target_rect(cx);
+            let target_rect = get_target_rect(cx).translate(Vector2D::new(
+                Au::from_f32_px(-pending_smooth_scroll.x),
+                Au::from_f32_px(-pending_smooth_scroll.y),
+            ));
             let position =
                 scrolling_box.determine_scroll_into_view_position(cx, block, inline, target_rect);
 
@@ -986,6 +993,8 @@ impl Element {
                 //    Step 3: Perform a scroll of the viewport to `position`, with `root element`
                 //    as the associated element and `behavior` as the scroll behavior.
                 scrolling_box.scroll_to(cx, position, behavior);
+                pending_smooth_scroll +=
+                    (position - scrolling_box.scroll_position(cx)).cast_unit();
             }
 
             // Step 1.4: If `container` is not null and either `scrolling box` is a shadow-including

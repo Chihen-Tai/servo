@@ -450,7 +450,15 @@ impl Painter {
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn render(&mut self, time_profiler_channel: &ProfilerChan) {
         let refresh_driver = self.refresh_driver.clone();
+        // A repaint that an observer asks for while it is notified (a smooth scroll still
+        // running) is for the next frame start: this paint must not clear it, or the observer
+        // is not notified again until something else paints, e.g. a WebRender frame that
+        // visibly changed, which a smooth scroll's last sub-pixel steps do not produce.
+        let pending_repaint_reasons = self.needs_repaint.replace(RepaintReason::empty());
         let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
+        let repaint_reasons_for_next_frame = self.needs_repaint.get();
+        self.needs_repaint
+            .set(pending_repaint_reasons | repaint_reasons_for_next_frame);
 
         if let Err(error) = self.rendering_context.make_current() {
             error!("Failed to make the rendering context current: {error:?}");
@@ -480,7 +488,7 @@ impl Painter {
 
         // We've painted the default target, which means that from the embedder's perspective,
         // the scene no longer needs to be repainted.
-        self.needs_repaint.set(RepaintReason::empty());
+        self.needs_repaint.set(repaint_reasons_for_next_frame);
 
         if !notified_refresh_driver_observers {
             self.set_needs_repaint(RepaintReason::FrameStart);
@@ -1071,14 +1079,17 @@ impl Painter {
             return;
         };
 
-        let Some(offset) = pipeline_details
+        let offset = pipeline_details
             .scroll_tree
             .set_scroll_offset_for_node_with_external_scroll_id(
                 external_scroll_id,
                 offset,
                 ScrollType::Script,
-            )
-        else {
+            );
+        // An instant scroll from script ends a smooth one of the same node. This reports the
+        // offsets after the instant scroll.
+        webview_renderer.cancel_script_smooth_scroll(pipeline_id, external_scroll_id);
+        let Some(offset) = offset else {
             // The renderer should be fully up-to-date with script at this point and script
             // should never try to scroll to an invalid location.
             warn!("Could not scroll node with id: {external_scroll_id:?}");
@@ -1115,8 +1126,41 @@ impl Painter {
         self.start_smooth_scrolls();
     }
 
+    pub(crate) fn script_scroll_node_to(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: WebRenderPipelineId,
+        destination: LayoutVector2D,
+        external_scroll_id: webrender_api::ExternalScrollId,
+        smooth: bool,
+        generation: u64,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        // Also before the pipeline's first display list, or its reports would all look old.
+        webview_renderer
+            .ensure_pipeline_details(pipeline_id.into())
+            .script_scroll_generation = generation;
+        if !smooth {
+            return self.scroll_node_by_delta(
+                webview_id,
+                pipeline_id,
+                destination,
+                external_scroll_id,
+            );
+        }
+        webview_renderer.start_script_smooth_scroll(
+            pipeline_id.into(),
+            external_scroll_id,
+            destination,
+        );
+        self.start_smooth_scrolls();
+    }
+
     /// Drive the smooth scrolls that just started (see
-    /// [`WebViewRenderer::start_smooth_scroll`]) at each frame start until they end.
+    /// [`WebViewRenderer::start_smooth_scroll`] and
+    /// [`WebViewRenderer::start_script_smooth_scroll`]) at each frame start until they end.
     fn start_smooth_scrolls(&mut self) {
         let started: Vec<_> = self
             .webview_renderers

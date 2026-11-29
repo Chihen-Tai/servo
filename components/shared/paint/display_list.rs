@@ -710,6 +710,22 @@ impl ScrollTree {
         }))
     }
 
+    /// The offset nearest to `offset` that the node with the given [`ExternalScrollId`] can
+    /// scroll to, or `None` if that node cannot be found in the tree.
+    pub fn clamp_scroll_offset(
+        &self,
+        id: ExternalScrollId,
+        offset: LayoutVector2D,
+    ) -> Option<LayoutVector2D> {
+        self.nodes.iter().find_map(|node| match node.info {
+            SpatialTreeNodeInfo::Scroll(ref info) if info.external_id == id => {
+                let (min, max) = info.scroll_range();
+                Some(offset.max(min).min(max))
+            },
+            _ => None,
+        })
+    }
+
     /// Get the scroll offset for the given [`ExternalScrollId`] or `None` if that node cannot
     /// be found in the tree.
     pub fn scroll_offset(&self, id: ExternalScrollId) -> Option<LayoutVector2D> {

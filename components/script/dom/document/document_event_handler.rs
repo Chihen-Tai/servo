@@ -205,11 +205,17 @@ pub(crate) struct DocumentEventHandler {
     #[no_trace]
     pending_input_events: DomRefCell<Vec<ConstellationInputEvent>>,
     /// Scroll offsets from the renderer that arrived while input events were pending, and the
-    /// nodes they scrolled. See [`Self::set_scroll_states_from_renderer`].
+    /// nodes they scrolled with whether each is still smooth scrolling. See
+    /// [`Self::set_scroll_states_from_renderer`].
     #[no_trace]
     #[ignore_malloc_size_of = "Plain data"]
-    deferred_scroll_states:
-        DomRefCell<Option<(FxHashMap<ExternalScrollId, LayoutVector2D>, Vec<ExternalScrollId>)>>,
+    #[allow(clippy::type_complexity)]
+    deferred_scroll_states: DomRefCell<
+        Option<(
+            FxHashMap<ExternalScrollId, LayoutVector2D>,
+            Vec<(ExternalScrollId, bool)>,
+        )>,
+    >,
     /// The index of the last mouse move event in the pending input events queue.
     mouse_move_event_index: DomRefCell<Option<usize>>,
     /// The [`InputEventId`]s of mousemove events that have been coalesced.
@@ -351,27 +357,45 @@ impl DocumentEventHandler {
     /// must still find its target in the page as it was when it happened. In Gecko, content
     /// gets input and APZ's scroll offsets in order for the same reason.
     pub(crate) fn set_scroll_states_from_renderer(&self, scroll_states: ScrollStateUpdate) {
+        // Offsets from before the renderer saw script's latest smooth scroll or the instant
+        // scroll that ended one would undo it here; newer ones follow.
+        if scroll_states.script_scroll_generation < self.window.Document().script_scroll_generation()
+        {
+            return;
+        }
+        let scrolled_node = (scroll_states.scrolled_node, scroll_states.smooth_scrolling);
         if !self.has_pending_input_events() {
-            return self.apply_scroll_states(scroll_states.offsets, &[scroll_states.scrolled_node]);
+            return self.apply_scroll_states(scroll_states.offsets, &[scrolled_node]);
         }
         let mut deferred = self.deferred_scroll_states.borrow_mut();
         let (offsets, scrolled_nodes) = deferred.get_or_insert_default();
         *offsets = scroll_states.offsets;
-        if !scrolled_nodes.contains(&scroll_states.scrolled_node) {
-            scrolled_nodes.push(scroll_states.scrolled_node);
+        match scrolled_nodes
+            .iter_mut()
+            .find(|(node, _)| *node == scrolled_node.0)
+        {
+            Some(existing) => *existing = scrolled_node,
+            None => scrolled_nodes.push(scrolled_node),
         }
     }
 
     fn apply_scroll_states(
         &self,
         offsets: FxHashMap<ExternalScrollId, LayoutVector2D>,
-        scrolled_nodes: &[ExternalScrollId],
+        scrolled_nodes: &[(ExternalScrollId, bool)],
     ) {
+        let moved: Vec<_> = {
+            let layout = self.window.layout();
+            scrolled_nodes
+                .iter()
+                .map(|(node, _)| layout.scroll_offset(*node) != offsets.get(node).copied())
+                .collect()
+        };
         self.window
             .layout_mut()
             .set_scroll_offsets_from_renderer(&offsets);
-        for scrolled_node in scrolled_nodes {
-            self.handle_embedder_scroll_event(*scrolled_node);
+        for ((scrolled_node, smooth_scrolling), moved) in scrolled_nodes.iter().zip(moved) {
+            self.handle_embedder_scroll_event(*scrolled_node, *smooth_scrolling, moved);
         }
     }
 
@@ -2330,11 +2354,20 @@ impl DocumentEventHandler {
 
     /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
     #[expect(unsafe_code)]
-    pub(crate) fn handle_embedder_scroll_event(&self, scrolled_node: ExternalScrollId) {
+    /// `moved` is whether the renderer changed the node's offset; `smooth_scrolling` whether
+    /// it is still animating it (see [`Document::set_smooth_scrolling`]).
+    pub(crate) fn handle_embedder_scroll_event(
+        &self,
+        scrolled_node: ExternalScrollId,
+        smooth_scrolling: bool,
+        moved: bool,
+    ) {
         // If it is a viewport scroll.
         let document = self.window.Document();
         if scrolled_node.is_root() {
-            document.handle_viewport_scroll_event();
+            if document.set_smooth_scrolling(document.upcast(), smooth_scrolling, moved) {
+                document.handle_viewport_scroll_event();
+            }
         } else {
             // Otherwise, check whether it is for a relevant element within the document. For a `::before` or `::after`
             // pseudo element we follow Gecko or Chromium's behavior to ensure that the event reaches the originating
@@ -2350,7 +2383,9 @@ impl DocumentEventHandler {
                 return;
             };
 
-            element.handle_scroll_event();
+            if document.set_smooth_scrolling(element.upcast(), smooth_scrolling, moved) {
+                element.handle_scroll_event();
+            }
         }
     }
 

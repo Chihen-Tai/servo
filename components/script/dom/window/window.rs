@@ -2747,7 +2747,11 @@ impl Window {
         // Step 10: If position is the same as the viewport’s current scroll position, and
         // the viewport does not have an ongoing smooth scroll, abort these steps.
         let scroll_offset = self.scroll_offset(cx);
-        if x == scroll_offset.x && y == scroll_offset.y {
+        let document = self.Document();
+        if x == scroll_offset.x &&
+            y == scroll_offset.y &&
+            !document.is_smooth_scrolling(document.upcast())
+        {
             return;
         }
 
@@ -2772,21 +2776,21 @@ impl Window {
         x: f32,
         y: f32,
         scroll_id: ExternalScrollId,
-        _behavior: ScrollBehavior,
+        behavior: ScrollBehavior,
         element: Option<&Element>,
     ) {
-        // Step 1. Abort any ongoing smooth scroll for box.
-        // TODO: Implement this when we have smooth scrolling.
+        let document = self.Document();
+        let scrolling_box: DomRoot<EventTarget> = match element {
+            Some(element) if !scroll_id.is_root() => DomRoot::from_ref(element.upcast()),
+            _ => DomRoot::from_ref(document.upcast()),
+        };
 
+        // Step 1. Abort any ongoing smooth scroll for box.
         // Step 2. Resolve all pending scroll Promises whose scroll container is box with
         // an interrupted scroll result.
-        // TODO: Implement this when we have smooth scrolling.
-
+        // TODO: Implement the scroll promises.
         // Step 3. Let scrollPromise be a new Promise.
-        // TODO: Implement this when we have smooth scrolling.
-
         // Step 4. Return scrollPromise, and run the remaining steps in parallel.
-        // TODO: Implement this when we have smooth scrolling.
 
         // Step 5. If the user agent honors the scroll-behavior property and one of the
         // following is true:
@@ -2796,8 +2800,45 @@ impl Window {
         // then perform a smooth scroll of box to position; otherwise, perform an instant
         // scroll of box to position.
         //
-        // TODO(mrobinson, #18709): Add smooth scrolling support to WebRender so that we
-        // can properly process ScrollBehavior here.
+        // The viewport's element is the root element, whose scroll-behavior applies to it.
+        // `Paint` animates a smooth scroll, the way it animates keyboard and wheel scrolling,
+        // and reports the offsets as it goes, so `scroll` events fire during it and `scrollend`
+        // once it ends (or is interrupted). A new smooth scroll retargets it; an instant scroll
+        // ends it (Step 1).
+        // TODO: Make smooth scrolls instant when the user prefers reduced motion, once Servo
+        // supports `prefers-reduced-motion`.
+        let smooth = match behavior {
+            ScrollBehavior::Smooth => true,
+            ScrollBehavior::Instant => false,
+            ScrollBehavior::Auto => element
+                .map(DomRoot::from_ref)
+                .or_else(|| document.GetDocumentElement())
+                .and_then(|element| element.style(cx))
+                .is_some_and(|style| {
+                    *style.get_box().get_scroll_behavior() ==
+                        style::computed_values::scroll_behavior::T::Smooth
+                }),
+        };
+        let was_smooth_scrolling = document.is_smooth_scrolling(&scrolling_box);
+        let current_offset = self.layout.borrow().scroll_offset(scroll_id);
+        if smooth && let Some(current_offset) = current_offset {
+            // Step 10 of scroll() on window, also for elements here.
+            if !was_smooth_scrolling && current_offset == Vector2D::new(x, y) {
+                return;
+            }
+            document.set_smooth_scrolling(&scrolling_box, true, false);
+            self.paint_api().script_scroll_node_to(
+                self.webview_id(),
+                self.pipeline_id().into(),
+                Vector2D::new(x, y),
+                scroll_id,
+                true,
+                document.next_script_scroll_generation(),
+            );
+            return;
+        }
+
+        let smooth_scroll_moved = document.set_smooth_scrolling(&scrolling_box, false, false);
         let (reflow_phases_run, _) = self.reflow(
             cx,
             ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
@@ -2806,23 +2847,36 @@ impl Window {
             self.paint_api()
                 .generate_frame(vec![self.webview_id().into()]);
         }
+        let updated = reflow_phases_run.contains(ReflowPhasesRun::UpdatedScrollNodeOffset);
+        if was_smooth_scrolling {
+            // Stop the renderer's smooth scroll here (it may be ahead of script), and drop the
+            // offsets it reported before it saw this.
+            self.paint_api().script_scroll_node_to(
+                self.webview_id(),
+                self.pipeline_id().into(),
+                Vector2D::new(x, y),
+                scroll_id,
+                false,
+                document.next_script_scroll_generation(),
+            );
+        }
 
         // Step 6. Wait until either the position has finished updating, or scrollPromise
         // has been resolved.
-        // TODO: Implement this when we have smooth scrolling.
 
         // Step 7. If scrollPromise is still in the pending state:
         // Step 7.1. If the scroll position changed as a result of this call, emit the
         // scrollend event.
-        if reflow_phases_run.contains(ReflowPhasesRun::UpdatedScrollNodeOffset) {
+        // An interrupted smooth scroll also gets its scrollend.
+        if updated || smooth_scroll_moved {
             match element {
                 Some(element) if !scroll_id.is_root() => element.handle_scroll_event(),
-                _ => self.Document().handle_viewport_scroll_event(),
+                _ => document.handle_viewport_scroll_event(),
             };
         }
 
         // Step 7.2. Resolve scrollPromise with a non-interrupted scroll result.
-        // TODO: Implement this when we have smooth scrolling.
+        // TODO: Implement the scroll promises.
     }
 
     pub(crate) fn device_pixel_ratio(&self) -> Scale<f32, CSSPixel, DevicePixel> {

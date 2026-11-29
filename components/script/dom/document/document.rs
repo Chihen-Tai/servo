@@ -398,6 +398,15 @@ struct PendingScrollEvent {
     event: Atom,
 }
 
+/// See [`Document::set_smooth_scrolling`].
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct SmoothScrollingBox {
+    target: Dom<EventTarget>,
+    /// Whether the smooth scroll has moved it yet.
+    moved: bool,
+}
+
 impl PendingScrollEvent {
     fn equivalent(&self, target: &EventTarget, event: &Atom) -> bool {
         &*self.target == target && self.event == *event
@@ -731,6 +740,13 @@ pub(crate) struct Document {
     /// > Each Document has an associated list of pending scroll events, which stores
     /// > pairs of (EventTarget, DOMString), initially empty.
     pending_scroll_events: DomRefCell<Vec<PendingScrollEvent>>,
+    /// The scrolling boxes of this document (the document itself for the viewport) with an
+    /// ongoing smooth scroll: one script started, or one the renderer reports it animates.
+    /// They get `scrollend` when it ends, not after each step.
+    smooth_scrolling_boxes: DomRefCell<Vec<SmoothScrollingBox>>,
+    /// Grows with each scroll that script asks the renderer to animate or to end, so offsets
+    /// the renderer reported before it saw that scroll can be told apart and dropped.
+    script_scroll_generation: Cell<u64>,
     /// Other reasons that a rendering update might be required for this [`Document`].
     rendering_update_reasons: Cell<RenderingUpdateReason>,
     /// Whether or not this [`Document`] is waiting on canvas image updates. If it is
@@ -1808,15 +1824,21 @@ impl Document {
             .collect();
 
         for target in boxes_that_were_scrolled.into_iter() {
+            // A box whose smooth scroll is still running has not finished scrolling yet.
+            if self.is_smooth_scrolling(&target) {
+                continue;
+            }
+
             // Step 1.1: If box belongs to a viewport, let doc be the viewport’s associated
             // Document and target be the viewport. If box belongs to a VisualViewport,
             // let doc be the VisualViewport’s associated document and target be the
             // VisualViewport. Otherwise, box belongs to an element and let doc be the
             // element’s node document and target be the element.
-            let Some(element) = target.downcast::<Element>() else {
-                continue;
+            let document = match target.downcast::<Element>() {
+                Some(element) => element.owner_document(),
+                None if target.is::<Document>() => DomRoot::from_ref(self),
+                None => continue,
             };
-            let document = element.owner_document();
 
             // Step 1.2: If box belongs to a snap container, snapcontainer, run the
             // update scrollsnapchange targets steps for snapcontainer.
@@ -1844,9 +1866,15 @@ impl Document {
         // the order they were added to the list, run these substeps:
         rooted_vec!(let pending_scroll_events <- self.pending_scroll_events.take().into_iter());
         for pending_event in pending_scroll_events.iter() {
+            // A listener for an earlier event may have started another smooth scroll of the
+            // box: it has not finished scrolling, and gets `scrollend` when that one ends.
+            let event = pending_event.event.clone();
+            if &*event == "scrollend" && self.is_smooth_scrolling(&pending_event.target) {
+                continue;
+            }
+
             // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
             // fire an event named type that bubbles at target.
-            let event = pending_event.event.clone();
             if pending_event.target.is::<Document>() {
                 pending_event.target.fire_bubbling_event(cx, event);
             }
@@ -1911,6 +1939,56 @@ impl Document {
                 target: Dom::from_ref(event_target),
                 event: "scroll".into(),
             });
+    }
+
+    /// See [`Self::script_scroll_generation`].
+    pub(crate) fn next_script_scroll_generation(&self) -> u64 {
+        self.script_scroll_generation
+            .set(self.script_scroll_generation.get() + 1);
+        self.script_scroll_generation.get()
+    }
+
+    /// The generation of the latest scroll script asked the renderer to animate or end.
+    pub(crate) fn script_scroll_generation(&self) -> u64 {
+        self.script_scroll_generation.get()
+    }
+
+    /// Whether `scrolling_box` (an element, or this document for the viewport) has an ongoing
+    /// smooth scroll. See [`Self::set_smooth_scrolling`].
+    pub(crate) fn is_smooth_scrolling(&self, scrolling_box: &EventTarget) -> bool {
+        self.smooth_scrolling_boxes
+            .borrow()
+            .iter()
+            .any(|existing| &*existing.target == scrolling_box)
+    }
+
+    /// Record whether `scrolling_box` has an ongoing smooth scroll, which delays its
+    /// `scrollend` until it ends, and whether it just `moved`. Returns whether it has to
+    /// handle a scroll: it moved, or a smooth scroll that moved it ended (for its
+    /// `scrollend`). A smooth scroll that ends without having moved anything fires nothing.
+    pub(crate) fn set_smooth_scrolling(
+        &self,
+        scrolling_box: &EventTarget,
+        smooth_scrolling: bool,
+        moved: bool,
+    ) -> bool {
+        let mut boxes = self.smooth_scrolling_boxes.borrow_mut();
+        let index = boxes
+            .iter()
+            .position(|existing| &*existing.target == scrolling_box);
+        let moved_before = index.is_some_and(|index| boxes[index].moved);
+        match (index, smooth_scrolling) {
+            (None, true) => boxes.push(SmoothScrollingBox {
+                target: Dom::from_ref(scrolling_box),
+                moved,
+            }),
+            (Some(index), true) => boxes[index].moved |= moved,
+            (Some(index), false) => {
+                boxes.swap_remove(index);
+            },
+            (None, false) => {},
+        }
+        moved || (moved_before && !smooth_scrolling)
     }
 
     /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
@@ -4495,6 +4573,8 @@ impl Document {
             container_first_render_times: DomRefCell::new(Default::default()),
             adopted_stylesheets: Default::default(),
             pending_scroll_events: Default::default(),
+            smooth_scrolling_boxes: Default::default(),
+            script_scroll_generation: Cell::new(0),
             rendering_update_reasons: Default::default(),
             waiting_on_canvas_image_updates: Cell::new(false),
             root_removal_noted: Cell::new(true),

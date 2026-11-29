@@ -253,7 +253,7 @@ impl ScrollingBox {
 
         let size = self.size(cx);
         let current_scroll_position = self.scroll_position(cx);
-        Vector2D::new(
+        let position = Vector2D::new(
             Self::calculate_scroll_position_one_axis(
                 x_scroll_axis_state,
                 adjusted_element_top_left.x,
@@ -270,7 +270,15 @@ impl ScrollingBox {
                 current_scroll_position.y,
                 y_flipped,
             ),
-        )
+        );
+        // The position of a box that is smooth scrolling can be between device pixels, the
+        // target's box is snapped to them above: snap the result too, so that a repeated
+        // scrollIntoView does not retarget the smooth scroll by a fraction of a pixel.
+        let node = self.node();
+        if node.owner_doc().is_smooth_scrolling(node.upcast()) {
+            return (position * device_pixel_ratio).round() / device_pixel_ratio;
+        }
+        position
     }
 
     /// Step 10 from <https://drafts.csswg.org/cssom-view/#determine-the-scroll-into-view-position>.

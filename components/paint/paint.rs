@@ -485,6 +485,25 @@ impl Paint {
                     );
                 }
             },
+            PaintMessage::ScriptScrollNodeTo(
+                webview_id,
+                pipeline_id,
+                destination,
+                external_scroll_id,
+                smooth,
+                generation,
+            ) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.script_scroll_node_to(
+                        webview_id,
+                        pipeline_id,
+                        destination,
+                        external_scroll_id,
+                        smooth,
+                        generation,
+                    );
+                }
+            },
             PaintMessage::ScrollViewportByDelta(webview_id, delta) => {
                 if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
                     painter.scroll_viewport_by_delta(webview_id, delta);

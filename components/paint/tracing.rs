@@ -41,6 +41,7 @@ mod from_constellation {
                 Self::SendInitialTransaction(..) => target!("SendInitialTransaction"),
                 Self::ScrollNodeByDelta(..) => target!("ScrollNodeByDelta"),
                 Self::ScrollViewportByDelta(..) => target!("ScrollViewportByDelta"),
+                Self::ScriptScrollNodeTo(..) => target!("ScriptScrollNodeTo"),
                 Self::UpdateEpoch { .. } => target!("UpdateEpoch"),
                 Self::SendDisplayList { .. } => target!("SendDisplayList"),
                 Self::GenerateFrame { .. } => target!("GenerateFrame"),

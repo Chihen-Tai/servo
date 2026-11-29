@@ -118,6 +118,18 @@ pub enum PaintMessage {
     /// in the pinch zoom viewport if possible and the remaining delta will be used
     /// to scroll the root layer.
     ScrollViewportByDelta(WebViewId, LayoutVector2D),
+    /// Scroll the given node ([`ExternalScrollId`]) to the given offset for script: smoothly
+    /// (`true`, a script or `scroll-behavior: smooth` scroll), or instantly, ending a smooth
+    /// one. The number is the pipeline's script scroll generation, which grows with each
+    /// such scroll; `Paint` sends the latest it has seen with the scroll offsets it reports.
+    ScriptScrollNodeTo(
+        WebViewId,
+        WebRenderPipelineId,
+        LayoutVector2D,
+        ExternalScrollId,
+        bool,
+        u64,
+    ),
     /// Update the rendering epoch of the given `Pipeline`.
     UpdateEpoch {
         /// The [`WebViewId`] that this display list belongs to.
@@ -281,6 +293,29 @@ impl CrossProcessPaintApi {
             pipeline_id,
             delta,
             scroll_id,
+        )) {
+            warn!("Error scrolling node: {error}");
+        }
+    }
+
+    /// See [`PaintMessage::ScriptScrollNodeTo`]. `Paint` animates a smooth scroll and
+    /// reports the offsets to script as it goes.
+    pub fn script_scroll_node_to(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: WebRenderPipelineId,
+        destination: LayoutVector2D,
+        scroll_id: ExternalScrollId,
+        smooth: bool,
+        generation: u64,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::ScriptScrollNodeTo(
+            webview_id,
+            pipeline_id,
+            destination,
+            scroll_id,
+            smooth,
+            generation,
         )) {
             warn!("Error scrolling node: {error}");
         }

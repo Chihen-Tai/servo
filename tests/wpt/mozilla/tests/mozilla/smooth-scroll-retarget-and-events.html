@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Smooth scrolls report intermediate positions, retarget without jumping, and fire one scrollend</title>
+<link rel="help" href="https://drafts.csswg.org/cssom-view/#perform-a-scroll">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  #box { overflow: auto; width: 200px; height: 200px; scroll-behavior: smooth }
+  #content { height: 10000px }
+</style>
+<div id="box"><div id="content"></div></div>
+<script>
+const box = document.getElementById("box");
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+
+// Record box.scrollTop each frame and the scroll and scrollend events, until 30 frames pass
+// without movement.
+async function record(start) {
+  const r = {positions: [], scrolls: 0, ends: 0};
+  const onScroll = () => r.scrolls++;
+  const onEnd = () => r.ends++;
+  box.addEventListener("scroll", onScroll);
+  box.addEventListener("scrollend", onEnd);
+  const started = start();
+  let still = 0;
+  for (let i = 0; i < 600 && still < 30; i++) {
+    await frame();
+    const last = r.positions[r.positions.length - 1];
+    r.positions.push(box.scrollTop);
+    still = box.scrollTop === last ? still + 1 : 0;
+  }
+  await started;
+  box.removeEventListener("scroll", onScroll);
+  box.removeEventListener("scrollend", onEnd);
+  return r;
+}
+
+async function reset() {
+  box.scrollTo({top: 0, behavior: "instant"});
+  await frame();
+  await frame();
+}
+
+promise_test(async () => {
+  await reset();
+  const r = await record(() => { box.scrollTop = 3000; });
+  assert_equals(box.scrollTop, 3000, "ends at the target");
+  const intermediate = r.positions.filter(p => p > 0 && p < 3000);
+  assert_greater_than(intermediate.length, 3, "scrollTop reports intermediate positions");
+  for (let i = 1; i < r.positions.length; i++)
+    assert_greater_than_equal(r.positions[i], r.positions[i - 1], "moves monotonically");
+  assert_greater_than(r.scrolls, 1, "scroll events fire during the animation");
+  assert_equals(r.ends, 1, "one scrollend");
+}, "scroll-behavior: smooth animates a scrollTop change");
+
+promise_test(async () => {
+  await reset();
+  const r = await record(async () => {
+    box.scrollTo({top: 5000, behavior: "smooth"});
+    while (box.scrollTop < 1000)
+      await frame();
+    box.scrollTo({top: 200, behavior: "smooth"});
+  });
+  assert_equals(box.scrollTop, 200, "ends at the new target");
+  const peak = r.positions.indexOf(Math.max(...r.positions));
+  for (let i = peak + 1; i < r.positions.length; i++)
+    assert_less_than_equal(r.positions[i], r.positions[i - 1], "turns back without jumping ahead");
+  const steps = r.positions.slice(1).map((p, i) => Math.abs(p - r.positions[i]));
+  assert_less_than(Math.max(...steps), 2500, "no jump");
+  assert_equals(r.ends, 1, "one scrollend for both");
+}, "A second smooth scroll retargets the running one");
+
+promise_test(async () => {
+  await reset();
+  const r = await record(async () => {
+    box.scrollTo({top: 5000, behavior: "smooth"});
+    while (box.scrollTop < 500)
+      await frame();
+    box.scrollTo({top: 100, behavior: "instant"});
+    assert_equals(box.scrollTop, 100, "an instant scroll applies at once");
+  });
+  assert_equals(box.scrollTop, 100, "the smooth scroll does not resume");
+  assert_equals(r.ends, 1, "one scrollend");
+}, "An instant scroll cancels a smooth scroll");
+
+promise_test(async () => {
+  await reset();
+  box.scrollTo({top: 300, behavior: "instant"});
+  await frame();
+  await frame();
+  const r = await record(() => box.scrollTo({top: 300, behavior: "smooth"}));
+  assert_equals(box.scrollTop, 300);
+  assert_equals(r.scrolls, 0, "no scroll event");
+  assert_equals(r.ends, 0, "no scrollend");
+}, "A smooth scroll to the current position fires nothing");
+</script>

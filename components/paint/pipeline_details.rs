@@ -83,6 +83,9 @@ pub(crate) struct PipelineDetails {
     /// Note: This does not manage animations and transitions from CSS or for user input
     /// interaction.
     pub animations: PipelineAnimations,
+    /// The generation of the latest script scroll of this pipeline (see
+    /// `PaintMessage::ScriptScrollNodeTo`), reported back to script with scroll offsets.
+    pub script_scroll_generation: u64,
 }
 
 impl PipelineDetails {
@@ -116,6 +119,7 @@ impl PipelineDetails {
             exited: PipelineExitSource::empty(),
             display_list_epoch: None,
             animations: Default::default(),
+            script_scroll_generation: 0,
         }
     }
 
