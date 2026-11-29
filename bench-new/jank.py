@@ -61,6 +61,11 @@ LOCAL_PAGE = b"""<!doctype html><meta charset=utf-8><title>local</title>
     b"<p style='margin:0;padding:8px;background:hsl(%d,60%%,85%%)'>Paragraph %d: the quick brown fox jumps over "
     b"the lazy dog. \xe5\xbf\xab\xe9\x80\x9f\xe7\x9a\x84\xe7\x8b\x90\xe7\x8b\xb8\xe8\xb7\xb3\xe9\x81\x8e"
     b"\xe6\x87\xb6\xe7\x8b\x97\xe3\x80\x82</p>" % (i * 7 % 360, i) for i in range(400))
+# A page whose script is busy most of the time, like a heavy site starting up: 150 ms tasks every 200 ms.
+BUSY_SCRIPT = b"""<script>setInterval(() => { const t = performance.now(); while (performance.now() - t < 150); }, 200);
+</script>"""
+NONPASSIVE_SCRIPT = b"<script>addEventListener('wheel', (e) => { if (location.hash == '#prevent') e.preventDefault(); }," \
+    b" {passive: false});</script>"
 
 PROBE = r"""
 if (!window.__jk) {
@@ -84,9 +89,10 @@ if (!window.__jk) {
     box.id = '__jkbox';
     box.style.cssText = 'all:initial;position:fixed;left:8px;top:200px;z-index:2147483647;background:#fff;' +
       'padding:4px;border:2px solid #000;display:flex;gap:6px';
-    box.innerHTML = '<button id=__jkb style="all:initial;width:60px;height:30px;background:#88f">b</button>' +
-      '<input id=__jki style="all:initial;width:120px;height:30px;border:1px solid #000;background:#fff;color:#000">' +
-      '<div id=__jkh style="all:initial;display:block;width:60px;height:30px;background:#ccc"></div>';
+    const mk = (tag, id, css) => { const e = document.createElement(tag); e.id = id; e.style.cssText = 'all:initial;' + css; box.append(e); return e; };
+    mk('button', '__jkb', 'width:60px;height:30px;background:#88f').textContent = 'b';
+    mk('input', '__jki', 'width:120px;height:30px;border:1px solid #000;background:#fff;color:#000');
+    mk('div', '__jkh', 'display:block;width:60px;height:30px;background:#ccc');
     const st = document.createElement('style');
     st.textContent = '#__jkh:hover{background:#f00 !important}';
     document.documentElement.append(st, box);
@@ -103,7 +109,7 @@ NAV = r"""
 const n = performance.getEntriesByType('navigation')[0] || {};
 const p = Object.fromEntries(performance.getEntriesByType('paint').map(e => [e.name, e.startTime]));
 return {ttfb: n.responseStart, dcl: n.domContentLoadedEventEnd, load: n.loadEventEnd || n.loadEventStart,
-        fp: p['first-paint'], fcp: p['first-contentful-paint'], origin: performance.timeOrigin,
+        fp: p['first-paint'], fcp: p['first-contentful-paint'], origin: Date.now() - performance.now(),
         href: location.href, rect: [screenX, screenY, outerWidth, outerHeight, innerWidth, innerHeight]};
 """
 LCP = r"""
@@ -130,7 +136,8 @@ class Server(http.server.ThreadingHTTPServer):
                 s.send_response(200)
                 s.send_header("Content-Type", "text/html; charset=utf-8")
                 s.end_headers()
-                s.wfile.write(LOCAL_PAGE)
+                s.wfile.write(LOCAL_PAGE + (BUSY_SCRIPT if "busy" in s.path else b"") +
+                              (NONPASSIVE_SCRIPT if "nonpassive" in s.path else b""))
 
             def log_message(s, *a):
                 pass
@@ -158,8 +165,13 @@ class Ferrate:
         shutil.copytree(warm, self.prof, dirs_exist_ok=True)
         self.log = Path(self.prof, "jank.log")
         port = PORT
+        for p in psutil.process_iter(["cmdline"]):  # left behind by an interrupted run of this harness
+            cmd = p.info["cmdline"] or []
+            if f"--webdriver={port}" in cmd and any("jank-fe-" in c for c in cmd):
+                p.kill()
         self.proc = launch_bundle(SHELL, ["--config-dir", self.prof, f"--webdriver={port}",
-                                          f"--window-size={W}x{H}", "about:blank"],
+                                          f"--window-size={W}x{H}",
+                                          *os.environ.get("FERRATE_EXTRA_ARGS", "").split(), "about:blank"],
                                   env=[f"FERRATE_JANK_LOG={self.log}"])
         self.d = wd.WebDriver(f"http://127.0.0.1:{port}", timeout=60)
         self.d.timeouts(45000)
@@ -195,9 +207,13 @@ class Ferrate:
     def mainlog(self):
         """[(kind, end_epoch_ms, dur_ms, ...)] from FERRATE_JANK_LOG."""
         out = []
-        for line in self.log.read_text().splitlines() if self.log.exists() else []:
-            k, *v = line.split()
-            out.append((k, *map(float, v)))
+        for f in (self.log, Path(str(self.log) + ".paint")):
+            for line in f.read_text().splitlines() if f.exists() else []:
+                k, *v = line.split()
+                try:
+                    out.append((k, *map(float, v)))
+                except ValueError:
+                    pass
         return out
 
     def quit(self):
@@ -415,7 +431,25 @@ def phase_scroll(b, rect):
         ins = [r[1] for r in b.mainlog() if r[0] == "I" and r[1] >= t0]
         if ins and first:
             out["in_first_scroll"] = round(min(first) - ins[0], 1)
-        out["present"] = intervals([p for p in ps if t0 <= p <= t_fling + 300])
+        # Presents while wheel input is arriving (the two gestures, not the pause between them).
+        wins = [(t0, t_slow), (t1, t_fling)]
+        gaps = []
+        for a, z in wins:
+            w_in = [i for i in ins if a <= i <= z]
+            w_ps = [p for p in ps if w_in and w_in[0] <= p <= w_in[-1] + 50]
+            gaps += list(np.diff(w_ps))
+            if w_in and w_ps:
+                out.setdefault("in_present", []).append(round(w_ps[0] - w_in[0], 1))
+            # Paint applying a scroll offset (diagnostic builds), then the present showing it.
+            sc = [r[1] for r in b.mainlog() if r[0] == "SCROLL" and w_in and w_in[0] <= r[1] <= z + 500]
+            if sc:
+                shown = [p for p in ps if p >= sc[0]]
+                out.setdefault("in_scrolled", []).append(round((shown[0] if shown else sc[0]) - w_in[0], 1))
+        gaps = np.array(gaps)
+        if len(gaps):
+            out["present"] = {"frames": len(gaps), "median": round(float(np.median(gaps)), 1),
+                              "max": round(float(gaps.max()), 1), "over20": int((gaps > 20).sum()),
+                              "over50": int((gaps > 50).sum())}
     return out
 
 
@@ -564,21 +598,29 @@ def main():
     ap.add_argument("--phases", default="idle,scroll,input,tabs")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--bg-tabs", action="store_true")
+    ap.add_argument("--shells", default="", help="name=path,... Ferrate binaries to compare (A/B)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
+    global SHELL
     srv = Server()
     SITES["local"] = srv.url
+    shells = dict(s.split("=", 1) for s in a.shells.split(",") if s) or {"ferrate": SHELL}
+    SHELL = next(iter(shells.values()))
     warm = warm_profile() if "ferrate" in a.browsers else None
-    classes = {"ferrate": Ferrate, "firefox": Firefox}
+    variants = [(n, Ferrate, p) for n, p in shells.items()] if "ferrate" in a.browsers else []
+    variants += [("firefox", Firefox, None)] if "firefox" in a.browsers else []
     names = a.sites.split(",")
     bg_urls = [SITES[s] for s in SITES if s not in ("local",)][:11]
     results = []
     for rep in range(a.reps):
         for name in names:
-            for br in a.browsers.split(",") if rep % 2 == 0 else reversed(a.browsers.split(",")):
+            for variant, cls, shell in variants if rep % 2 == 0 else variants[::-1]:
+                if shell:
+                    SHELL = shell
                 bg = [u for u in bg_urls if u != SITES[name]][:10] if a.bg_tabs else None
-                r = run_site(classes[br], warm, name, SITES[name], srv.url, a.phases.split(","), bg)
+                r = run_site(cls, warm, name, SITES[name], srv.url, a.phases.split(","), bg)
                 r["rep"] = rep
+                r["browser"] = variant
                 results.append(r)
                 print(json.dumps(r, ensure_ascii=False), flush=True)
                 a.out.write_text(json.dumps(results, indent=1, ensure_ascii=False))

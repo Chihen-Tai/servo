@@ -652,7 +652,9 @@ impl HeadedWindow {
             resized
         {
             let mut gui = self.gui.borrow_mut();
+            let jank_start = std::time::Instant::now();
             gui.update(&state, &window, self);
+            super::tracing::jank::log("Q", &[jank_start], 8.0);
             gui.paint(&self.winit_window);
             self.keep_page_ime_allowed(&gui);
         }
