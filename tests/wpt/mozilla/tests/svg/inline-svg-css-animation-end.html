@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CSS animations and transitions on inline svg descendants are painted up to their end state</title>
+<link rel="match" href="inline-svg-css-animation-end-ref.html">
+<html class="reftest-wait">
+<style>
+  /* A check mark that is drawn in, as in Cloudflare Turnstile's success badge. */
+  @keyframes draw { from { stroke-dashoffset: 40; } to { stroke-dashoffset: 0; } }
+  @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes turn-green { from { fill: rgb(255, 0, 0); } to { fill: rgb(0, 128, 0); } }
+  .check { fill: none; stroke: rgb(0, 128, 0); stroke-width: 10px; stroke-dasharray: 40;
+           stroke-dashoffset: 40; animation: draw 0.3s 0.1s forwards; }
+  .appear { fill: rgb(0, 128, 0); opacity: 0; animation: appear 0.3s 0.1s forwards; }
+  .green { fill: rgb(255, 0, 0); animation: turn-green 0.3s 0.1s forwards; }
+  .fade { fill: rgb(255, 0, 0); transition: fill 0.3s; }
+  .fade.on { fill: rgb(0, 128, 0); }
+</style>
+<svg width="60" height="60"><path class="check" d="M10 30h40"/></svg>
+<svg width="60" height="60"><rect class="appear" width="60" height="60"/></svg>
+<svg width="60" height="60"><rect class="green" width="60" height="60"/></svg>
+<svg width="60" height="60"><rect class="fade" id="fade" width="60" height="60"/></svg>
+<script>
+  let pending = 4;
+  const done = () => {
+    if (--pending == 0) {
+      requestAnimationFrame(() => document.documentElement.classList.remove("reftest-wait"));
+    }
+  };
+  document.addEventListener("animationend", done);
+  document.addEventListener("transitionend", done);
+  onload = () => requestAnimationFrame(() => requestAnimationFrame(() =>
+    document.getElementById("fade").classList.add("on")));
+</script>

@@ -3088,13 +3088,31 @@ impl Window {
             return;
         }
 
-        if !self.pending_layout_images.borrow().is_empty() ||
-            !self.pending_images_for_rasterization.borrow().is_empty()
+        // An inline <svg> whose content animates is serialized again for every frame it can
+        // paint, so its loads never settle; they don't hold up the screenshot.
+        let document = self.Document();
+        let blocks = |node: &Node| {
+            node.downcast::<SVGSVGElement>().is_none_or(|_| {
+                !document
+                    .animation_manager()
+                    .has_running_animations_within(node)
+            })
+        };
+        if self
+            .pending_layout_images
+            .borrow()
+            .values()
+            .flatten()
+            .any(|image| blocks(&image.node)) ||
+            self.pending_images_for_rasterization
+                .borrow()
+                .values()
+                .flatten()
+                .any(|node| blocks(node))
         {
             return;
         }
 
-        let document = self.Document();
         if document.needs_rendering_update(cx.no_gc()) {
             return;
         }
@@ -4237,6 +4255,7 @@ impl Window {
 
         for node in pending_svg_element_for_serialization.into_iter() {
             let node = unsafe { from_untrusted_node_address(node) };
+            let svg = node.downcast::<SVGSVGElement>().unwrap();
             // Don't serialize again while the last serialization is still being rasterized:
             // the rasterization would be thrown away, and under constant mutation no
             // rasterization would ever finish. Its completion makes layout ask again.
@@ -4246,11 +4265,12 @@ impl Window {
                 .values()
                 .any(|nodes| nodes.iter().any(|n| **n == *node))
             {
+                svg.defer_serialization();
                 continue;
             }
-            let svg = node.downcast::<SVGSVGElement>().unwrap();
-            svg.serialize_and_cache_subtree(cx);
-            node.dirty(cx.no_gc(), NodeDamage::Box);
+            if svg.serialize_and_cache_subtree(cx) {
+                node.dirty(cx.no_gc(), NodeDamage::Box);
+            }
         }
     }
 

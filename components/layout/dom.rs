@@ -604,6 +604,36 @@ pub(crate) trait NodeExt<'dom> {
     fn is_absolutely_positioned(&self) -> bool;
 }
 
+/// The content of an inline `<svg>` has no boxes: the `<svg>` paints it from a serialization of
+/// its subtree. It is rendered when it and its ancestors up to an `<svg>` with a box are styled
+/// and not `display: none`. Without this, CSS animations and transitions on it were canceled.
+#[expect(unsafe_code)]
+fn is_rendered_inside_inline_svg(mut node: ServoLayoutNode<'_>) -> bool {
+    loop {
+        let Some(element) = node.as_element() else {
+            return false;
+        };
+        if element.style_data().is_none() || element.element_data().styles.is_display_none() {
+            return false;
+        }
+        let Some(parent) = (unsafe { node.dangerous_flat_tree_parent() }) else {
+            return false;
+        };
+        if parent
+            .inner_layout_data()
+            .is_some_and(|data| data.self_box.borrow().is_some())
+        {
+            return matches!(
+                parent.type_id(),
+                Some(ScriptLayoutNodeType::Element(
+                    LayoutElementType::SVGSVGElement
+                ))
+            );
+        }
+        node = parent;
+    }
+}
+
 impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
     fn is_html_br_element(&self) -> bool {
         self.as_html_element()
@@ -793,6 +823,7 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
         match &*layout_data.self_box.borrow() {
             Some(LayoutBox::DisplayContents(..)) => NodeRenderingType::DelegatesRendering,
             Some(..) => NodeRenderingType::Rendered,
+            None if is_rendered_inside_inline_svg(*self) => NodeRenderingType::Rendered,
             None => NodeRenderingType::NotRendered,
         }
     }

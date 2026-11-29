@@ -251,6 +251,21 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
 
     {
         let mut changed_nodes = layout_context.changed_nodes.lock();
+        // Inline SVG is painted from a serialization of its subtree with the computed styles
+        // written in, so a restyled descendant (a class or state change, a CSS animation or
+        // transition tick, an inherited `color`) needs a new one. The `<svg>`'s own style only
+        // reaches the serialization through what its descendants inherit, so its own changes
+        // (e.g. a transform animation) don't count. A first serialization, or one for a DOM
+        // mutation, is already queued by box construction.
+        if changed_nodes.len() > changed_nodes_before &&
+            let Some(svg) = node.as_svg() &&
+            svg.source.is_some() &&
+            !svg.needs_serialization
+        {
+            layout_context
+                .image_resolver
+                .queue_svg_element_for_serialization(node);
+        }
         if !element_damage.is_empty() || changed_nodes.len() > changed_nodes_before {
             changed_nodes.push(node.opaque());
         }
