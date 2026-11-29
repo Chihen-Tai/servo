@@ -21,7 +21,8 @@ use net_traits::request::InternalRequest;
 use parking_lot::{Mutex, RwLock};
 use pixels::RasterImage;
 use script::layout_dom::ServoLayoutNode;
-use servo_base::id::PainterId;
+use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
+use servo_base::id::{PainterId, WebViewId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use style::context::SharedStyleContext;
 use style::dom::OpaqueNode;
@@ -151,8 +152,57 @@ pub(crate) struct ImageResolver {
     // for `background-image` or `content` property) to the final resolved image data.
     pub resolved_images_cache: Arc<RwLock<HashMap<ServoUrl, CachedImageOrError>>>,
 
+    /// The alpha masks of the images used by `mask-image`.
+    pub mask_images: Arc<Mutex<MaskImages>>,
+
     /// The current animation timeline value used to properly initialize animating images.
     pub animation_timeline_value: f64,
+}
+
+/// R8 copies of the alpha channel of the images used by `mask-image`: a WebRender image mask
+/// reads the red channel, so an RGBA image would mask by its (premultiplied) red.
+pub(crate) struct MaskImages {
+    paint_api: CrossProcessPaintApi,
+    webview_id: WebViewId,
+    /// Mask keys by the key of the image they were made from.
+    keys: HashMap<ImageKey, ImageKey>,
+}
+
+impl MaskImages {
+    pub(crate) fn new(paint_api: CrossProcessPaintApi, webview_id: WebViewId) -> Self {
+        Self {
+            paint_api,
+            webview_id,
+            keys: HashMap::new(),
+        }
+    }
+
+    /// The key of the alpha mask of `image`, uploading it the first time.
+    // ponytail: masks live until the layout goes away, one per image and rasterized size.
+    fn key_for(&mut self, image: &RasterImage) -> Option<ImageKey> {
+        let source = image.id?;
+        if let Some(key) = self.keys.get(&source) {
+            return Some(*key);
+        }
+        let key = self.paint_api.generate_image_key_blocking(self.webview_id)?;
+        let (descriptor, data) = image.webrender_alpha_mask();
+        self.paint_api
+            .add_image(key, descriptor, SerializableImageData::Raw(data), false);
+        self.keys.insert(source, key);
+        Some(key)
+    }
+}
+
+impl Drop for MaskImages {
+    fn drop(&mut self) {
+        let Some(first) = self.keys.values().next() else {
+            return;
+        };
+        self.paint_api.update_images(
+            (*first).into(),
+            self.keys.values().copied().map(ImageUpdate::DeleteImage).collect(),
+        );
+    }
 }
 
 impl Drop for ImageResolver {
@@ -293,6 +343,27 @@ impl ImageResolver {
                 }
             },
             RasterizationResult::InvalidSvgParameters => None,
+        }
+    }
+
+    /// The key of an R8 alpha mask of a cached image at `size`, for `mask-image`.
+    pub(crate) fn mask_key_from_cached_image(
+        &self,
+        image: &CachedImage,
+        size: DeviceIntSize,
+        node: Option<OpaqueNode>,
+    ) -> Option<ImageKey> {
+        match image {
+            CachedImage::Raster(raster_image) => self.mask_images.lock().key_for(raster_image),
+            CachedImage::Vector(vector_image) => {
+                let raster_image = self.rasterize_vector_image(
+                    vector_image.id,
+                    size,
+                    node?,
+                    vector_image.svg_id,
+                )?;
+                self.mask_images.lock().key_for(&raster_image)
+            },
         }
     }
 

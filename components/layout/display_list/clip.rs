@@ -9,7 +9,11 @@ use std::hash::{Hash, Hasher};
 
 use rustc_hash::{FxHashMap, FxHasher};
 use malloc_size_of_derive::MallocSizeOf;
+use servo_arc::Arc as ServoArc;
 use servo_base::id::ScrollTreeNodeId;
+use style::computed_values::mask_origin::single_value::T as MaskOrigin;
+use style::dom::OpaqueNode;
+use style::properties::ComputedValues;
 use style::values::computed::basic_shape::{BasicShape, ClipPath};
 use style::values::computed::position::Position;
 use style::values::computed::{Length, LengthPercentage};
@@ -21,6 +25,7 @@ use webrender_api::units::{LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSiz
 use super::{BuilderForBoxFragment, compute_margin_box_radius};
 use crate::fragment_tree::BoxFragmentWithStyle;
 use crate::geom::PhysicalPoint;
+use crate::style_ext::ComputedValuesExt;
 
 /// An identifier for a clip used during StackingContextTree construction. This is a simple index in
 /// a [`ClipStore`]s vector of clips.
@@ -48,6 +53,17 @@ pub(crate) struct Clip {
     pub rect: LayoutRect,
     pub parent_scroll_node_id: ScrollTreeNodeId,
     pub parent_clip_id: ClipId,
+    /// A `mask-image` clip: `rect` is its positioning area (`mask-origin`), and the image is
+    /// resolved and placed during display list construction.
+    pub mask: Option<MaskClip>,
+}
+
+/// The style and node of a box with a `mask-image`, see `DisplayListBuilder::define_mask_clip`.
+#[derive(Clone, MallocSizeOf)]
+pub(crate) struct MaskClip {
+    #[ignore_malloc_size_of = "Shared with the fragment"]
+    pub style: ServoArc<ComputedValues>,
+    pub node: Option<OpaqueNode>,
 }
 
 /// A simple vector of [`Clip`] that is built during `StackingContextTree` construction.
@@ -114,11 +130,47 @@ impl StackingContextTreeClipStore {
             rect,
             parent_scroll_node_id,
             parent_clip_id,
+            mask: None,
         });
         if let (Some(by_value), Some(key)) = (&mut self.by_value, key) {
             by_value.entry(key).or_default().push(id.0);
         }
         id
+    }
+
+    /// A clip for the `mask-image` of a box, in its `mask-origin` box. Clips with a mask are
+    /// never shared, so they are not looked up by value.
+    pub(super) fn add_for_mask_image(
+        &mut self,
+        parent_scroll_node_id: ScrollTreeNodeId,
+        parent_clip_id: ClipId,
+        box_fragment: &BoxFragmentWithStyle<'_>,
+        containing_block_origin: PhysicalPoint<Au>,
+    ) -> Option<ClipId> {
+        let style = &*box_fragment.style;
+        if !style.has_mask_image() {
+            return None;
+        }
+        let fragment_builder = BuilderForBoxFragment::new(box_fragment, containing_block_origin);
+        let svg = style.get_svg();
+        let rect = match svg.mask_origin.0.first() {
+            Some(MaskOrigin::ContentBox) => *fragment_builder.content_rect(),
+            Some(MaskOrigin::PaddingBox) => *fragment_builder.padding_rect(),
+            _ => fragment_builder.border_rect,
+        };
+        let id = ClipId(self.clips.len());
+        self.clips.push(Clip {
+            id,
+            radii: BorderRadius::zero(),
+            rect,
+            parent_scroll_node_id,
+            parent_clip_id,
+            mask: Some(MaskClip {
+                style: style.clone(),
+                node: box_fragment.base.tag.map(|tag| tag.node),
+            }),
+        });
+        Some(id)
     }
 
     pub(super) fn add_for_clip_path(

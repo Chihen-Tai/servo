@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
 use app_units::{AU_PER_PX, Au};
-use clip::Clip;
+use clip::{Clip, MaskClip};
 pub(crate) use clip::ClipId;
 use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Vector2D};
 use fonts::{FontMetrics, ShapedTextSlice};
@@ -21,7 +21,7 @@ use servo_base::id::{PipelineId, ScrollTreeNodeId};
 use servo_base::text::{RangeAny, Utf32CodeUnits};
 use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_config::{pref, prefs};
-use servo_geometry::FastLayoutTransform;
+use servo_geometry::{FastLayoutTransform, MaxRect};
 use servo_url::ServoUrl;
 use style::Zero;
 use style::color::{AbsoluteColor, ColorSpace};
@@ -31,7 +31,7 @@ use style::computed_values::mix_blend_mode::T as ComputedMixBlendMode;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::text_decoration_style::T as ComputedTextDecorationStyle;
 use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
 use style::properties::longhands::visibility::computed_value::T as Visibility;
@@ -136,6 +136,11 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// A mapping from [`ClipId`] To WebRender [`ClipChainId`] used when building this WebRender
     /// display list.
     clip_map: Vec<ClipChainId>,
+
+    /// The clip chains with the image mask of a `mask-image` clip, by its [`ClipId`]. WebRender
+    /// applies image masks to stacking contexts only, so `clip_map` maps such a clip to its
+    /// parent's chain and only the box's stacking context uses this one.
+    mask_clip_chains: FxHashMap<ClipId, ClipChainId>,
 
     /// An [`ImageResolver`] to use during display list construction.
     image_resolver: Arc<ImageResolver>,
@@ -341,6 +346,7 @@ impl DisplayListBuilder<'_> {
             inspector_highlight: highlighted_dom_node.map(InspectorHighlight::for_node),
             paint_body_background: true,
             clip_map: Default::default(),
+            mask_clip_chains: Default::default(),
             image_resolver,
             device_pixel_ratio,
             paint_timing_handler,
@@ -499,6 +505,26 @@ impl DisplayListBuilder<'_> {
         );
 
         let spatial_id = self.spatial_id(clip.parent_scroll_node_id);
+        if let Some(mask) = &clip.mask {
+            let parent = match self.clip_chain_id(clip.parent_clip_id) {
+                ClipChainId::INVALID => None,
+                parent => Some(parent),
+            };
+            let mask_clip_id = self.define_mask_clip(spatial_id, clip.rect, mask);
+            let mask_chain = self.wr().define_clip_chain(parent, [mask_clip_id]);
+            self.mask_clip_chains.insert(clip.id, mask_chain);
+            // Everything else gets the parent's clips; without a parent, a chain that clips
+            // nothing, as stacking contexts may not be given `ClipChainId::INVALID`.
+            let chain = match parent {
+                Some(parent) => parent,
+                None => {
+                    let no_clip = self.wr().define_clip_rect(spatial_id, LayoutRect::max_rect());
+                    self.wr().define_clip_chain(None, [no_clip])
+                },
+            };
+            self.clip_map.push(chain);
+            return chain;
+        }
         let new_clip_id = if clip.radii.is_zero() {
             self.wr().define_clip_rect(spatial_id, clip.rect)
         } else {
@@ -527,6 +553,61 @@ impl DisplayListBuilder<'_> {
         clip_chain_id
     }
 
+    /// The first image layer of `mask-image` as a WebRender image mask over its tile, in
+    /// `positioning_area` (the `mask-origin` box). An image that cannot be shown (yet) masks
+    /// everything, as the spec's transparent black layer does. Gradients are not supported and
+    /// leave the box unmasked.
+    /// <https://drafts.fxtf.org/css-masking/#the-mask-image>
+    fn define_mask_clip(
+        &mut self,
+        spatial_id: wr::SpatialId,
+        positioning_area: LayoutRect,
+        mask: &MaskClip,
+    ) -> wr::ClipId {
+        // ponytail: one image layer. A gradient layer, or a `url(#id)` reference to an SVG
+        // `<mask>` (which fails to resolve as an image), leaves the box unmasked as before;
+        // layers that do not resolve are transparent and skipped while another one does.
+        let mut image_layer = None;
+        for layer in mask.style.get_svg().mask_image.0.iter() {
+            match self.image_resolver.resolve_image(mask.node, layer) {
+                Ok(ResolvedImage::Image { image, size, .. }) => {
+                    image_layer = image_layer.or(Some((image, size)));
+                },
+                Ok(ResolvedImage::Gradient(_) | ResolvedImage::Color(_)) => {
+                    return self.wr().define_clip_rect(spatial_id, LayoutRect::max_rect());
+                },
+                Err(_) if matches!(layer, Image::Url(url)
+                    if url.url().is_some_and(|url| url.fragment().is_some())) =>
+                {
+                    return self.wr().define_clip_rect(spatial_id, LayoutRect::max_rect());
+                },
+                Err(_) => {},
+            }
+        }
+        let Some((image, size)) = image_layer else {
+            return self.wr().define_clip_rect(spatial_id, LayoutRect::zero());
+        };
+        let natural_sizes = NaturalSizes::from_width_and_height(size.width, size.height);
+        let Some(rect) = background::mask_layer_rect(&mask.style, positioning_area, natural_sizes)
+        else {
+            return self.wr().define_clip_rect(spatial_id, LayoutRect::zero());
+        };
+        let scale = self.device_pixel_ratio.get();
+        let device_size = Size2D::new(rect.width() * scale, rect.height() * scale).to_i32();
+        match self
+            .image_resolver
+            .mask_key_from_cached_image(&image, device_size, mask.node)
+        {
+            Some(key) => self.wr().define_clip_image_mask(
+                spatial_id,
+                wr::ImageMask { image: key, rect },
+                &[],
+                wr::FillRule::Nonzero,
+            ),
+            None => self.wr().define_clip_rect(spatial_id, LayoutRect::zero()),
+        }
+    }
+
     /// Add a new clip to the WebRender display list being built. This only happens during
     /// WebRender display list building and these clips should be added after all clips
     /// from the `StackingContextTree` have already been processed.
@@ -547,6 +628,7 @@ impl DisplayListBuilder<'_> {
             rect,
             parent_scroll_node_id: state.spatial_id,
             parent_clip_id: state.clip_id,
+            mask: None,
         }))
     }
 
@@ -634,7 +716,8 @@ impl DisplayListBuilder<'_> {
                     effects.backdrop_filter.0.is_empty() &&
                     effects.opacity == 1.0 &&
                     effects.mix_blend_mode == ComputedMixBlendMode::Normal &&
-                    style.get_svg().clip_path == ComputedClipPath::None
+                    style.get_svg().clip_path == ComputedClipPath::None &&
+                    !style.has_mask_image()
                 {
                     return false;
                 }
@@ -676,7 +759,12 @@ impl DisplayListBuilder<'_> {
         // should be used for primitives, but `None` is used for stacking contexts and
         // clip chains. We convert to the `Option<ClipChainId>` representation here. Just
         // passing Some(ClipChainId::INVALID) causes a panic.
+        let mask_clip_chain = stacking_context
+            .fragment()
+            .filter(|fragment| fragment.style().has_mask_image())
+            .and_then(|_| self.mask_clip_chains.get(&stacking_context.clip_id).copied());
         let clip_chain_id = match stacking_context.clip_id {
+            _ if mask_clip_chain.is_some() => mask_clip_chain,
             ClipId::INVALID => None,
             clip_id => Some(self.clip_chain_id(clip_id)),
         };

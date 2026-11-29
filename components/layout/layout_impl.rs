@@ -90,7 +90,7 @@ use webrender_api::ExternalScrollId;
 use webrender_api::units::{DevicePixel, LayoutVector2D};
 
 use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, AccessibilityTree};
-use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
+use crate::context::{CachedImageOrError, ImageResolver, LayoutContext, MaskImages};
 use crate::display_list::{
     DisplayListBuilder, DisplayListCulling, HitTest, PaintTimingHandler, StackingContextTree,
     opacity_binding_key,
@@ -232,6 +232,9 @@ pub struct LayoutThread {
     // for `background-image` or `content` properties) to either the final resolved
     // image data, or an error if the image cache failed to load/decode the image.
     resolved_images_cache: Arc<RwLock<HashMap<ServoUrl, CachedImageOrError>>>,
+
+    /// The alpha masks of the images used by `mask-image`.
+    mask_images: Arc<Mutex<MaskImages>>,
 
     /// The executors for paint worklets.
     registered_painters: RegisteredPaintersImpl,
@@ -1066,6 +1069,10 @@ impl LayoutThread {
             box_tree: Default::default(),
             fragment_tree: Default::default(),
             stacking_context_tree: Default::default(),
+            mask_images: Arc::new(Mutex::new(MaskImages::new(
+                config.paint_api.clone(),
+                config.webview_id,
+            ))),
             paint_api: config.paint_api,
             stylist: Stylist::new(device, QuirksMode::NoQuirks),
             resolved_images_cache: Default::default(),
@@ -1340,6 +1347,7 @@ impl LayoutThread {
             origin: reflow_request.origin.clone(),
             image_cache: self.image_cache.clone(),
             resolved_images_cache: self.resolved_images_cache.clone(),
+            mask_images: self.mask_images.clone(),
             pending_images: Mutex::default(),
             pending_rasterization_images: Mutex::default(),
             pending_svg_elements_for_serialization: Mutex::default(),
