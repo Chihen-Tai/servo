@@ -408,15 +408,18 @@ def phase_scroll(b, rect):
     t1 = now_ms()
     b.actions([wheel(x, y, [(4000, 100)])])
     t_fling = now_ms()
-    a = grab(rect)
+    try:
+        a = grab(rect)
+    except subprocess.CalledProcessError:  # display asleep or screen locked: no blank measure
+        a = None
     y_a = b.js("return scrollY")
     time.sleep(1.5)
-    bb = grab(rect)
+    bb = grab(rect) if a is not None else None
     r = b.js("__jk.rafOn = false; return [__jk.raf, __jk.scroll, scrollY, __jk.gaps, document.documentElement.scrollHeight]")
     raf, scroll, y_b, gaps, sh = r
-    flat_a = blocks(a)[1] < 1.0
-    flat_b = blocks(bb)[1] < 1.0
-    blank = float((flat_a & ~flat_b).mean()) if y_a == y_b else None
+    blank = None
+    if a is not None and y_a == y_b:
+        blank = float(((blocks(a)[1] < 1.0) & ~(blocks(bb)[1] < 1.0)).mean())
     first = [s[0] for s in scroll if s[0] >= t0]
     fling_first = [s[0] for s in scroll if s[0] >= t1]
     out = {"first_scroll": round(min(first) - t0, 1) if first else None,
@@ -601,6 +604,9 @@ def main():
     ap.add_argument("--shells", default="", help="name=path,... Ferrate binaries to compare (A/B)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
+    # Keep the display awake: these runs send no HID input, and a display that sleeps (and a screen
+    # that then locks) stops windows from being shown, recorded and, in Firefox, painted.
+    subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())])
     global SHELL
     srv = Server()
     SITES["local"] = srv.url

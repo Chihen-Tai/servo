@@ -6,14 +6,20 @@ and measure, from the pixels, how smoothly the content moves (works the same for
 [--when load|idle] [--reps N] --out results.json`
 
 Per site and browser: fresh profile, navigate, then (`--when load`, default) scroll right after the load
-event, when pages still run their startup scripts, or (`idle`) after 5 s. Two gestures, recorded:
-  trackpad  one 2400 px wheel scroll spread over 1 s (WebDriver splits it into small events)
-  wheel     6 notches of 228 px (3 lines) every 120 ms
-From the recording: `moving` frames (content shifted from the previous frame), `hitch_max`: the longest
+event, when pages still run their startup scripts, or (`idle`) after 5 s. The window is brought to the
+front, the cursor put over it (osinput.Cursor, put back after) and three gestures recorded:
+  trackpad  a 1500 pt two-finger swipe with momentum (osinput.trackpad, real Quartz events at 120 Hz)
+  wheel     6 mouse-wheel notches (line deltas) 120 ms apart
+  keys      3 Page Down presses 300 ms apart (WebDriver key actions)
+From the recording: `moving` frames (content changed from the previous frame), `hitch_max`: the longest
 time the content stood still while the gesture was still going (first to last moving frame), `stalls50` /
-`stalls100`: such still runs of 50 / 100 ms or more, `first_move`: recording start to first move minus the
-same for an idle recording (rough input-to-photon), `blank_max`: the largest share of flat 16x16 blocks in
-any frame during the gesture beyond the settled frame after it (checkerboarding).
+`stalls100`: such still runs of 50 / 100 ms or more, `first_move`: recording start to first move (rough
+input-to-photon; compare variants only), `blank_max`: the largest share of flat 16x16 blocks in any frame
+during the gesture beyond the settled frame after it (checkerboarding), `unexplained`: changed frames that
+no vertical shift explains (animations, or another window over ours: check before trusting a run).
+Ferrate only, from FERRATE_JANK_LOG: `presents` and `main_max`, the longest main-thread handler.
+`--summarize a.json ...` prints a table of medians. SCROLLFEEL_KEEP=1 keeps the recordings and adds the
+per-frame shifts.
 """
 import argparse, json, os, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -245,6 +251,9 @@ def main():
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
+    # Keep the display awake: these runs send no HID input, and a display that sleeps (and a screen
+    # that then locks) stops windows from being shown, recorded and, in Firefox, painted.
+    subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())])
     srv = jank.Server()
     jank.SITES.update(local=srv.url, busy=srv.url + "busy", **{"busy-nonpassive": srv.url + "busy-nonpassive"})
     shells = dict(s.split("=", 1) for s in a.shells.split(",") if s) or {"ferrate": jank.SHELL}
