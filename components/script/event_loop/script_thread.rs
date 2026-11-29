@@ -2179,15 +2179,11 @@ impl ScriptThread {
             Some(pipeline_id),
             || {
                 window
-                    .layout_mut()
-                    .set_scroll_offsets_from_renderer(&scroll_states.offsets);
+                    .Document()
+                    .event_handler()
+                    .set_scroll_states_from_renderer(scroll_states);
             },
         );
-
-        window
-            .Document()
-            .event_handler()
-            .handle_embedder_scroll_event(scroll_states.scrolled_node);
     }
 
     #[cfg(feature = "webgpu")]
