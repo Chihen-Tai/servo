@@ -12,7 +12,7 @@ SITES = [
     ("yt-search", "https://www.youtube.com/results?search_query=lofi", ["scroll", "nav", "back"]),
     ("yt-watch", "https://www.youtube.com/watch?v=jNQXAC9IVRw", ["media", "yt", "scroll"]),
     ("yt-shorts", "https://www.youtube.com/shorts/", ["media"]),
-    ("yt-live", "https://www.youtube.com/watch?v=jfKfPfyJRdk", ["media", "note"]),
+    ("yt-live", "https://www.youtube.com/@LofiGirl/live", ["media", "note"]),
     ("yt-channel", "https://www.youtube.com/@YouTube", COMMON),
     ("yt-playlist", "https://www.youtube.com/playlist?list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf", ["scroll", "nav", "back"]),
     ("bili-home", "https://www.bilibili.com/", COMMON + ["search", "dwell"]),

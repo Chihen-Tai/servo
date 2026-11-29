@@ -303,11 +303,16 @@ class Run:
         if not vids:
             return {"ok": None, "why": "no media element"}
         if all(m["paused"] for m in vids):
+            # YouTube parks the <video> above its player (top: -height) until playback starts, so
+            # click the nearest ancestor that is on screen, as a user clicks the player.
             xy = self.js("const v = [...document.querySelectorAll('video')].find(v => v.getBoundingClientRect().width > 50);"
-                         "if (!v) return null; const r = v.getBoundingClientRect();"
-                         "return [r.left + r.width / 2, Math.min(r.top + r.height / 2, innerHeight - 5)]")
+                         "if (!v) return null; let e = v, r = v.getBoundingClientRect();"
+                         "while (e.parentElement && (r.top + r.height / 2 < 0 || r.top + r.height / 2 > innerHeight || r.height < 50)) {"
+                         "  e = e.parentElement; r = e.getBoundingClientRect(); }"
+                         "return [r.left + r.width / 2, Math.max(5, Math.min(r.top + r.height / 2, innerHeight - 5))]")
             if xy:
                 self.d.click(*xy)
+                self.r["media_click"] = xy
         time.sleep(5)
         a = [m for m in self.js(COLLECT)["media"] if m["w"] > 50] or self.js(COLLECT)["media"]
         time.sleep(3)
