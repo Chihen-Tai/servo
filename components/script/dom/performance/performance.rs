@@ -5,6 +5,8 @@
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
+use std::sync::LazyLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
@@ -550,7 +552,7 @@ impl PerformanceMethods<crate::DomTypeHolder> for Performance {
 
     /// <https://www.w3.org/TR/hr-time-2/#dom-performance-timeorigin>
     fn TimeOrigin(&self) -> DOMHighResTimeStamp {
-        (self.time_origin - CrossProcessInstant::epoch()).to_dom_high_res_time_stamp()
+        Finite::wrap(unix_time_millis(self.time_origin))
     }
 
     /// <https://www.w3.org/TR/performance-timeline-2/#dom-performance-getentries>
@@ -807,6 +809,25 @@ impl PerformanceMethods<crate::DomTypeHolder> for Performance {
         GetOnresourcetimingbufferfull,
         SetOnresourcetimingbufferfull
     );
+}
+
+/// Milliseconds since the Unix epoch at `instant`, for `timeOrigin` and the legacy
+/// `performance.timing` attributes. `CrossProcessInstant` is a monotonic clock with an
+/// unspecified epoch (boot on macOS), so it is mapped through the wall clock, read once per
+/// process so that all globals agree (<https://w3c.github.io/hr-time/#dfn-estimated-monotonic-time-of-the-unix-epoch>).
+pub(crate) fn unix_time_millis(instant: CrossProcessInstant) -> f64 {
+    static UNIX_EPOCH_ON_MONOTONIC_CLOCK_MS: LazyLock<f64> = LazyLock::new(|| {
+        let unix_now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
+        let monotonic_now =
+            (CrossProcessInstant::now() - CrossProcessInstant::epoch()).as_seconds_f64();
+        (unix_now - monotonic_now) * 1000.
+    });
+    let since_epoch = (instant - CrossProcessInstant::epoch()).as_seconds_f64() * 1000.;
+    // Coarsened to 10 microseconds, as `to_dom_high_res_time_stamp`.
+    ((*UNIX_EPOCH_ON_MONOTONIC_CLOCK_MS + since_epoch) * 100.).floor() / 100.
 }
 
 pub(crate) trait ToDOMHighResTimeStamp {

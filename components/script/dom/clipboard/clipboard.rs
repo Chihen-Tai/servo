@@ -11,6 +11,7 @@ use js::context::JSContext;
 use js::realm::CurrentRealm;
 use js::rust::HandleValue as SafeHandleValue;
 use script_bindings::reflector::reflect_dom_object;
+use servo_config::pref;
 use servo_constellation_traits::BlobImpl;
 
 use super::clipboarditem::Representation;
@@ -106,11 +107,17 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
 
         // Step 3 Run the following steps in parallel:
 
-        // TODO Step 3.1 Let r be the result of running check clipboard read permission.
-        // Step 3.2 If r is false, then:
-        // Step 3.2.1 Queue a global task on the permission task source, given realm’s global object,
-        // to reject p with "NotAllowedError" DOMException in realm.
-        // Step 3.2.2 Abort these steps.
+        // Step 3.1 Let r be the result of running check clipboard read permission.
+        // Step 3.2 If r is false, then reject p with "NotAllowedError" DOMException.
+        // There is no paste prompt to ask the user (Gecko shows a "Paste" button), so pages may
+        // not read the clipboard unless dom_async_clipboard_read_enabled is set (WPT).
+        if !pref!(dom_async_clipboard_read_enabled) {
+            p.reject_error(
+                realm,
+                Error::NotAllowed(Some("Reading the clipboard is not allowed".into())),
+            );
+            return p;
+        }
 
         // Step 3.3 Let data be a copy of the system clipboard data.
         let window = global.as_window();
@@ -133,12 +140,17 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
 
         // Step 3 Run the following steps in parallel:
 
-        // TODO write permission could be removed from spec
         // Step 3.1 Let r be the result of running check clipboard write permission.
-        // Step 3.2 If r is false, then:
-        // Step 3.2.1 Queue a global task on the permission task source, given realm’s global object,
-        // to reject p with "NotAllowedError" DOMException in realm.
-        // Step 3.2.2 Abort these steps.
+        // Step 3.2 If r is false, then reject p with "NotAllowedError" DOMException.
+        // As in Gecko, writing needs transient user activation (a click or key press), checked
+        // now, while the activation is current.
+        if !global.as_window().has_transient_activation() {
+            p.reject_error(
+                realm,
+                Error::NotAllowed(Some("Writing to the clipboard needs user activation".into())),
+            );
+            return p;
+        }
 
         let trusted_promise = TrustedPromise::from(&p);
         let bytes = Vec::from(data);

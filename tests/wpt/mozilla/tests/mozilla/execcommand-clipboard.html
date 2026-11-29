@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>document.execCommand() is exposed; copy and cut need user activation</title>
+<link rel="help" href="https://w3c.github.io/clipboard-apis/#integration-with-other-scripts-and-events">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/resources/testdriver.js"></script>
+<script src="/resources/testdriver-vendor.js"></script>
+<button id="button">copy</button>
+<script>
+test(() => {
+  for (const name of ["execCommand", "queryCommandSupported", "queryCommandEnabled",
+                      "queryCommandState", "queryCommandIndeterm", "queryCommandValue"]) {
+    assert_equals(typeof document[name], "function", name);
+  }
+  assert_true(document.queryCommandSupported("copy"));
+  assert_true(document.queryCommandSupported("CUT"));
+  assert_false(document.queryCommandSupported("paste"));
+  assert_false(document.execCommand("copy"), "copy without user activation");
+  assert_false(document.execCommand("paste"));
+}, "execCommand() and queryCommand*() are exposed");
+
+promise_test(async () => {
+  let copyEvents = 0;
+  document.addEventListener("copy", event => {
+    copyEvents++;
+    event.clipboardData.setData("text/plain", "copied");
+    event.preventDefault();
+  });
+  const result = new Promise(resolve => button.addEventListener("click", () => {
+    resolve(document.execCommand("copy"));
+  }, { once: true }));
+  await test_driver.click(button);
+  assert_true(await result, "execCommand('copy') from a click");
+  assert_equals(copyEvents, 1, "a copy event fired");
+}, "execCommand('copy') in a click handler runs the copy action");
+</script>

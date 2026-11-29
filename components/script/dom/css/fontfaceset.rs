@@ -141,6 +141,15 @@ impl FontFaceSet {
             return false;
         }
 
+        // Layout loads the fonts of `@font-face` rules and only reports that they are done; settle
+        // the css-connected faces now, so their status and `loaded` reflect the load.
+        if let Some(window) = self.global().downcast::<Window>() {
+            let font_context = window.font_context();
+            for face in self.set_entries.borrow().iter() {
+                face.settle_css_connected_load(cx, &font_context);
+            }
+        }
+
         // From <https://drafts.csswg.org/css-font-loading/#switch-the-fontfaceset-to-loaded>:
         // Step 3. Set font face set’s status attribute to "loaded".
         self.status.set(FontFaceSetLoadStatus::Loaded);
@@ -292,7 +301,14 @@ impl FontFaceSet {
         for font in self.set_entries.borrow().iter() {
             let font_face_rule = font.css_font_face_rule();
             let Some(font_face_rule) = font_face_rule.as_ref() else {
-                // FIXME: Don't ignore font faces that are not css-connected here.
+                // Not css-connected: match on the `family` attribute. FIXME: unicode-range.
+                let family = font.Family().to_string();
+                if family
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .eq_ignore_ascii_case(&target_family.name)
+                {
+                    matching_fonts.push(font.as_rooted());
+                }
                 continue;
             };
 
@@ -525,6 +541,19 @@ impl FontFaceSetMethods<crate::DomTypeHolder> for FontFaceSet {
 
         // Step 2. Return promise. Complete the rest of these steps asynchronously.
         load_promise
+    }
+
+    /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-check>
+    fn Check(&self, font: DOMString, text: DOMString) -> Fallible<bool> {
+        // Step 2. Find the matching font faces; a syntax error throws.
+        let faces = self
+            .find_the_matching_font_faces(&self.global(), &font.to_string(), &text.to_string())
+            .map_err(|_| Error::Syntax(Some("Failed to parse font query".into())))?;
+        // Steps 3-4. True when every matching face is loaded. No matching face means system
+        // fonts, which are always available (as in Gecko and Blink).
+        Ok(faces
+            .iter()
+            .all(|face| face.Status() == FontFaceLoadStatus::Loaded))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#customstateset>

@@ -48,5 +48,5 @@ pub mod fetch {
 pub mod test {
     pub use crate::decoder::{BodyStreamError, DECODER_BUFFER_SIZE, map_decode_error};
     pub use crate::hosts::parse_hostsfile;
-    pub use crate::http_loader::HttpState;
+    pub use crate::http_loader::{HttpState, is_reset_before_response};
 }

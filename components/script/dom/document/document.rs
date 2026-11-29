@@ -25,8 +25,8 @@ use data_url::mime::Mime;
 use devtools_traits::ScriptToDevtoolsControlMsg;
 use dom_struct::dom_struct;
 use embedder_traits::{
-    AllowOrDeny, AnimationState, CustomHandlersAutomationMode, EmbedderMsg, Image, LoadStatus,
-    Theme,
+    AllowOrDeny, AnimationState, ClipboardAction, CustomHandlersAutomationMode, EmbedderMsg, Image,
+    LoadStatus, Theme,
 };
 use encoding_rs::{Encoding, UTF_8};
 use html5ever::{LocalName, QualName, local_name, ns};
@@ -153,6 +153,7 @@ use crate::dom::customelementregistry::{CustomElementReactionStack, CustomElemen
 use crate::dom::customevent::CustomEvent;
 use crate::dom::document::accessibility_data::AccessibilityData;
 use crate::dom::document::animation_manager::AnimationManager;
+use crate::dom::document::editing::clipboard_command;
 use crate::dom::document::focus::{DocumentFocusHandler, FocusableArea};
 use crate::dom::document::iframe_collection::IFrameCollection;
 use crate::dom::document::tree_ordered_index_map::TreeOrderedIndexMap;
@@ -4814,16 +4815,37 @@ impl Document {
             "domComplete" => self.navigation_timing().dom_complete.get(),
             "loadEventStart" => self.navigation_timing().load_event_start.get(),
             "loadEventEnd" => self.navigation_timing().load_event_end.get(),
-            "redirectStart" | "redirectEnd" | "secureConnectionStart" | "responseEnd" => self
-                .resource_fetch_timing()
-                .as_ref()
-                .and_then(|resource_fetch_timing| match name {
-                    "redirectStart" => resource_fetch_timing.redirect_start,
-                    "redirectEnd" => resource_fetch_timing.redirect_end,
-                    "secureConnectionStart" => resource_fetch_timing.secure_connection_start,
-                    "responseEnd" => resource_fetch_timing.response_end,
-                    _ => None,
-                }),
+            "domLoading" => self.navigation_timing().dom_loading.get(),
+            "redirectStart" |
+            "redirectEnd" |
+            "fetchStart" |
+            "domainLookupStart" |
+            "domainLookupEnd" |
+            "connectStart" |
+            "connectEnd" |
+            "secureConnectionStart" |
+            "requestStart" |
+            "responseStart" |
+            "responseEnd" => {
+                self.resource_fetch_timing().as_ref().and_then(|timing| {
+                    // <https://w3c.github.io/navigation-timing/#performancetiming>: with no DNS
+                    // lookup or a reused connection, these equal fetchStart.
+                    let lookup = timing.domain_lookup_start.or(timing.fetch_start);
+                    match name {
+                        "redirectStart" => timing.redirect_start,
+                        "redirectEnd" => timing.redirect_end,
+                        "fetchStart" => timing.fetch_start,
+                        "domainLookupStart" | "domainLookupEnd" => lookup,
+                        "connectStart" => timing.connect_start.or(lookup),
+                        "connectEnd" => timing.connect_end.or(lookup),
+                        "secureConnectionStart" => timing.secure_connection_start,
+                        "requestStart" => timing.request_start,
+                        "responseStart" => timing.response_start,
+                        "responseEnd" => timing.response_end,
+                        _ => None,
+                    }
+                })
+            },
             _ => {
                 return Err(Error::Operation(Some(format!(
                     "{name} hasn't been implemented."
@@ -7708,11 +7730,23 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
             }
         };
 
+        if let Some(action) = clipboard_command(&command_id) {
+            return Ok(self.exec_clipboard_command(cx, action));
+        }
+        if !pref!(dom_exec_command_enabled) {
+            return Ok(false);
+        }
         Ok(self.exec_command_for_command_id(cx, command_id, value))
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#querycommandenabled()>
     fn QueryCommandEnabled(&self, cx: &mut JSContext, command_id: DOMString) -> bool {
+        if let Some(action) = clipboard_command(&command_id) {
+            return self.clipboard_command_enabled(cx, action);
+        }
+        if !pref!(dom_exec_command_enabled) {
+            return false;
+        }
         // Step 2. Return true if command is both supported and enabled, false otherwise.
         self.check_support_and_enabled(cx, &command_id).is_some()
     }
@@ -7722,21 +7756,27 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         // > When the queryCommandSupported(command) method on the Document interface is invoked,
         // the user agent must return true if command is supported and available
         // within the current script on the current site, and false otherwise.
-        self.is_command_supported(command_id)
+        if let Some(action) = clipboard_command(&command_id) {
+            return action != ClipboardAction::Paste;
+        }
+        pref!(dom_exec_command_enabled) && self.is_command_supported(command_id)
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#querycommandindeterm()>
     fn QueryCommandIndeterm(&self, cx: &mut JSContext, command_id: DOMString) -> bool {
-        self.is_command_indeterminate(cx, command_id)
+        pref!(dom_exec_command_enabled) && self.is_command_indeterminate(cx, command_id)
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#querycommandstate()>
     fn QueryCommandState(&self, cx: &mut JSContext, command_id: DOMString) -> bool {
-        self.command_state_for_command(cx, command_id)
+        pref!(dom_exec_command_enabled) && self.command_state_for_command(cx, command_id)
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#querycommandvalue()>
     fn QueryCommandValue(&self, cx: &mut JSContext, command_id: DOMString) -> DOMString {
+        if !pref!(dom_exec_command_enabled) {
+            return DOMString::new();
+        }
         self.command_value_for_command(cx, command_id)
     }
 

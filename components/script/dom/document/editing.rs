@@ -106,6 +106,39 @@ impl Document {
         EditingContext::Document(DomRoot::from_ref(self))
     }
 
+    /// `execCommand("copy")` and `execCommand("cut")`: the clipboard action on the focused
+    /// area's editing context, only with transient user activation (the script-may-access-
+    /// clipboard flag, as in Gecko). Paste is never allowed from script.
+    /// <https://w3c.github.io/clipboard-apis/#integration-with-other-scripts-and-events>
+    pub(crate) fn exec_clipboard_command(
+        &self,
+        cx: &mut JSContext,
+        action: ClipboardAction,
+    ) -> bool {
+        if action == ClipboardAction::Paste || !self.window().has_transient_activation() {
+            return false;
+        }
+        let focused_node = self.focus_handler().focused_area().dom_anchor(self);
+        let editing_context = self.editing_context(cx.no_gc(), &focused_node);
+        self.handle_clipboard_action(cx, &editing_context, action);
+        true
+    }
+
+    /// `queryCommandEnabled()` for copy and cut: there is something selected to copy.
+    pub(crate) fn clipboard_command_enabled(
+        &self,
+        cx: &mut JSContext,
+        action: ClipboardAction,
+    ) -> bool {
+        if action == ClipboardAction::Paste {
+            return false;
+        }
+        let focused_node = self.focus_handler().focused_area().dom_anchor(self);
+        self.editing_context(cx.no_gc(), &focused_node)
+            .selection_content(cx)
+            .is_some_and(|selection| !selection.is_empty())
+    }
+
     /// <https://www.w3.org/TR/clipboard-apis/#clipboard-actions>
     pub(crate) fn handle_clipboard_action(
         &self,
@@ -990,5 +1023,19 @@ pub(crate) fn editing_action_from_composition_event(event: &CompositionEvent) ->
         CompositionState::Start => EditingAction::StartComposition,
         CompositionState::Update => EditingAction::InsertCompositionText(event.data.to_string()),
         CompositionState::End => EditingAction::EndComposition(event.data.to_string()),
+    }
+}
+
+/// The clipboard commands of `execCommand()`, matched ASCII case-insensitively.
+pub(crate) fn clipboard_command(command_id: &DOMString) -> Option<ClipboardAction> {
+    let id = command_id.str();
+    if id.eq_ignore_ascii_case("copy") {
+        Some(ClipboardAction::Copy)
+    } else if id.eq_ignore_ascii_case("cut") {
+        Some(ClipboardAction::Cut)
+    } else if id.eq_ignore_ascii_case("paste") {
+        Some(ClipboardAction::Paste)
+    } else {
+        None
     }
 }

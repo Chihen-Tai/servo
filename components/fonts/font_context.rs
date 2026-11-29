@@ -34,7 +34,6 @@ use parking_lot::{Mutex, RwLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_arc::Arc as ServoArc;
 use servo_base::id::{PainterId, WebViewId};
-use servo_config::pref;
 use servo_url::ServoUrl;
 use style::Atom;
 use style::computed_values::font_variant_caps::T as FontVariantCaps;
@@ -505,16 +504,13 @@ impl FontContext {
         }
 
         if let FontFaceSourceFormat::String(string) = format_hint {
-            if string == "truetype" || string == "opentype" || string == "woff" || string == "woff2"
-            {
-                return true;
-            }
-
-            return pref!(layout_css_font_variations_enabled) &&
-                (string == "truetype-variations" ||
-                    string == "opentype-variations" ||
-                    string == "woff-variations" ||
-                    string == "woff2-variations");
+            // The "-variations" strings only say that the font is variable. Without variation
+            // support it is used at its default instance, like a variable font declared as
+            // format("woff2"), rather than failing to load (as Gecko does).
+            return matches!(
+                string.strip_suffix("-variations").unwrap_or(string),
+                "truetype" | "opentype" | "woff" | "woff2"
+            );
         }
 
         false
@@ -618,6 +614,17 @@ impl FontContext {
     pub fn decrement_count_of_loading_fonts_by_one(&self) {
         self.number_of_loading_web_fonts
             .fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Whether the font of a `@font-face` rule has finished loading and is in the web fonts.
+    pub fn is_web_font_loaded(&self, web_font: &ServoArc<FontFaceRuleInfo>) -> bool {
+        self.web_fonts.read().families.values().any(|templates| {
+            templates.templates.iter().any(|template| {
+                template
+                    .font_face_rule()
+                    .is_some_and(|rule| ServoArc::ptr_eq(&*rule, web_font))
+            })
+        })
     }
 
     /// Returns true iff a `@font-face` rule is part of the active set.

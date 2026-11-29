@@ -16,7 +16,7 @@ interface Clipboard : EventTarget {
 
 typedef Promise<(DOMString or Blob)> ClipboardItemData;
 
-[SecureContext, Exposed=Window, Pref="dom_async_clipboard_enabled"]
+[SecureContext, Exposed=Window, Pref="dom_async_clipboard_read_enabled"]
 interface ClipboardItem {
   [Throws] constructor(record<DOMString, ClipboardItemData> items,
               optional ClipboardItemOptions options = {});

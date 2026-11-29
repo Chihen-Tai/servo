@@ -397,6 +397,29 @@ impl FontFace {
         *self.css_font_face_rule.borrow_mut() = None;
     }
 
+    /// Once layout has no web font loads pending: a css-connected face still "loading" is
+    /// "loaded" if layout added its font, "error" otherwise.
+    pub(crate) fn settle_css_connected_load(&self, cx: &mut JSContext, font_context: &FontContext) {
+        if self.status.get() != FontFaceLoadStatus::Loading {
+            return;
+        }
+        let loaded = match self.css_font_face_rule().as_ref() {
+            Some(rule) => font_context.is_web_font_loaded(rule),
+            None => return,
+        };
+        if loaded {
+            self.status.set(FontFaceLoadStatus::Loaded);
+            self.font_status_promise.resolve_native(cx, self);
+        } else {
+            // Nobody asked for this load, so its failure is not an unhandled rejection (as in
+            // Gecko, which marks the promise as handled).
+            self.font_status_promise.root(cx).set_promise_is_handled(cx);
+            self.status.set(FontFaceLoadStatus::Error);
+            self.font_status_promise
+                .reject_error(cx, Error::Network(Some("Failed to load font data".into())));
+        }
+    }
+
     /// <https://drafts.csswg.org/css-font-loading/#css-connected>
     pub(crate) fn is_css_connected(&self) -> bool {
         self.css_font_face_rule().is_some()

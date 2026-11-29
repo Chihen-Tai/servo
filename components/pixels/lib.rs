@@ -526,6 +526,29 @@ impl RasterImage {
         (descriptor, data, should_animate)
     }
 
+    /// The alpha channel of the first frame as an R8 image, for a WebRender image mask (which
+    /// reads the red channel). Images without alpha are opaque.
+    pub fn webrender_alpha_mask(&self) -> (ImageDescriptor, GenericSharedMemory) {
+        let frame = &self.frames[0];
+        let bytes = self.bytes();
+        let pixels = &bytes[frame.byte_range.clone()];
+        let alpha: Vec<u8> = match self.format {
+            PixelFormat::BGRA8 | PixelFormat::RGBA8 => pixels.chunks_exact(4).map(|p| p[3]).collect(),
+            PixelFormat::KA8 => pixels.chunks_exact(2).map(|p| p[1]).collect(),
+            PixelFormat::RGB8 | PixelFormat::K8 => {
+                vec![0xff; frame.width as usize * frame.height as usize]
+            },
+        };
+        let descriptor = ImageDescriptor {
+            size: DeviceIntSize::new(frame.width as i32, frame.height as i32),
+            stride: None,
+            format: WebRenderImageFormat::R8,
+            offset: 0,
+            flags: ImageDescriptorFlags::empty(),
+        };
+        (descriptor, GenericSharedMemory::from_vec(alpha))
+    }
+
     /// For animations the image already exists in a cache in 'Painter'. We just send the description.
     /// Currently we do not support 'PixelFormat::RGB8'
     pub fn webrender_image_descriptor_and_offset_for_frame(&self) -> Option<ImageDescriptor> {

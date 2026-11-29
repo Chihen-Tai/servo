@@ -69,6 +69,10 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_ellipse_corners_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.masking.enabled",
+        preferences.layout_css_masking_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.font-variations.enabled",
         preferences.layout_css_font_variations_enabled
     );
@@ -134,6 +138,9 @@ pub struct Preferences {
     pub dom_allow_preloading_module_descendants: bool,
     // feature: Clipboard API | #36084 | Web/API/Clipboard_API
     pub dom_async_clipboard_enabled: bool,
+    /// `navigator.clipboard.readText()` without a paste prompt, and `ClipboardItem` (whose
+    /// `read()`/`write()` are not implemented). For testing.
+    pub dom_async_clipboard_read_enabled: bool,
     pub dom_bluetooth_enabled: bool,
     pub dom_bluetooth_testing_enabled: bool,
     pub dom_allow_scripts_to_close_windows: bool,
@@ -359,6 +366,8 @@ pub struct Preferences {
     pub layout_css_container_queries_enabled: bool,
     /// Whether the `:has()` relational pseudo-class is supported.
     pub layout_css_has_selector_enabled: bool,
+    /// The `mask-*` properties. Layout applies the first `mask-image` layer that is an image.
+    pub layout_css_masking_enabled: bool,
     pub layout_css_ellipse_corners_enabled: bool,
     // feature: Variable fonts | #38800 | Web/CSS/Guides/Fonts/Variable_fonts
     pub layout_css_font_variations_enabled: bool,
@@ -563,7 +572,8 @@ impl Preferences {
             dom_adoptedstylesheet_enabled: true,
             dom_allow_preloading_module_descendants: false,
             dom_allow_scripts_to_close_windows: false,
-            dom_async_clipboard_enabled: false,
+            dom_async_clipboard_enabled: true,
+            dom_async_clipboard_read_enabled: false,
             dom_bluetooth_enabled: false,
             dom_bluetooth_testing_enabled: false,
             dom_canvas_capture_enabled: false,
@@ -571,7 +581,7 @@ impl Preferences {
             dom_canvas_backend: String::new(),
             dom_canvas_msg_buffer_size: 16,
             dom_composition_event_enabled: false,
-            dom_cookiestore_enabled: false,
+            dom_cookiestore_enabled: true,
             dom_credential_management_enabled: false,
             dom_crypto_subtle_enabled: true,
             dom_document_dblclick_dist: 1,
@@ -713,6 +723,7 @@ impl Preferences {
             layout_css_columns_enabled: false,
             layout_css_container_queries_enabled: false,
             layout_css_has_selector_enabled: true,
+            layout_css_masking_enabled: true,
             layout_css_ellipse_corners_enabled: false,
             layout_css_font_variations_enabled: false,
             layout_css_webkit_text_fill_color_enabled: false,
