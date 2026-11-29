@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crossbeam_channel::Sender;
 use embedder_traits::{
@@ -32,7 +33,9 @@ use webrender_api::units::{
     Au, DevicePixel, DevicePoint, DeviceRect, DeviceVector2D, LayoutTransform, LayoutVector2D,
     RectExt,
 };
-use webrender_api::{DocumentId, ExternalScrollId, PropertyBindingKey, ScrollLocation};
+use webrender_api::{
+    ApiHitTester, DocumentId, ExternalScrollId, PropertyBindingKey, ScrollLocation,
+};
 
 use crate::paint::RepaintReason;
 use crate::painter::Painter;
@@ -104,6 +107,8 @@ pub(crate) struct WebViewRenderer {
     /// but are waiting for processing. When they are handled by script, they may trigger
     /// scroll events depending on whether `preventDefault()` was called on the event.
     pending_wheel_events: FxHashMap<InputEventId, WheelEvent>,
+    /// See [`Painter::hit_test_last_frame`].
+    hit_tester: Arc<dyn ApiHitTester>,
     /// Touch input state machine
     touch_handler: TouchHandler,
     /// "Desktop-style" zoom that resizes the viewport to fit the window.
@@ -146,6 +151,7 @@ impl WebViewRenderer {
         refresh_driver: Rc<BaseRefreshDriver>,
         webrender_document: DocumentId,
         pinch_zoom_property_binding_key: PropertyBindingKey<LayoutTransform>,
+        hit_tester: Arc<dyn ApiHitTester>,
     ) -> Self {
         let hidpi_scale_factor = viewport_details.hidpi_scale_factor;
         let size = viewport_details.size * viewport_details.hidpi_scale_factor;
@@ -160,6 +166,7 @@ impl WebViewRenderer {
             touch_handler: TouchHandler::new(webview_id),
             pending_scroll_zoom_events: Default::default(),
             pending_wheel_events: Default::default(),
+            hit_tester,
             page_zoom: DEFAULT_PAGE_ZOOM,
             pinch_zoom: PinchZoom::new(rect),
             hidpi_scale_factor: Scale::new(hidpi_scale_factor.0),
@@ -431,6 +438,11 @@ impl WebViewRenderer {
             Some(point) => {
                 let hit_test_result = match event.event {
                     InputEvent::Touch(_) => self.touch_handler.get_hit_test_result_cache_value(),
+                    InputEvent::Wheel(_) | InputEvent::MouseMove(_) => {
+                        Painter::hit_test_last_frame(&*self.hit_tester, point)
+                            .into_iter()
+                            .nth(0)
+                    },
                     _ => None,
                 }
                 .or_else(|| self.hit_test(render_api, point).into_iter().nth(0));
@@ -465,6 +477,18 @@ impl WebViewRenderer {
             if let Some(input) = policy_input {
                 self.touch_handler.set_pan_policy_input(input);
             }
+        }
+
+        // Like other browsers' compositors, scroll right away unless a non-passive wheel
+        // listener could cancel the scroll; script still gets the (then uncancelable) event.
+        if let (InputEvent::Wheel(_), Some(hit)) = (&event.event, &hit_test_result) &&
+            !self
+                .pipelines
+                .get(&hit.pipeline_id)
+                .is_some_and(|pipeline| pipeline.has_non_passive_wheel_listeners) &&
+            let Some(wheel_event) = self.pending_wheel_events.remove(&event.id)
+        {
+            self.scroll_for_wheel_event(wheel_event);
         }
 
         if let Err(error) = self.embedder_to_constellation_sender.send(
@@ -809,7 +833,6 @@ impl WebViewRenderer {
     /// It is up to the caller to ensure that these events update the rendering appropriately.
     pub(crate) fn process_pending_scroll_and_pinch_zoom_events(
         &mut self,
-        render_api: &RenderApi,
     ) -> (PinchZoomResult, Option<ScrollResult>) {
         if self.pending_scroll_zoom_events.is_empty() {
             return (PinchZoomResult::DidNotPinchZoom, None);
@@ -873,7 +896,6 @@ impl WebViewRenderer {
 
         let scroll_result = combined_scroll_event.and_then(|combined_event| {
             self.scroll_node_at_device_point(
-                render_api,
                 combined_event.point.to_f32(),
                 combined_event.scroll,
                 combined_event.scroll_type,
@@ -907,7 +929,6 @@ impl WebViewRenderer {
     /// scrolled, the id, and the final scroll delta.
     fn scroll_node_at_device_point(
         &mut self,
-        render_api: &RenderApi,
         cursor: DevicePoint,
         scroll: Scroll,
         scroll_type: ScrollType,
@@ -927,7 +948,7 @@ impl WebViewRenderer {
             .touch_handler
             .get_hit_test_result_cache_value()
             .map(|result| vec![result])
-            .unwrap_or_else(|| self.hit_test(render_api, cursor));
+            .unwrap_or_else(|| Painter::hit_test_last_frame(&*self.hit_tester, cursor));
 
         // Iterate through all hit test results, processing only the first node of each pipeline.
         // This is needed to propagate the scroll events from a pipeline representing an iframe to
@@ -1202,11 +1223,15 @@ impl WebViewRenderer {
         if let Some(wheel_event) = self.pending_wheel_events.remove(&id) &&
             !result.contains(InputEventResult::DefaultPrevented)
         {
-            // A scroll delta for a wheel event is the inverse of the wheel delta.
-            let scroll_delta =
-                DeviceVector2D::new(-wheel_event.delta.x as f32, -wheel_event.delta.y as f32);
-            self.notify_scroll_event(Scroll::Delta(scroll_delta.into()), wheel_event.point);
+            self.scroll_for_wheel_event(wheel_event);
         }
+    }
+
+    fn scroll_for_wheel_event(&mut self, wheel_event: WheelEvent) {
+        // A scroll delta for a wheel event is the inverse of the wheel delta.
+        let scroll_delta =
+            DeviceVector2D::new(-wheel_event.delta.x as f32, -wheel_event.delta.y as f32);
+        self.notify_scroll_event(Scroll::Delta(scroll_delta.into()), wheel_event.point);
     }
 
     /// Get the transform from page to device pixels of this [`WebViewRenderer`]

@@ -476,6 +476,9 @@ pub(crate) struct Window {
     /// When this [`Window`] was last throttled, while it is.
     throttled_since: Cell<Option<Instant>>,
 
+    /// Whether `Paint` was told that this document has a non-passive wheel listener.
+    has_non_passive_wheel_listener: Cell<bool>,
+
     /// The window rectangle last fetched from the embedder, and when.
     #[no_trace]
     #[ignore_malloc_size_of = "Plain data"]
@@ -3992,6 +3995,15 @@ impl Window {
         self.throttled.get()
     }
 
+    /// Wheel scrolling over this document has to wait for script from now on. Never undone:
+    /// removing the listener again is rare.
+    pub(crate) fn note_non_passive_wheel_listener(&self) {
+        if !self.has_non_passive_wheel_listener.replace(true) {
+            self.paint_api()
+                .set_has_non_passive_wheel_listeners(self.webview_id(), self.pipeline_id());
+        }
+    }
+
     pub(crate) fn throttled_since(&self) -> Option<Instant> {
         self.throttled_since.get()
     }
@@ -4488,6 +4500,7 @@ impl Window {
             #[cfg(feature = "gamepad")]
             gamepads_requested: Cell::new(false),
             throttled_since: Default::default(),
+            has_non_passive_wheel_listener: Cell::new(false),
             client_window_cache: Default::default(),
             needs_hidden_shrink: Cell::new(false),
             frozen: Cell::new(false),
