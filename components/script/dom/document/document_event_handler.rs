@@ -2477,6 +2477,12 @@ impl DocumentEventHandler {
             self.window
                 .paint_api()
                 .scroll_viewport_by_delta(self.window.webview_id(), delta);
+            // The renderer animates the scroll and tells script the new offsets as it goes. Home
+            // and End also go to their absolute target below, in case the renderer has scrolled
+            // further than script knows yet.
+            if !matches!(scroll, KeyboardScroll::Home | KeyboardScroll::End) {
+                return;
+            }
         }
 
         // If this is the viewport and we cannot scroll, try to ask a parent viewport to scroll,

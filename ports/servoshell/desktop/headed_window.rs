@@ -843,10 +843,12 @@ impl HeadedWindow {
                 },
                 WindowEvent::MouseWheel { delta, .. } => {
                     let (delta_x, delta_y, mode) = match delta {
+                        // In pixels, but marked as lines: Paint scrolls mouse-wheel notches
+                        // smoothly.
                         MouseScrollDelta::LineDelta(delta_x, delta_y) => (
                             (delta_x * LINE_WIDTH) as f64,
                             (delta_y * LINE_HEIGHT) as f64,
-                            WheelMode::DeltaPixel,
+                            WheelMode::DeltaLine,
                         ),
                         MouseScrollDelta::PixelDelta(delta) => {
                             (delta.x, delta.y, WheelMode::DeltaPixel)

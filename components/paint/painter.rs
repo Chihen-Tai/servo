@@ -60,13 +60,17 @@ use wr_malloc_size_of::MallocSizeOfOps;
 
 use crate::Paint;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
-use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
+use crate::refresh_driver::{
+    AnimationRefreshDriverObserver, BaseRefreshDriver, RefreshDriverObserver,
+};
 use crate::render_notifier::RenderNotifier;
 use crate::screenshot::ScreenshotTaker;
 use crate::web_content_animation::WebContentAnimator;
 #[cfg(feature = "webgl")]
 use crate::webrender_external_images::WebGLExternalImages;
-use crate::webview_renderer::{PinchZoomResult, ScrollResult, UnknownWebView, WebViewRenderer};
+use crate::webview_renderer::{
+    PinchZoomResult, ScrollResult, SmoothScrollTarget, UnknownWebView, WebViewRenderer,
+};
 
 /// A [`Painter`] is responsible for all of the painting to a particular [`RenderingContext`].
 /// This holds all of the WebRender specific data structures and state necessary for painting
@@ -342,6 +346,8 @@ impl Painter {
                 scroll_result
             })
             .collect();
+
+        self.start_smooth_scrolls();
 
         let dynamic_properties_updated =
             self.web_content_animator.update(&self.webview_renderers) || need_zoom;
@@ -1103,12 +1109,26 @@ impl Painter {
         let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
             return;
         };
-        let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
-        let did_pinch_zoom = pinch_zoom_result == PinchZoomResult::DidPinchZoom;
-        self.maybe_send_scroll_and_dynamic_property_updates_transaction(
-            did_pinch_zoom,
-            scroll_results,
-        );
+        webview_renderer.start_smooth_scroll(SmoothScrollTarget::Viewport, delta);
+        self.start_smooth_scrolls();
+    }
+
+    /// Drive the smooth scrolls that just started (see
+    /// [`WebViewRenderer::start_smooth_scroll`]) at each frame start until they end.
+    fn start_smooth_scrolls(&mut self) {
+        let started: Vec<_> = self
+            .webview_renderers
+            .values_mut()
+            .filter_map(|webview_renderer| {
+                std::mem::take(&mut webview_renderer.smooth_scroll_started)
+                    .then_some(webview_renderer.id)
+            })
+            .collect();
+        for webview_id in started {
+            self.refresh_driver
+                .add_observer(Rc::new(SmoothScrollRefreshDriverObserver { webview_id }));
+            self.set_needs_repaint(RepaintReason::FrameStart);
+        }
     }
 
     pub(crate) fn update_epoch(
@@ -1795,6 +1815,30 @@ pub(crate) enum PaintMetricState {
     ),
     /// The metric has been sent to the constellation and no more work needs to be done.
     Sent,
+}
+
+/// Advances a [`WebViewRenderer`]'s smooth scroll at each frame start. See
+/// [`WebViewRenderer::start_smooth_scroll`].
+struct SmoothScrollRefreshDriverObserver {
+    webview_id: WebViewId,
+}
+
+impl RefreshDriverObserver for SmoothScrollRefreshDriverObserver {
+    fn frame_started(&self, painter: &mut Painter) -> bool {
+        let Some(webview_renderer) = painter.webview_renderers.get_mut(&self.webview_id) else {
+            return false;
+        };
+        let (pinch_zoom_result, scroll_results, running) = webview_renderer.smooth_scroll_step();
+        painter.maybe_send_scroll_and_dynamic_property_updates_transaction(
+            pinch_zoom_result == PinchZoomResult::DidPinchZoom,
+            scroll_results,
+        );
+        if running {
+            // Paint at the next frame start even if this step moved nothing new into view.
+            painter.set_needs_repaint(RepaintReason::FrameStart);
+        }
+        running
+    }
 }
 
 /// The latest scroll offsets `Paint` has given WebRender, by scroll node. WebRender asks for
