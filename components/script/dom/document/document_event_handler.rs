@@ -2089,15 +2089,17 @@ impl DocumentEventHandler {
         let event_type = "wheel".into();
 
         let cancelable = EventCancelable::from(
-            self.window
-                .upcast::<EventTarget>()
-                .has_non_passive_listener(&event_type) ||
-                node.inclusive_ancestors(ShadowIncluding::Yes)
-                    .any(|target| {
-                        target
-                            .upcast::<EventTarget>()
-                            .has_non_passive_listener(&event_type)
-                    }),
+            !event.uncancelable &&
+                (self
+                    .window
+                    .upcast::<EventTarget>()
+                    .has_non_passive_listener(&event_type) ||
+                    node.inclusive_ancestors(ShadowIncluding::Yes)
+                        .any(|target| {
+                            target
+                                .upcast::<EventTarget>()
+                                .has_non_passive_listener(&event_type)
+                        })),
         );
         // https://w3c.github.io/uievents/#event-wheelevents
         let dom_event = WheelEvent::new(

@@ -406,6 +406,9 @@ pub struct WheelDelta {
 pub struct WheelEvent {
     pub delta: WheelDelta,
     pub point: WebViewPoint,
+    /// Set by `Paint` for a wheel event that has already scrolled: script dispatches it as not
+    /// cancelable.
+    pub uncancelable: bool,
 }
 
 impl WheelEvent {
@@ -419,7 +422,11 @@ impl WheelEvent {
         if modifiers.contains(Modifiers::SHIFT) && delta.x == 0. && delta.z == 0. {
             std::mem::swap(&mut delta.x, &mut delta.y);
         }
-        WheelEvent { delta, point }
+        WheelEvent {
+            delta,
+            point,
+            uncancelable: false,
+        }
     }
 }
 

@@ -109,6 +109,8 @@ pub(crate) struct WebViewRenderer {
     /// scroll events depending on whether `preventDefault()` was called on the event.
     /// The `bool` is whether the event scrolls smoothly (it came from a mouse wheel's notch).
     pending_wheel_events: FxHashMap<InputEventId, (WheelEvent, bool)>,
+    /// The wheel gesture in progress over a document with non-passive wheel listeners.
+    wheel_transaction: Option<WheelTransaction>,
     /// See [`Painter::hit_test_last_frame`].
     hit_tester: Arc<dyn ApiHitTester>,
     /// The smooth scrolls still animating: at most one keyboard or mouse-wheel scroll (see
@@ -178,6 +180,7 @@ impl WebViewRenderer {
             touch_handler: TouchHandler::new(webview_id),
             pending_scroll_zoom_events: Default::default(),
             pending_wheel_events: Default::default(),
+            wheel_transaction: None,
             hit_tester,
             smooth_scrolls: Vec::new(),
             smooth_scroll_step_running: false,
@@ -439,7 +442,7 @@ impl WebViewRenderer {
     fn dispatch_input_event_with_hit_testing(
         &mut self,
         render_api: &RenderApi,
-        event: InputEventAndId,
+        mut event: InputEventAndId,
     ) -> bool {
         let event_point = event
             .event
@@ -499,14 +502,22 @@ impl WebViewRenderer {
 
         // Like other browsers' compositors, scroll right away unless a non-passive wheel
         // listener could cancel the scroll; script still gets the (then uncancelable) event.
-        if let (InputEvent::Wheel(_), Some(hit)) = (&event.event, &hit_test_result) &&
-            !self
+        // Over a document with such a listener only the first event of a wheel gesture waits
+        // for script (see `WheelTransaction`).
+        if let (InputEvent::Wheel(wheel), Some(hit)) = (&mut event.event, &hit_test_result) {
+            if !self
                 .pipelines
                 .get(&hit.pipeline_id)
-                .is_some_and(|pipeline| pipeline.has_non_passive_wheel_listeners) &&
-            let Some(wheel_event) = self.pending_wheel_events.remove(&event.id)
-        {
-            self.scroll_for_wheel_event(wheel_event);
+                .is_some_and(|pipeline| pipeline.has_non_passive_wheel_listeners)
+            {
+                if let Some(wheel_event) = self.pending_wheel_events.remove(&event.id) {
+                    self.scroll_for_wheel_event(wheel_event);
+                }
+            } else if WheelTransaction::scrolls_at_once(&mut self.wheel_transaction, event.id) {
+                wheel.uncancelable = true;
+                // With this event, any held back since the gesture's first one (on a timeout).
+                self.scroll_for_held_wheel_events();
+            }
         }
 
         if let Err(error) = self.embedder_to_constellation_sender.send(
@@ -1552,6 +1563,18 @@ impl WebViewRenderer {
         {
             self.scroll_for_wheel_event(wheel_event);
         }
+        if WheelTransaction::first_event_handled(&mut self.wheel_transaction, id, result) {
+            self.scroll_for_held_wheel_events();
+        }
+    }
+
+    /// Scroll for the wheel events of a gesture that were waiting for script's answer to its
+    /// first event. Script still answers them, but they no longer wait.
+    fn scroll_for_held_wheel_events(&mut self) {
+        let held: Vec<_> = self.pending_wheel_events.drain().map(|(_, e)| e).collect();
+        for wheel_event in held {
+            self.scroll_for_wheel_event(wheel_event);
+        }
     }
 
     fn scroll_for_wheel_event(&mut self, (wheel_event, smooth): (WheelEvent, bool)) {
@@ -1809,5 +1832,82 @@ mod tests {
         let total = LayoutVector2D::new(0.0, 500.0);
         let (_, velocity) = spring(total, LayoutVector2D::new(0.0, 800.0), 0.0);
         assert_eq!(velocity.y, 800.0);
+    }
+}
+
+/// A wheel gesture over a document with a non-passive wheel listener: wheel events less than
+/// [`Self::GAP`] apart, as Gecko's wheel input blocks and Chromium's scroll latching. Only its first
+/// event waits for script; if script does not cancel it, the rest of the gesture scrolls at
+/// once and script gets those events as not cancelable, as in Chromium. A listener added
+/// anywhere in the document (YouTube has one) made every wheel event wait for a busy script
+/// thread: scrolling stood still for 80-120 ms at a time.
+struct WheelTransaction {
+    first_event: InputEventId,
+    started: Instant,
+    last_event: Instant,
+    state: WheelTransactionState,
+}
+
+#[derive(PartialEq)]
+enum WheelTransactionState {
+    /// Waiting for script's answer to the first event.
+    Waiting,
+    /// Script did not cancel the first event, or did not answer within [`WheelTransaction::TIMEOUT`].
+    Scrolling,
+    /// Script canceled the first event: every event waits for script.
+    Prevented,
+}
+
+impl WheelTransaction {
+    /// Trackpad events come every 8 ms, also during momentum, and mouse wheel notches of one
+    /// spin are well under this apart.
+    const GAP: Duration = Duration::from_millis(500);
+    /// Gecko's `apz.content_response_timeout`.
+    const TIMEOUT: Duration = Duration::from_millis(400);
+
+    /// Whether the wheel event `id` scrolls without waiting for script, starting a new gesture
+    /// if the last one ended.
+    fn scrolls_at_once(transaction: &mut Option<Self>, id: InputEventId) -> bool {
+        let now = Instant::now();
+        match transaction {
+            Some(current) if now - current.last_event < Self::GAP => {
+                current.last_event = now;
+                if current.state == WheelTransactionState::Waiting &&
+                    now - current.started > Self::TIMEOUT
+                {
+                    current.state = WheelTransactionState::Scrolling;
+                }
+                current.state == WheelTransactionState::Scrolling
+            },
+            _ => {
+                *transaction = Some(Self {
+                    first_event: id,
+                    started: now,
+                    last_event: now,
+                    state: WheelTransactionState::Waiting,
+                });
+                false
+            },
+        }
+    }
+
+    /// Note script's answer to an input event. Returns true if it lets a waiting gesture scroll.
+    fn first_event_handled(
+        transaction: &mut Option<Self>,
+        id: InputEventId,
+        result: InputEventResult,
+    ) -> bool {
+        let Some(current) = transaction else {
+            return false;
+        };
+        if current.first_event != id || current.state != WheelTransactionState::Waiting {
+            return false;
+        }
+        current.state = if result.contains(InputEventResult::DefaultPrevented) {
+            WheelTransactionState::Prevented
+        } else {
+            WheelTransactionState::Scrolling
+        };
+        current.state == WheelTransactionState::Scrolling
     }
 }
