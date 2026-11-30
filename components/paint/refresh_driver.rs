@@ -125,7 +125,14 @@ impl BaseRefreshDriver {
 
     pub(crate) fn add_observer(&self, observer: Rc<dyn RefreshDriverObserver>) {
         let mut observers = self.observers.borrow_mut();
-        observers.push(observer);
+        let index = match observer.ticks_script() {
+            true => observers.len(),
+            false => observers
+                .iter()
+                .position(|observer| observer.ticks_script())
+                .unwrap_or(observers.len()),
+        };
+        observers.insert(index, observer);
 
         // If this is the first observer, make sure to observe the next frame.
         if observers.len() == 1 {
@@ -193,6 +200,15 @@ pub(crate) trait RefreshDriverObserver {
     /// `true` to keep observing or `false` if wants to stop observing and should be
     /// removed by the [`BaseRefreshDriver`].
     fn frame_started(&self, painter: &mut Painter) -> bool;
+
+    /// Whether this observer sends script its animation tick. Such observers are notified after
+    /// the others, so that the scroll offsets of a frame's smooth-scroll or fling step reach
+    /// script before the tick that runs the frame's requestAnimationFrame callbacks: otherwise a
+    /// callback could read the previous frame's scroll position, and the next one two frames'
+    /// movement at once.
+    fn ticks_script(&self) -> bool {
+        false
+    }
 }
 
 /// The [`AnimationRefreshDriverObserver`] is the default implementation of a
@@ -230,6 +246,10 @@ impl AnimationRefreshDriverObserver {
 }
 
 impl RefreshDriverObserver for AnimationRefreshDriverObserver {
+    fn ticks_script(&self) -> bool {
+        true
+    }
+
     fn frame_started(&self, painter: &mut Painter) -> bool {
         // If any WebViews are animating ask them to paint again for another animation tick.
         let animating_webviews = painter.animating_webviews();
