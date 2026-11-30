@@ -42,7 +42,7 @@ use crate::paint::RepaintReason;
 use crate::painter::Painter;
 use crate::pinch_zoom::PinchZoom;
 use crate::pipeline_details::PipelineDetails;
-use crate::refresh_driver::BaseRefreshDriver;
+use crate::refresh_driver::{BaseRefreshDriver, FrameTime};
 use crate::touch::{
     PanPolicyInput, PendingTouchInputEvent, TouchHandler, TouchIdMoveTracking, TouchMoveAllowed,
     TouchSequenceState,
@@ -1109,7 +1109,9 @@ impl WebViewRenderer {
         self.smooth_scroll_started |= none_running;
         self.smooth_scrolls.push(SmoothScroll {
             target,
-            start: Instant::now(),
+            requested_at: Instant::now(),
+            start: None,
+            sampled: 0.0,
             total: remaining + delta,
             applied: LayoutVector2D::zero(),
             velocity: LayoutVector2D::zero(),
@@ -1156,7 +1158,9 @@ impl WebViewRenderer {
                     destination: requested,
                     requested,
                 },
-                start: Instant::now(),
+                requested_at: Instant::now(),
+                start: None,
+                sampled: 0.0,
                 total: LayoutVector2D::zero(),
                 applied: LayoutVector2D::zero(),
                 velocity: LayoutVector2D::zero(),
@@ -1174,7 +1178,9 @@ impl WebViewRenderer {
             Some(previous) => previous,
             None => SmoothScroll {
                 target: SmoothScrollTarget::Viewport,
-                start: Instant::now(),
+                requested_at: Instant::now(),
+                start: None,
+                sampled: 0.0,
                 total: LayoutVector2D::zero(),
                 applied: LayoutVector2D::zero(),
                 velocity: LayoutVector2D::zero(),
@@ -1234,10 +1240,18 @@ impl WebViewRenderer {
         }
     }
 
-    /// Advance the smooth scrolls at a frame start: keyboard and mouse-wheel scrolls along an
-    /// ease-out curve, so the page moves at once and settles gently, script scrolls along
-    /// [`spring`]. The `bool` is whether any is still running.
-    pub(crate) fn smooth_scroll_step(&mut self) -> (PinchZoomResult, Vec<ScrollResult>, bool) {
+    /// Advance the smooth scrolls at the start of the frame `frame`: keyboard and mouse-wheel
+    /// scrolls along an ease-out curve, so the page moves at once and settles gently, script
+    /// scrolls along [`spring`]. Each is sampled at the frame's start, so that it moves by
+    /// even steps from one display refresh to the next, and starts one frame before its
+    /// first frame, so that the first refresh shows a frame's worth of motion. Before, the
+    /// first sample was taken from the input event plus a frame (29-45 ms into a 150 ms
+    /// scroll: two thirds of a Page Down in the first refresh). The `bool` is whether any is
+    /// still running.
+    pub(crate) fn smooth_scroll_step(
+        &mut self,
+        frame: FrameTime,
+    ) -> (PinchZoomResult, Vec<ScrollResult>, bool) {
         let mut pinch_zoom_result = PinchZoomResult::DidNotPinchZoom;
         let mut scroll_results = vec![];
         let smallest_visible_increment = 1.0 / self.device_pixels_per_page_pixel().get();
@@ -1258,7 +1272,7 @@ impl WebViewRenderer {
                 }) else {
                     // Not displayed yet: wait for a display list with the node, for a while.
                     if !smooth_scroll.started &&
-                        smooth_scroll.start.elapsed() < STALE_SCROLL_TREE_WAIT
+                        smooth_scroll.requested_at.elapsed() < STALE_SCROLL_TREE_WAIT
                     {
                         self.smooth_scrolls.push(smooth_scroll);
                     }
@@ -1278,7 +1292,9 @@ impl WebViewRenderer {
                     smooth_scroll.retarget_spring(current, new_destination);
                 }
             }
-            let elapsed = sample_time(smooth_scroll.start);
+            let start = *smooth_scroll.start.get_or_insert(frame.previous_start());
+            let elapsed = frame.start.saturating_duration_since(start).as_secs_f32();
+            smooth_scroll.sampled = elapsed;
             let (applied, running) = match smooth_scroll.target {
                 SmoothScrollTarget::Node {
                     destination,
@@ -1681,13 +1697,6 @@ const SMOOTH_SCROLL_DURATION: Duration = Duration::from_millis(150);
 /// CSSOM-View scroll-behavior"), with its `layout.css.scroll-snap.damping-ratio` of 1.
 const SPRING_CONSTANT: f32 = 250.0;
 
-/// The time since `start` at which a smooth scroll is sampled, in seconds: one display frame
-/// ahead, so that the frame right after a scroll started already moves (its result is
-/// displayed about a frame later anyway).
-fn sample_time(start: Instant) -> f32 {
-    (start.elapsed() + Duration::from_micros(16_667)).as_secs_f32()
-}
-
 /// The distance still to go and the velocity, `seconds` into a script smooth scroll that had
 /// `total` to go and started at `velocity` (CSS pixels per second). This is the motion of
 /// Firefox's CSSOM-View smooth scrolls (Gecko's AxisPhysicsMSDModel, MPL-2.0): a unit mass on
@@ -1771,7 +1780,13 @@ fn script_scroll_destination(
 /// See [`WebViewRenderer::start_smooth_scroll`].
 struct SmoothScroll {
     target: SmoothScrollTarget,
-    start: Instant,
+    /// When it was asked for.
+    requested_at: Instant,
+    /// When its motion starts: the start of the frame before its first frame, set at its
+    /// first frame. See [`WebViewRenderer::smooth_scroll_step`].
+    start: Option<Instant>,
+    /// The time since `start` it was last sampled at, in seconds.
+    sampled: f32,
     total: LayoutVector2D,
     applied: LayoutVector2D,
     /// The velocity a script smooth scroll started with. See [`spring`].
@@ -1784,10 +1799,13 @@ struct SmoothScroll {
 }
 
 impl SmoothScroll {
-    /// Restart a script smooth scroll from `current` towards `destination`, keeping the
-    /// velocity it has now.
+    /// Restart a script smooth scroll from `current` (where it was last sampled) towards
+    /// `destination`, keeping the velocity it has there.
     fn retarget_spring(&mut self, current: LayoutVector2D, destination: LayoutVector2D) {
-        let velocity = spring(self.total, self.velocity, sample_time(self.start)).1;
+        let velocity = match self.start {
+            Some(_) => spring(self.total, self.velocity, self.sampled).1,
+            None => self.velocity,
+        };
         self.total = destination - current;
         // Gecko's ClampVelocityToMaximum (ScrollAnimationMSDPhysics.cpp): no faster than the
         // spring could move from here, so the retargeted scroll does not overshoot.
@@ -1796,7 +1814,8 @@ impl SmoothScroll {
             velocity.x.clamp(-limit.x, limit.x),
             velocity.y.clamp(-limit.y, limit.y),
         );
-        self.start = Instant::now();
+        self.start = None;
+        self.sampled = 0.0;
         self.applied = LayoutVector2D::zero();
     }
 }

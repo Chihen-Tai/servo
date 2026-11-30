@@ -1889,10 +1889,12 @@ struct SmoothScrollRefreshDriverObserver {
 
 impl RefreshDriverObserver for SmoothScrollRefreshDriverObserver {
     fn frame_started(&self, painter: &mut Painter) -> bool {
+        let frame_time = painter.refresh_driver.frame_time();
         let Some(webview_renderer) = painter.webview_renderers.get_mut(&self.webview_id) else {
             return false;
         };
-        let (pinch_zoom_result, scroll_results, running) = webview_renderer.smooth_scroll_step();
+        let (pinch_zoom_result, scroll_results, running) =
+            webview_renderer.smooth_scroll_step(frame_time);
         painter.maybe_send_scroll_and_dynamic_property_updates_transaction(
             pinch_zoom_result == PinchZoomResult::DidPinchZoom,
             scroll_results,
