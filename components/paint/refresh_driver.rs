@@ -190,31 +190,17 @@ impl AnimationRefreshDriverObserver {
         }
     }
 
+    /// Returns whether this observer has to be added to the refresh driver. The animation is
+    /// ticked at the next frame start, not now: a tick here, outside the display's frame starts,
+    /// ran requestAnimationFrame callbacks requested outside a callback (from a timer, a promise
+    /// or an event) at once, every time, as fast as the page asked again.
     pub(crate) fn notify_animation_state_changed(
         &self,
         webview_renderer: &WebViewRenderer,
     ) -> bool {
-        if !webview_renderer.animating() {
-            // If no other WebView is animating we will officially stop animating once the
-            // next frame has been painted.
-            return false;
-        }
-
-        if let Err(error) =
-            self.constellation_sender
-                .send(EmbedderToConstellationMessage::TickAnimation(vec![
-                    webview_renderer.id,
-                ]))
-        {
-            warn!("Sending tick to constellation failed ({error:?}).");
-        }
-
-        if self.animating.get() {
-            return false;
-        }
-
-        self.animating.set(true);
-        true
+        // If no other WebView is animating we will officially stop animating at the next frame
+        // start.
+        webview_renderer.animating() && !self.animating.replace(true)
     }
 }
 

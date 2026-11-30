@@ -360,13 +360,15 @@ impl Painter {
             scroll_offset_updates,
         );
 
-        // A display frame started while WebRender is still building the last animation frame,
-        // so there is nothing new to paint. Start the next animation frame anyway: script then
-        // works on frame N + 1 while WebRender builds frame N, instead of every frame costing
-        // script time plus WebRender time. As Gecko's refresh driver, which keeps ticking with
-        // up to two transactions pending, at most two frames are in flight.
+        // A display frame started and there is nothing new to paint, because WebRender is still
+        // building the last animation frame or because the animation (a requestAnimationFrame
+        // loop that draws nothing) did not change the rendering. Tick the observers anyway, so
+        // that animations get exactly one tick per display frame from here: script then works
+        // on frame N + 1 while WebRender builds frame N, instead of every frame costing script
+        // time plus WebRender time. As Gecko's refresh driver, which ticks at every vsync while
+        // it has observers and keeps ticking with up to two transactions pending, at most two
+        // frames are in flight.
         if self.needs_repaint.get().is_empty() &&
-            self.has_pending_frames() &&
             self.pending_frames.get() < 2 &&
             self.refresh_driver.frame_started()
         {

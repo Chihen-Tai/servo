@@ -1423,28 +1423,11 @@ impl ScriptThread {
         }
 
         // Otherwise either the rendering needs to be updated, or animations are running
-        // without changing the DOM.
-        //
-        // rAF callbacks that do not change the rendering still run once per display frame,
-        // as in Gecko and Chromium: pages (and MotionMark's frame-rate detection and
-        // warm-up) measure the display rate with rAF loops that draw nothing, and slowing
-        // them to 30 ms made those pages see a 30 Hz display. The ticks follow a fixed
-        // 60 Hz grid instead of a delay after the last run, so the 2-9 ms by which macOS
-        // fires these timers late does not accumulate. While a frame is in flight the
-        // renderer sends the next tick, and this timer is only a fallback; ticking on the
-        // grid then would start frames out of step with presentation.
-        if running_animations && !needs_rendering_update && !self.rendering_frame_in_flight.get()
-        {
-            const FRAME: Duration = Duration::from_micros(16_667);
-            static GRID_ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-            let origin = *GRID_ORIGIN.get_or_init(Instant::now);
-            let into_frame = (Instant::now() - origin).as_micros() % FRAME.as_micros();
-            self.schedule_update_the_rendering_timer_if_necessary(
-                FRAME - Duration::from_micros(into_frame as u64),
-            );
-            return;
-        }
-
+        // without changing the DOM. rAF callbacks that do not change the rendering still run
+        // once per display frame, as in Gecko and Chromium: the renderer ticks animations at
+        // every display frame start, painted or not (pages, and MotionMark's frame-rate
+        // detection, measure the display rate with rAF loops that draw nothing). The timer
+        // below is only a fallback for when no tick comes.
         // Fall back to 30 ms (renderer ticks should arrive first) or, when the rendering
         // changed outside of an animation frame, 20 ms (50 FPS).
         let animation_delay = if running_animations && !needs_rendering_update {
