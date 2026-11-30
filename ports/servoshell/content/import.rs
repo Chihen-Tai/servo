@@ -64,6 +64,14 @@ fn find_sources() -> Vec<Source> {
         (Browser::Chrome, "Chromium", support.join("Chromium"), "History"),
         (Browser::Chrome, "Chrome", home.join(".config/google-chrome"), "History"),
         (Browser::Chrome, "Chromium", home.join(".config/chromium"), "History"),
+        // Linux: Firefox as a snap (Ubuntu's default) or a flatpak.
+        (Browser::Firefox, "Firefox", home.join("snap/firefox/common/.mozilla/firefox"), "places.sqlite"),
+        (Browser::Firefox, "Firefox", home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"), "places.sqlite"),
+        // Windows: %APPDATA% and %LOCALAPPDATA%.
+        (Browser::Firefox, "Firefox", home.join("AppData/Roaming/Mozilla/Firefox/Profiles"), "places.sqlite"),
+        (Browser::Chrome, "Chrome", home.join("AppData/Local/Google/Chrome/User Data"), "History"),
+        (Browser::Chrome, "Chromium", home.join("AppData/Local/Chromium/User Data"), "History"),
+        (Browser::Chrome, "Edge", home.join("AppData/Local/Microsoft/Edge/User Data"), "History"),
     ] {
         let Ok(entries) = std::fs::read_dir(&root) else {
             continue;

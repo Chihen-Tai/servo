@@ -265,7 +265,15 @@ fn build() -> Vec<Menu> {
         } else {
             "Quit"
         };
-        file.push(item(quit, Quit, cmd('Q')));
+        file.push(item(
+            quit,
+            Quit,
+            if cfg!(target_os = "windows") {
+                cmd_shift('Q')
+            } else {
+                cmd('Q')
+            },
+        ));
     }
     menus.push(Menu {
         title: "File",
@@ -857,7 +865,7 @@ mod tests {
     use keyboard_types::{Modifiers, NamedKey};
 
     use super::{Command, Entry, Shortcut, ShortcutKey, items, menus};
-    use crate::desktop::keyutils::{CMD_OR_ALT, CMD_OR_CONTROL};
+    use crate::desktop::keyutils::{CMD_OR_ALT, CMD_OR_CONTROL, TAB_NUMBER};
 
     /// The bindings of `HeadedWindow::handle_intercepted_key_bindings` and, for zoom and
     /// reload, `notify_input_event_handled`, with the menu command each one stands for.
@@ -888,7 +896,6 @@ mod tests {
             ),
             (cmd, Char('N'), Some(NewWindow)),
             (cmd, Char('T'), Some(NewTab)),
-            (cmd, Char('Q'), Some(Quit)),
             (cmd, Char('D'), Some(BookmarkPage)),
             (cmd, Char('F'), Some(Find)),
             (cmd | shift, Char('G'), None),
@@ -904,11 +911,12 @@ mod tests {
             (Modifiers::empty(), Named(NamedKey::F5), None),
         ];
         if !cfg!(target_os = "windows") {
+            bindings.push((cmd, Char('Q'), Some(Quit)));
             bindings.push((cmd, Char(']'), Some(Forward)));
             bindings.push((cmd, Char('['), Some(Back)));
         }
         for digit in '1'..='9' {
-            bindings.push((cmd, Char(digit), None));
+            bindings.push((TAB_NUMBER, Char(digit), None));
         }
         bindings
     }

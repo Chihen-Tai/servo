@@ -181,6 +181,24 @@ pub fn fallback_font_families(options: FallbackFontSelectionOptions) -> Vec<&'st
         families.push("Noto Color Emoji");
     }
 
+    // Han and Bopomofo: the Noto CJK variant of the user's locale first (TC for zh-TW, ...), as
+    // Firefox's per-language font prefs do; add_noto_fallback_families tries HK before SC/TC.
+    if matches!(
+        Script::from(options.character),
+        Script::Bopomofo | Script::Han
+    ) {
+        let locale = net_traits::get_current_locale().0.as_str();
+        families.push(match locale {
+            _ if options.language == language!("ja") || locale.starts_with("ja") => {
+                "Noto Sans CJK JP"
+            },
+            _ if locale.starts_with("ko") => "Noto Sans CJK KR",
+            "zh-TW" => "Noto Sans CJK TC",
+            "zh-HK" | "zh-MO" => "Noto Sans CJK HK",
+            _ => "Noto Sans CJK SC",
+        });
+    }
+
     add_noto_fallback_families(options.clone(), &mut families);
 
     if let Some(block) = options.character.block() {

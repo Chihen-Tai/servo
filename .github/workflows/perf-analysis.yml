@@ -73,7 +73,7 @@ jobs:
           path: prebuilt-servoshell
       - name: Extract prebuilt servoshell
         if: ${{ inputs.servo-binary-artifact != '' }}
-        run: tar -xzf prebuilt-servoshell/servo-tech-demo.tar.gz -C prebuilt-servoshell
+        run: tar -xzf prebuilt-servoshell/ferrate.tar.gz -C prebuilt-servoshell
       - name: Free Disk Space (Ubuntu)
         uses: jlumbroso/free-disk-space@main
         if: ${{ inputs.servo-binary-artifact == '' && runner.environment != 'self-hosted' }}
@@ -127,7 +127,7 @@ jobs:
       - name: Prepare study
         run: |
           if [ "${{ inputs.servo-binary-artifact }}" != "" ]; then
-            SERVO_BINARY="$GITHUB_WORKSPACE/prebuilt-servoshell/servo/servoshell"
+            SERVO_BINARY="$GITHUB_WORKSPACE/prebuilt-servoshell/ferrate/servoshell"
           else
             SERVO_BINARY="$GITHUB_WORKSPACE/target/${{ inputs.profile }}/servoshell"
           fi

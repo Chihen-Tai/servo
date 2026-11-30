@@ -51,7 +51,9 @@ use crate::desktop::accelerated_gl_media::setup_gl_accelerated_media;
 use crate::desktop::dialog::Dialog;
 use crate::desktop::event_loop::{AppEvent, RepaintEventLoopWaker};
 use crate::desktop::gui::Gui;
-use crate::desktop::keyutils::{CMD_OR_CONTROL, keyboard_modifiers_from_winit_modifiers};
+use crate::desktop::keyutils::{
+    CMD_OR_CONTROL, TAB_NUMBER, keyboard_modifiers_from_winit_modifiers,
+};
 use crate::prefs::ServoShellPreferences;
 use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
 use crate::window::{
@@ -494,16 +496,16 @@ impl HeadedWindow {
                 || active_webview.exit_fullscreen(),
             )
             // Select the first 8 tabs via shortcuts
-            .shortcut(CMD_OR_CONTROL, '1', || window.activate_webview_by_index(0))
-            .shortcut(CMD_OR_CONTROL, '2', || window.activate_webview_by_index(1))
-            .shortcut(CMD_OR_CONTROL, '3', || window.activate_webview_by_index(2))
-            .shortcut(CMD_OR_CONTROL, '4', || window.activate_webview_by_index(3))
-            .shortcut(CMD_OR_CONTROL, '5', || window.activate_webview_by_index(4))
-            .shortcut(CMD_OR_CONTROL, '6', || window.activate_webview_by_index(5))
-            .shortcut(CMD_OR_CONTROL, '7', || window.activate_webview_by_index(6))
-            .shortcut(CMD_OR_CONTROL, '8', || window.activate_webview_by_index(7))
+            .shortcut(TAB_NUMBER, '1', || window.activate_webview_by_index(0))
+            .shortcut(TAB_NUMBER, '2', || window.activate_webview_by_index(1))
+            .shortcut(TAB_NUMBER, '3', || window.activate_webview_by_index(2))
+            .shortcut(TAB_NUMBER, '4', || window.activate_webview_by_index(3))
+            .shortcut(TAB_NUMBER, '5', || window.activate_webview_by_index(4))
+            .shortcut(TAB_NUMBER, '6', || window.activate_webview_by_index(5))
+            .shortcut(TAB_NUMBER, '7', || window.activate_webview_by_index(6))
+            .shortcut(TAB_NUMBER, '8', || window.activate_webview_by_index(7))
             // Cmd/Ctrl 9 is a bit different in that it focuses the last tab instead of the 9th
-            .shortcut(CMD_OR_CONTROL, '9', || {
+            .shortcut(TAB_NUMBER, '9', || {
                 let len = window.tab_count();
                 if len > 0 {
                     window.activate_webview_by_index(len - 1)
@@ -546,7 +548,10 @@ impl HeadedWindow {
                     TopLevelWebViewCreationRequest::WithUrl(crate::prefs::newtab_url()),
                 );
             })
-            .shortcut(CMD_OR_CONTROL, 'Q', || state.schedule_exit())
+            // Windows quits with Ctrl+Shift+Q (a menu shortcut), as Firefox does.
+            .optional_shortcut(cfg!(not(target_os = "windows")), CMD_OR_CONTROL, 'Q', || {
+                state.schedule_exit()
+            })
             .shortcut(CMD_OR_CONTROL, 'D', || {
                 super::places_ui::toggle_bookmark(window)
             })

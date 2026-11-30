@@ -1,23 +1,22 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Servo Tech Demo"
-           Manufacturer="The Servo Authors"
-           UpgradeCode="060cd15d-eab1-4614-b438-3988e3efdcf1"
+  <Package Name="Ferrate"
+           Manufacturer="Ferrate"
+           UpgradeCode="5d6f1f39-8a0e-4c6b-9a57-2f3e1c0b7a41"
            Language="1033"
            Codepage="1252"
            Version="0.8.0"
            InstallerVersion="200">
     <SummaryInformation Keywords="Installer"
-                        Description="Servo Tech Demo Installer"
-                        Manufacturer="The Servo Authors"/>
+                        Description="Ferrate Installer"
+                        Manufacturer="Ferrate"/>
     <MajorUpgrade AllowDowngrades="yes"/>
     <Media Id="1"
-           Cabinet="Servo.cab"
+           Cabinet="Ferrate.cab"
            EmbedCab="yes"/>
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="Servo" Name="Servo">
-        <Directory Id="INSTALLDIR" Name="Servo Tech Demo">
+      <Directory Id="INSTALLDIR" Name="Ferrate">
             <Component Id="Servo"
-                       Guid="95bcea71-78bb-4ec8-9766-44bc01443840"
+                       Guid="b8f0c3a2-6d47-4e1f-9c35-0a7e2d9f4b16"
                        Bitness="always64">
               <File Id="ServoEXE"
                     Name="servoshell.exe"
@@ -29,22 +28,21 @@
             </Component>
 
             ${include_directory(resources_path, "resources")}
-          </Directory>
         </Directory>
       </StandardDirectory>
 
       <StandardDirectory Id="ProgramMenuFolder">
-        <Directory Id="ProgramMenuDir" Name="Servo Tech Demo">
-          <Component Id="ProgramMenuDir" Guid="e04737ce-16eb-4977-9b4c-ed2db8a5a77d">
+        <Directory Id="ProgramMenuDir" Name="Ferrate">
+          <Component Id="ProgramMenuDir" Guid="3e9a7c55-1b2d-4f80-8e6a-c4d1f0a92b37">
             <RemoveFolder Id="ProgramMenuDir" On="both"/>
             <RegistryValue Root="HKCU"
-                           Key="Software\Servo\Servo Tech Demo"
+                           Key="Software\Ferrate\Ferrate"
                            Type="string"
                            Value=""
                            KeyPath="yes"/>
-            <Shortcut Id="StartMenuServoTechDemo"
+            <Shortcut Id="StartMenuFerrate"
               Directory="ProgramMenuDir"
-              Name="Servo Tech Demo"
+              Name="Ferrate"
               Target="[INSTALLDIR]servoshell.exe"
               WorkingDirectory="INSTALLDIR"
               Icon="servoshell.exe"/>

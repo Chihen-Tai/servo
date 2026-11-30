@@ -29,9 +29,13 @@ impl Process {
         loop {
             let exited = match self {
                 Self::Unsandboxed(child) => !matches!(child.try_wait(), Ok(None)),
+                #[cfg(unix)]
                 Self::Sandboxed(pid) => unsafe {
                     libc::waitpid(*pid as i32, std::ptr::null_mut(), libc::WNOHANG) != 0
                 },
+                // Only gaol (Linux) creates sandboxed processes.
+                #[cfg(not(unix))]
+                Self::Sandboxed(_) => true,
             };
             if exited {
                 return;
@@ -47,10 +51,13 @@ impl Process {
                 let _ = child.kill();
                 let _ = child.wait();
             },
+            #[cfg(unix)]
             Self::Sandboxed(pid) => unsafe {
                 libc::kill(*pid as i32, libc::SIGKILL);
                 libc::waitpid(*pid as i32, std::ptr::null_mut(), 0);
             },
+            #[cfg(not(unix))]
+            Self::Sandboxed(_) => {},
         }
     }
 

@@ -221,7 +221,7 @@ jobs:
         id: upload-tarball
         with:
           name: ${{ inputs.uploaded-artifact-name }}
-          path: target/${{ inputs.profile }}/servo-tech-demo.tar.gz
+          path: target/${{ inputs.profile }}/ferrate.tar.gz
           if-no-files-found: error
       # Rebuild with `tracing-perfetto` for perf-analysis. This reuses the cargo
       # cache from the build above, so only the crates affected by the feature are
@@ -241,7 +241,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.profile }}-binary-linux-tracing
-          path: target/${{ inputs.profile }}/servo-tech-demo.tar.gz
+          path: target/${{ inputs.profile }}/ferrate.tar.gz
           if-no-files-found: error
       - name: Collect artifact IDs needed by the release workflow
         id: artifact_ids
