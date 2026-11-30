@@ -47,6 +47,40 @@ pub(crate) struct FrameTime {
 }
 
 impl FrameTime {
+    /// Note a frame start signaled at `now`. The signal comes a scheduling delay after the
+    /// vblank, never before it, and the delay varies by a millisecond or more, which made smooth
+    /// scrolls move by uneven steps (7% at full speed). So the start is predicted from the last
+    /// one at the interval; a signal before the prediction (closer to the vblank) moves it half
+    /// way there, a later one only by a sixteenth of the difference.
+    /// ponytail: guesses the vblank from the signal times; the display link's own timestamps
+    /// would be exact if `RefreshDriver` passed them on.
+    fn observe(&mut self, now: Instant) {
+        let since = now.saturating_duration_since(self.start);
+        // A second signal in the same frame.
+        if since < Duration::from_millis(4) {
+            return;
+        }
+        // A faster display.
+        if since < self.interval * 3 / 4 {
+            self.interval = since;
+            self.start = now;
+            return;
+        }
+        let frames = (since.as_secs_f64() / self.interval.as_secs_f64()).round();
+        // Nothing observed frames for a while: start over.
+        if frames > 4.0 {
+            self.start = now;
+            return;
+        }
+        let predicted = self.start + self.interval.mul_f64(frames);
+        let start = match now.checked_duration_since(predicted) {
+            Some(late) => predicted + late / 16,
+            None => predicted - (predicted - now) / 2,
+        };
+        self.interval = (self.interval * 15 + (start - self.start).div_f64(frames)) / 16;
+        self.start = start;
+    }
+
     /// The start of the frame before this one.
     pub(crate) fn previous_start(&self) -> Instant {
         self.start.checked_sub(self.interval).unwrap_or(self.start)
@@ -131,21 +165,7 @@ impl BaseRefreshDriver {
         let event_loop_waker = self.event_loop_waker.clone_box();
         let frame_time = self.frame_time.clone();
         self.refresh_driver.observe_next_frame(Box::new(move || {
-            let now = Instant::now();
-            let mut frame_time = frame_time.lock().unwrap();
-            // Two observations in one frame, or frames that nothing observed in between, are not
-            // a frame interval; the rest jitter by the callback's delay, so they are averaged.
-            // ponytail: a display slower than 1.5x the estimate (below 40 Hz from 60) keeps the
-            // estimate; take the display link's nominal period if that matters.
-            let interval = now - frame_time.start;
-            if interval >= Duration::from_millis(4) && interval < frame_time.interval * 3 / 4 {
-                frame_time.interval = interval;
-            } else if interval >= Duration::from_millis(4) && interval < frame_time.interval * 3 / 2
-            {
-                frame_time.interval = (frame_time.interval * 7 + interval) / 8;
-            }
-            frame_time.start = now;
-            drop(frame_time);
+            frame_time.lock().unwrap().observe(Instant::now());
             waiting_for_frame.store(false, Ordering::Relaxed);
             event_loop_waker.wake();
         }));
@@ -311,6 +331,32 @@ impl Drop for TimerRefreshDriver {
         let _ = self.sender.send(TimerThreadMessage::Quit);
         if let Some(join_handle) = self.join_handle.take() {
             let _ = join_handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_starts_follow_the_vblank_not_the_signal_delay() {
+        let vblank = Duration::from_micros(16_667);
+        let origin = Instant::now();
+        let mut frame_time = FrameTime {
+            start: origin,
+            interval: Duration::from_micros(16_000),
+        };
+        let mut previous = origin;
+        for frame in 1..200u32 {
+            // Signals 0-2 ms late, unevenly.
+            let delay = Duration::from_micros(u64::from(frame * 7919 % 2000));
+            frame_time.observe(origin + vblank * frame + delay);
+            if frame > 30 {
+                let step = (frame_time.start - previous).as_secs_f64() * 1000.0;
+                assert!((step - 16.667).abs() < 0.3, "{frame}: {step}");
+            }
+            previous = frame_time.start;
         }
     }
 }
