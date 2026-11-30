@@ -22,6 +22,12 @@ pub const CMD_OR_ALT: Modifiers = Modifiers::META;
 #[cfg(not(target_os = "macos"))]
 pub const CMD_OR_ALT: Modifiers = Modifiers::ALT;
 
+// Selecting a tab by number: Alt+1..9 on Linux, as in Firefox; Cmd or Ctrl elsewhere.
+#[cfg(target_os = "linux")]
+pub const TAB_NUMBER: Modifiers = Modifiers::ALT;
+#[cfg(not(target_os = "linux"))]
+pub const TAB_NUMBER: Modifiers = CMD_OR_CONTROL;
+
 trait FromWinitKeyEvent {
     fn from_winit_key_event(key_event: &KeyEvent) -> Self;
 }
