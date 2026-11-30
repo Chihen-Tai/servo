@@ -1,0 +1,33 @@
+# Menu entry for Ferrate on Linux; the file name matches the Wayland app id and X11 WM_CLASS
+# that the window sets, so the taskbar groups windows under this icon.
+#
+# From the unpacked `./mach package` tarball (the `ferrate/` directory):
+#   mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
+#   sed "s#FERRATE_DIR#$PWD#g" resources/org.ferrate.Ferrate.desktop \
+#       > ~/.local/share/applications/org.ferrate.Ferrate.desktop
+#   cp resources/ferrate.svg ~/.local/share/icons/hicolor/scalable/apps/org.ferrate.Ferrate.svg
+#   update-desktop-database ~/.local/share/applications
+# Default browser: xdg-settings set default-web-browser org.ferrate.Ferrate.desktop
+[Desktop Entry]
+Version=1.0
+Name=Ferrate
+GenericName=Web Browser
+Comment=Browse the Web
+Exec=FERRATE_DIR/servoshell %u
+Icon=org.ferrate.Ferrate
+Terminal=false
+Type=Application
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=true
+StartupWMClass=org.ferrate.Ferrate
+Categories=Network;WebBrowser;
+Keywords=web;browser;internet;
+Actions=new-window;new-private-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=FERRATE_DIR/servoshell %u
+
+[Desktop Action new-private-window]
+Name=New Private Window
+Exec=FERRATE_DIR/servoshell --private-window %u

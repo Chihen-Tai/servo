@@ -409,7 +409,7 @@ class PackageCommands(CommandBase):
                 print("WiX build exited with return value %d" % e.returncode)
                 return e.returncode
             dir_to_installer = path.join(dir_to_msi, "Installer.msi")
-            print("Packaged Servo into " + dir_to_installer)
+            print("Packaged Ferrate into " + dir_to_installer)
 
             # Register the WiX extension used by the bundle below. The extension is fetched
             # from NuGet and cached under %USERPROFILE%\.wix\extensions. Pin the version to
@@ -434,10 +434,10 @@ class PackageCommands(CommandBase):
                 )
                 return result.returncode
 
-            # Generate bundle with Servo installer.
+            # Generate bundle with Ferrate installer; WiX names it after the .wxs file.
             print("Creating bundle")
-            shutil.copy(path.join(dir_to_root, "support", "windows", "ServoShell.wxs"), dir_to_msi)
-            bundle_wxs_path = path.join(dir_to_msi, "ServoShell.wxs")
+            bundle_wxs_path = path.join(dir_to_msi, "FerrateSetup.wxs")
+            shutil.copy(path.join(dir_to_root, "support", "windows", "ServoShell.wxs"), bundle_wxs_path)
             try:
                 with cd(dir_to_msi):
                     subprocess.check_call(
@@ -454,12 +454,12 @@ class PackageCommands(CommandBase):
             except subprocess.CalledProcessError as e:
                 print("WiX build exited with return value %d" % e.returncode)
                 return e.returncode
-            print("Packaged Servo into " + path.join(dir_to_msi, "ServoShell.exe"))
+            print("Packaged Ferrate into " + path.join(dir_to_msi, "FerrateSetup.exe"))
 
             print("Creating ZIP")
-            zip_path = path.join(dir_to_msi, "ServoShell.zip")
-            archive_deterministically(dir_to_temp, zip_path, prepend_path="servo/")
-            print("Packaged Servo into " + zip_path)
+            zip_path = path.join(dir_to_msi, "Ferrate.zip")
+            archive_deterministically(dir_to_temp, zip_path, prepend_path="ferrate/")
+            print("Packaged Ferrate into " + zip_path)
 
             print("Cleaning up")
             delete(dir_to_temp)
@@ -477,13 +477,13 @@ class PackageCommands(CommandBase):
             shutil.copy(binary_path, dir_to_temp)
 
             print("Creating tarball")
-            tar_path = path.join(target_dir, "servo-tech-demo.tar.gz")
+            tar_path = path.join(target_dir, "ferrate.tar.gz")
 
-            archive_deterministically(dir_to_temp, tar_path, prepend_path="servo/")
+            archive_deterministically(dir_to_temp, tar_path, prepend_path="ferrate/")
 
             print("Cleaning up")
             delete(dir_to_temp)
-            print("Packaged Servo into " + tar_path)
+            print("Packaged Ferrate into " + tar_path)
 
     @Command("install", description="Install Servo (currently, Android and Windows only)", category="package")
     @CommandArgument("--android", action="store_true", help="Install on Android")
@@ -531,8 +531,9 @@ class PackageCommands(CommandBase):
             hdc_path = path.join(env["OHOS_SDK_NATIVE"], "../", "toolchains", "hdc")
             exec_command = [hdc_path, "install", "-r", pkg_path]
         elif is_windows():
-            pkg_path = path.join(path.dirname(binary_path), "msi", "Servo.msi")
-            exec_command = ["msiexec", "/i", pkg_path]
+            # The bundle runs the MSI it contains (packaging deletes the bare Installer.msi).
+            pkg_path = path.join(path.dirname(binary_path), "msi", "FerrateSetup.exe")
+            exec_command = [pkg_path]
         else:
             print("install command not supported for the current target")
             return 1

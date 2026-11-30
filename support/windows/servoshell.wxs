@@ -1,11 +1,11 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
-  <Bundle Name="ServoShell"
+  <Bundle Name="Ferrate"
           Version="1.0"
-          UpgradeCode="91b09c7e-6c0d-4166-b806-1dc724acf728">
+          UpgradeCode="c2a4e6f8-0b1d-4e3f-a5b7-c9d1e3f5a7b9">
 
     <Variable Name="InstallFolder"
           Type="formatted"
-          Value="[ProgramFiles64Folder]Servo\Servo Tech Demo"
+          Value="[ProgramFiles64Folder]Ferrate"
           bal:Overridable="yes" />
 
     <BootstrapperApplication>
@@ -18,7 +18,7 @@
       <MsiPackage
           SourceFile="Installer.msi"
           Compressed="yes"
-          DisplayName="ServoShell"
+          DisplayName="Ferrate"
           ForcePerMachine="yes">
         <MsiProperty Name="INSTALLDIR" Value="[InstallFolder]" />
       </MsiPackage>
