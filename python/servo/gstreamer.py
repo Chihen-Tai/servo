@@ -218,8 +218,8 @@ def package_gstreamer_dylibs(binary_path: str, library_target_directory: str, ta
 
     # Detect when the packaged library versions do not reflect our current version of GStreamer,
     # by writing a marker file with the packaged GStreamer version into the target directory.
-    # The plugin list is part of the marker, so adding a plugin repackages.
-    plugin_list_hash = hashlib.sha1("\n".join(sorted(macos_plugins())).encode()).hexdigest()[:12]
+    # The plugin list and GStreamer root are part of the marker, so changing either repackages.
+    plugin_list_hash = hashlib.sha1("\n".join(sorted(macos_plugins()) + [gstreamer_root]).encode()).hexdigest()[:12]
     marker_file = os.path.join(library_target_directory, f".gstreamer-{gstreamer_version}-{plugin_list_hash}")
 
     print()
