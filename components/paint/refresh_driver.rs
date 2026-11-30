@@ -133,11 +133,16 @@ impl BaseRefreshDriver {
         self.refresh_driver.observe_next_frame(Box::new(move || {
             let now = Instant::now();
             let mut frame_time = frame_time.lock().unwrap();
-            // Two observations in one frame or a gap while nothing was animating are not a
-            // frame interval.
+            // Two observations in one frame, or frames that nothing observed in between, are not
+            // a frame interval; the rest jitter by the callback's delay, so they are averaged.
+            // ponytail: a display slower than 1.5x the estimate (below 40 Hz from 60) keeps the
+            // estimate; take the display link's nominal period if that matters.
             let interval = now - frame_time.start;
-            if (Duration::from_millis(4)..Duration::from_millis(40)).contains(&interval) {
+            if interval >= Duration::from_millis(4) && interval < frame_time.interval * 3 / 4 {
                 frame_time.interval = interval;
+            } else if interval >= Duration::from_millis(4) && interval < frame_time.interval * 3 / 2
+            {
+                frame_time.interval = (frame_time.interval * 7 + interval) / 8;
             }
             frame_time.start = now;
             drop(frame_time);
