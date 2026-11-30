@@ -51,7 +51,7 @@ use webrender_api::{
     self, ApiHitTester, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect,
     DisplayListPayload, DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId,
     FontInstanceFlags, FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey,
-    FontVariation, HitTestResult, ImageData, ImageKey, NativeFontHandle,
+    FontVariation, FramePublishId, HitTestResult, ImageData, ImageKey, NativeFontHandle,
     PipelineId as WebRenderPipelineId, PropertyBinding, PropertyBindingKey, PropertyValue,
     ReferenceFrameKind, RenderReasons, SampledScrollOffset, SpaceAndClipInfo, SpatialId,
     TransformStyle,
@@ -96,6 +96,9 @@ pub(crate) struct Painter {
 
     /// The number of frames pending to receive from WebRender.
     pub(crate) pending_frames: Cell<usize>,
+    /// The newest WebRender frame `Paint` has heard is ready (its `FramePublishId`). A paint
+    /// shows that frame and no newer one. See [`Self::note_frame_published`].
+    published_frame: Cell<u64>,
 
     /// Whether a transaction was sent to WebRender since the scene builder was last flushed, so
     /// that its hit tester may not reflect the latest display lists yet.
@@ -303,6 +306,7 @@ impl Painter {
             rendering_context,
             needs_repaint: Cell::default(),
             pending_frames: Default::default(),
+            published_frame: Default::default(),
             scene_may_be_stale: Cell::default(),
             screenshot_taker: Default::default(),
             refresh_driver,
@@ -356,13 +360,15 @@ impl Painter {
             scroll_offset_updates,
         );
 
-        // A display frame started while WebRender is still building the last animation frame,
-        // so there is nothing new to paint. Start the next animation frame anyway: script then
-        // works on frame N + 1 while WebRender builds frame N, instead of every frame costing
-        // script time plus WebRender time. As Gecko's refresh driver, which keeps ticking with
-        // up to two transactions pending, at most two frames are in flight.
+        // A display frame started and there is nothing new to paint, because WebRender is still
+        // building the last animation frame or because the animation (a requestAnimationFrame
+        // loop that draws nothing) did not change the rendering. Tick the observers anyway, so
+        // that animations get exactly one tick per display frame from here: script then works
+        // on frame N + 1 while WebRender builds frame N, instead of every frame costing script
+        // time plus WebRender time. As Gecko's refresh driver, which ticks at every vsync while
+        // it has observers and keeps ticking with up to two transactions pending, at most two
+        // frames are in flight.
         if self.needs_repaint.get().is_empty() &&
-            self.has_pending_frames() &&
             self.pending_frames.get() < 2 &&
             self.refresh_driver.frame_started()
         {
@@ -473,6 +479,8 @@ impl Painter {
             time_profiler_channel.clone(),
             || {
                 if let Some(renderer) = self.webrender_renderer.as_mut() {
+                    renderer
+                        .set_target_frame_publish_id(FramePublishId(self.published_frame.get()));
                     renderer.update();
                 }
 
@@ -945,6 +953,18 @@ impl Painter {
 
     pub(crate) fn decrement_pending_frames(&self) {
         self.pending_frames.set(self.pending_frames.get() - 1);
+    }
+
+    /// Note that WebRender published the frame `frame_publish_id`, as its new-frame message
+    /// says. A paint renders the newest frame noted before it, not one that WebRender
+    /// finishes while the paint runs: a smooth scroll steps at the frame start, just before
+    /// painting, and the frame for that step was otherwise painted at once when WebRender
+    /// built it before `Renderer::update` got to the end of its queue (a slow update, as
+    /// after a new display list) and at the next frame start when it did not. The screen
+    /// then stood still for a refresh and jumped twice as far in the next.
+    pub(crate) fn note_frame_published(&self, frame_publish_id: u64) {
+        self.published_frame
+            .set(self.published_frame.get().max(frame_publish_id));
     }
 
     pub(crate) fn report_memory(&self) -> MemoryReport {
@@ -1871,10 +1891,12 @@ struct SmoothScrollRefreshDriverObserver {
 
 impl RefreshDriverObserver for SmoothScrollRefreshDriverObserver {
     fn frame_started(&self, painter: &mut Painter) -> bool {
+        let frame_time = painter.refresh_driver.frame_time();
         let Some(webview_renderer) = painter.webview_renderers.get_mut(&self.webview_id) else {
             return false;
         };
-        let (pinch_zoom_result, scroll_results, running) = webview_renderer.smooth_scroll_step();
+        let (pinch_zoom_result, scroll_results, running) =
+            webview_renderer.smooth_scroll_step(frame_time);
         painter.maybe_send_scroll_and_dynamic_property_updates_transaction(
             pinch_zoom_result == PinchZoomResult::DidPinchZoom,
             scroll_results,

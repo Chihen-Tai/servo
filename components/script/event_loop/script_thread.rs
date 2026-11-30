@@ -311,6 +311,12 @@ pub struct ScriptThread {
     /// waits for its canvas images, so that the renderer will send the next animation tick.
     rendering_frame_in_flight: Cell<bool>,
 
+    /// When the renderer last sent an animation tick (at a display frame start), and whether
+    /// one arrived since the last "update the rendering". See
+    /// [`ScriptThread::is_rendering_opportunity`].
+    last_animation_tick: Cell<Option<Instant>>,
+    animation_tick_pending: Cell<bool>,
+
     /// WebDriver requests waiting for the next rendering update of a document
     /// (`WebDriverScriptCommand::WaitForRenderingUpdate`).
     #[no_trace]
@@ -1022,6 +1028,8 @@ impl ScriptThread {
                     idle_gc_usage: Default::default(),
                     idle_gc_since: Default::default(),
                     rendering_frame_in_flight: Default::default(),
+                    last_animation_tick: Default::default(),
+                    animation_tick_pending: Default::default(),
                     webdriver_rendering_waiters: Default::default(),
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
@@ -1156,6 +1164,7 @@ impl ScriptThread {
     ///
     /// Returns true if any reflows produced a new display list.
     pub(crate) fn update_the_rendering(&self, cx: &mut JSContext) -> bool {
+        let rendering_opportunity = self.is_rendering_opportunity();
         self.last_render_opportunity_time.set(Some(Instant::now()));
         self.cancel_scheduled_update_the_rendering();
         self.needs_rendering_update.store(false, Ordering::Relaxed);
@@ -1263,8 +1272,9 @@ impl ScriptThread {
             let mut realm = enter_auto_realm(cx, &*document);
             let cx = &mut realm.current_realm();
 
-            // Do not update animations or run rAFs if a Document is throttled.
-            if !document.window().throttled() {
+            // Do not update animations or run rAFs if a Document is throttled, or between
+            // rendering opportunities.
+            if !document.window().throttled() && rendering_opportunity {
                 // > 11. For each doc of docs, update animations and send events for doc, passing
                 // > in relative high resolution time given frameTimestamp and doc's relevant
                 // > global object as the timestamp [WEBANIMATIONS]
@@ -1357,6 +1367,23 @@ impl ScriptThread {
         should_generate_frame
     }
 
+    /// Whether this "update the rendering" is a rendering opportunity, at which animations are
+    /// updated and requestAnimationFrame callbacks run: an animation tick from the renderer,
+    /// which sends one per display frame while anything animates, or, while it sends none (an
+    /// animation that just started, or a renderer that is not ticking), script's own fallback.
+    /// Rendering updates for other reasons (DOM changes, script's timers) between ticks only
+    /// update the rendering. Before, they ran the callbacks too, so a page that changed while
+    /// animating ran them twice in some display frames: rAF at up to 80 Hz on a 60 Hz display,
+    /// and MotionMark, which measures the display's rate with rAF while its page loads,
+    /// sometimes chose 90 fps and scored 16.
+    fn is_rendering_opportunity(&self) -> bool {
+        const TICKS_STOPPED: Duration = Duration::from_millis(25);
+        self.animation_tick_pending.take() ||
+            self.last_animation_tick
+                .get()
+                .is_none_or(|tick| tick.elapsed() > TICKS_STOPPED)
+    }
+
     /// Schedule a rendering update ("update the rendering"), if necessary. This
     /// can be necessary for a couple reasons. For instance, when the DOM
     /// changes a scheduled rendering update becomes necessary if one isn't
@@ -1396,28 +1423,11 @@ impl ScriptThread {
         }
 
         // Otherwise either the rendering needs to be updated, or animations are running
-        // without changing the DOM.
-        //
-        // rAF callbacks that do not change the rendering still run once per display frame,
-        // as in Gecko and Chromium: pages (and MotionMark's frame-rate detection and
-        // warm-up) measure the display rate with rAF loops that draw nothing, and slowing
-        // them to 30 ms made those pages see a 30 Hz display. The ticks follow a fixed
-        // 60 Hz grid instead of a delay after the last run, so the 2-9 ms by which macOS
-        // fires these timers late does not accumulate. While a frame is in flight the
-        // renderer sends the next tick, and this timer is only a fallback; ticking on the
-        // grid then would start frames out of step with presentation.
-        if running_animations && !needs_rendering_update && !self.rendering_frame_in_flight.get()
-        {
-            const FRAME: Duration = Duration::from_micros(16_667);
-            static GRID_ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-            let origin = *GRID_ORIGIN.get_or_init(Instant::now);
-            let into_frame = (Instant::now() - origin).as_micros() % FRAME.as_micros();
-            self.schedule_update_the_rendering_timer_if_necessary(
-                FRAME - Duration::from_micros(into_frame as u64),
-            );
-            return;
-        }
-
+        // without changing the DOM. rAF callbacks that do not change the rendering still run
+        // once per display frame, as in Gecko and Chromium: the renderer ticks animations at
+        // every display frame start, painted or not (pages, and MotionMark's frame-rate
+        // detection, measure the display rate with rAF loops that draw nothing). The timer
+        // below is only a fallback for when no tick comes.
         // Fall back to 30 ms (renderer ticks should arrive first) or, when the rendering
         // changed outside of an animation frame, 20 ms (50 FPS).
         let animation_delay = if running_animations && !needs_rendering_update {
@@ -2062,6 +2072,8 @@ impl ScriptThread {
                 *self.receivers.webgpu_receiver.borrow_mut() = port.route_preserving_errors();
             },
             ScriptThreadMessage::TickAllAnimations(_webviews) => {
+                self.last_animation_tick.set(Some(Instant::now()));
+                self.animation_tick_pending.set(true);
                 self.set_needs_rendering_update();
             },
             ScriptThreadMessage::NoLongerWaitingOnAsychronousImageUpdates(pipeline_id) => {

@@ -42,7 +42,7 @@ use crate::paint::RepaintReason;
 use crate::painter::Painter;
 use crate::pinch_zoom::PinchZoom;
 use crate::pipeline_details::PipelineDetails;
-use crate::refresh_driver::BaseRefreshDriver;
+use crate::refresh_driver::{BaseRefreshDriver, FrameTime};
 use crate::touch::{
     PanPolicyInput, PendingTouchInputEvent, TouchHandler, TouchIdMoveTracking, TouchMoveAllowed,
     TouchSequenceState,
@@ -1085,37 +1085,49 @@ impl WebViewRenderer {
         (pinch_zoom_result, vec![scroll_result])
     }
 
-    /// Scroll by `delta` over [`SMOOTH_SCROLL_DURATION`], as Firefox and Safari animate keyboard
-    /// and mouse-wheel scrolling, instead of jumping there. A new scroll of the same target while
-    /// one is animating continues from where it is towards the sum of both. `delta` is in CSS
-    /// pixels for [`SmoothScrollTarget::Viewport`] and device pixels otherwise.
+    /// Scroll by `delta` along [`BezierMotion`], as Firefox animates keyboard and mouse-wheel
+    /// scrolling, instead of jumping there. A new scroll of the same target while one is
+    /// animating continues from where it is, at the speed it has, towards the sum of both.
+    /// `delta` is in CSS pixels for [`SmoothScrollTarget::Viewport`] and device pixels otherwise.
     pub(crate) fn start_smooth_scroll(&mut self, target: SmoothScrollTarget, delta: LayoutVector2D) {
         let none_running = self.smooth_scrolls.is_empty();
+        let now = Instant::now();
         let previous = self
             .smooth_scrolls
             .iter()
             .position(|smooth_scroll| smooth_scroll.target.requested().is_none())
             .map(|index| self.smooth_scrolls.remove(index));
-        let remaining = match previous {
-            Some(ref previous) if previous.target.same_kind(&target) => {
-                previous.total - previous.applied
+        let previous = match previous {
+            Some(previous) if previous.target.same_kind(&target) => Some(previous),
+            Some(previous) => {
+                self.report_smooth_scroll_end(&previous);
+                None
             },
-            Some(ref previous) => {
-                self.report_smooth_scroll_end(previous);
-                LayoutVector2D::zero()
-            },
-            None => LayoutVector2D::zero(),
+            None => None,
         };
+        let remaining = previous
+            .as_ref()
+            .map_or(LayoutVector2D::zero(), |previous| previous.total - previous.applied);
+        let motion = BezierMotion::new(
+            &target,
+            now,
+            previous.as_ref().and_then(|previous| previous.bezier.as_ref()),
+            previous
+                .as_ref()
+                .map_or(LayoutVector2D::zero(), SmoothScroll::bezier_velocity),
+            remaining + delta,
+        );
         self.smooth_scroll_started |= none_running;
         self.smooth_scrolls.push(SmoothScroll {
             target,
-            start: Instant::now(),
+            requested_at: now,
+            start: None,
+            sampled: 0.0,
             total: remaining + delta,
             applied: LayoutVector2D::zero(),
             velocity: LayoutVector2D::zero(),
-            scrolled: previous
-                .filter(|previous| previous.target.same_kind(&target))
-                .and_then(|previous| previous.scrolled),
+            bezier: Some(motion),
+            scrolled: previous.and_then(|previous| previous.scrolled),
             started: true,
         });
     }
@@ -1156,10 +1168,13 @@ impl WebViewRenderer {
                     destination: requested,
                     requested,
                 },
-                start: Instant::now(),
+                requested_at: Instant::now(),
+                start: None,
+                sampled: 0.0,
                 total: LayoutVector2D::zero(),
                 applied: LayoutVector2D::zero(),
                 velocity: LayoutVector2D::zero(),
+                bezier: None,
                 scrolled: Some((pipeline_id, scroll_id)),
                 started: false,
             });
@@ -1174,10 +1189,13 @@ impl WebViewRenderer {
             Some(previous) => previous,
             None => SmoothScroll {
                 target: SmoothScrollTarget::Viewport,
-                start: Instant::now(),
+                requested_at: Instant::now(),
+                start: None,
+                sampled: 0.0,
                 total: LayoutVector2D::zero(),
                 applied: LayoutVector2D::zero(),
                 velocity: LayoutVector2D::zero(),
+                bezier: None,
                 scrolled: Some((pipeline_id, scroll_id)),
                 started: true,
             },
@@ -1234,10 +1252,18 @@ impl WebViewRenderer {
         }
     }
 
-    /// Advance the smooth scrolls at a frame start: keyboard and mouse-wheel scrolls along an
-    /// ease-out curve, so the page moves at once and settles gently, script scrolls along
-    /// [`spring`]. The `bool` is whether any is still running.
-    pub(crate) fn smooth_scroll_step(&mut self) -> (PinchZoomResult, Vec<ScrollResult>, bool) {
+    /// Advance the smooth scrolls at the start of the frame `frame`: keyboard and mouse-wheel
+    /// scrolls along an ease-out curve, so the page moves at once and settles gently, script
+    /// scrolls along [`spring`]. Each is sampled at the frame's start, so that it moves by
+    /// even steps from one display refresh to the next, and starts one frame before its
+    /// first frame (keyboard and wheel scrolls: up to two), so that the first refresh shows
+    /// a frame's worth of motion. Before, the first sample was taken from the input event
+    /// plus a frame (29-45 ms into a 150 ms scroll: two thirds of a Page Down in the first
+    /// refresh). The `bool` is whether any is still running.
+    pub(crate) fn smooth_scroll_step(
+        &mut self,
+        frame: FrameTime,
+    ) -> (PinchZoomResult, Vec<ScrollResult>, bool) {
         let mut pinch_zoom_result = PinchZoomResult::DidNotPinchZoom;
         let mut scroll_results = vec![];
         let smallest_visible_increment = 1.0 / self.device_pixels_per_page_pixel().get();
@@ -1258,7 +1284,7 @@ impl WebViewRenderer {
                 }) else {
                     // Not displayed yet: wait for a display list with the node, for a while.
                     if !smooth_scroll.started &&
-                        smooth_scroll.start.elapsed() < STALE_SCROLL_TREE_WAIT
+                        smooth_scroll.requested_at.elapsed() < STALE_SCROLL_TREE_WAIT
                     {
                         self.smooth_scrolls.push(smooth_scroll);
                     }
@@ -1278,7 +1304,19 @@ impl WebViewRenderer {
                     smooth_scroll.retarget_spring(current, new_destination);
                 }
             }
-            let elapsed = sample_time(smooth_scroll.start);
+            let start = *smooth_scroll.start.get_or_insert_with(|| match smooth_scroll.bezier {
+                // From the key or wheel event, as the frame shows where the scroll is when the
+                // frame is displayed, about a frame after it starts (Gecko samples APZ animations
+                // at the composite's presentation time), but at most two frames before the
+                // first frame (a display link that was idle takes a while to start).
+                Some(_) => {
+                    let start = smooth_scroll.requested_at.max(frame.previous_start());
+                    start.checked_sub(frame.interval).unwrap_or(start)
+                },
+                None => frame.previous_start(),
+            });
+            let elapsed = frame.start.saturating_duration_since(start).as_secs_f32();
+            smooth_scroll.sampled = elapsed;
             let (applied, running) = match smooth_scroll.target {
                 SmoothScrollTarget::Node {
                     destination,
@@ -1301,10 +1339,12 @@ impl WebViewRenderer {
                         false => (smooth_scroll.total - remaining, true),
                     }
                 },
-                _ => {
-                    let progress = (elapsed / SMOOTH_SCROLL_DURATION.as_secs_f32()).min(1.0);
-                    let eased = 1.0 - (1.0 - progress).powi(3);
-                    (smooth_scroll.total * eased, progress < 1.0)
+                _ => match smooth_scroll.bezier {
+                    Some(ref motion) => {
+                        let progress = motion.progress(elapsed);
+                        (motion.position(smooth_scroll.total, progress), progress < 1.0)
+                    },
+                    None => (smooth_scroll.total, false),
                 },
             };
             let step = applied - smooth_scroll.applied;
@@ -1674,19 +1714,183 @@ pub struct UnknownWebView(pub WebViewId);
 
 /// How long a keyboard or mouse-wheel scroll animates: Firefox's
 /// `general.smoothScroll.{lines,pages,mouseWheel}.durationMaxMS`.
-const SMOOTH_SCROLL_DURATION: Duration = Duration::from_millis(150);
 
 /// The stiffness of the spring that script smooth scrolls follow: Firefox's
+/// The motion of Firefox's keyboard and mouse-wheel smooth scrolls (Gecko's
+/// ScrollAnimationBezierPhysics, MPL-2.0; Firefox's `general.smoothScroll.msdPhysics.enabled`
+/// is on in Nightly only): each axis follows the cubic Bézier timing function (x1, y1, 0.6, 1)
+/// from where it is to where it goes, x1 and y1 tilted towards the velocity it already has
+/// (`general.smoothScroll.currentVelocityWeighting` 0.25, `stopDecelerationWeighting` 0.4), so
+/// a scroll from rest eases in and out and a scroll added to a running one carries on at the
+/// same speed. It lasts `general.smoothScroll.{lines,pages,other}.duration{Min,Max}MS` 150 ms
+/// for keys and between `general.smoothScroll.mouseWheel.durationMinMS` 50 and `MaxMS` 200 ms
+/// for wheel notches: twice (`durationToIntervalRatio` 200) the average interval of the last
+/// three, so a fast spin is snappier. A Page Down moves over 9 refreshes at 60 Hz, as in
+/// Firefox; the ease-out it replaces moved 30% of the distance in the first refresh.
+#[derive(Clone, Copy)]
+struct BezierMotion {
+    /// Seconds.
+    duration: f32,
+    x: KeySpline,
+    y: KeySpline,
+    /// The times of the scroll's last three requests, for the duration.
+    request_times: [Instant; 3],
+}
+
+impl BezierMotion {
+    const CURRENT_VELOCITY_WEIGHTING: f32 = 0.25;
+    const STOP_DECELERATION_WEIGHTING: f32 = 0.4;
+    const DURATION_TO_INTERVAL_RATIO: f32 = 2.0;
+
+    /// The motion of a scroll of `target` by `total`, requested at `now`, continuing `previous`
+    /// (if any) that moves at `velocity` (per second, in the units of `total`).
+    fn new(
+        target: &SmoothScrollTarget,
+        now: Instant,
+        previous: Option<&Self>,
+        velocity: LayoutVector2D,
+        total: LayoutVector2D,
+    ) -> Self {
+        let (min_ms, max_ms) = match target {
+            SmoothScrollTarget::NodeAt(_) => (50.0, 200.0),
+            _ => (150.0, 150.0),
+        };
+        let request_times = previous.map_or_else(
+            || {
+                // Gecko's InitializeHistory: imaginary earlier requests at the longest
+                // relevant interval, which gives the longest duration.
+                let gap =
+                    Duration::from_secs_f32(max_ms / Self::DURATION_TO_INTERVAL_RATIO / 1000.0);
+                let first = now.checked_sub(gap).unwrap_or(now);
+                [
+                    first,
+                    first.checked_sub(gap).unwrap_or(first),
+                    first.checked_sub(gap * 2).unwrap_or(first),
+                ]
+            },
+            |previous| previous.request_times,
+        );
+        let average_interval_ms = (now - request_times[2]).as_secs_f32() * 1000.0 / 3.0;
+        let duration =
+            (average_interval_ms * Self::DURATION_TO_INTERVAL_RATIO).clamp(min_ms, max_ms) / 1000.0;
+        let spline = |velocity: f32, total: f32| {
+            let x2 = 1.0 - Self::STOP_DECELERATION_WEIGHTING;
+            if total == 0.0 {
+                return KeySpline::new(0.0, 0.0, x2, 1.0);
+            }
+            let slope = velocity * duration / total;
+            let normalization = (1.0 + slope * slope).sqrt();
+            KeySpline::new(
+                Self::CURRENT_VELOCITY_WEIGHTING / normalization,
+                Self::CURRENT_VELOCITY_WEIGHTING * slope / normalization,
+                x2,
+                1.0,
+            )
+        };
+        Self {
+            duration,
+            x: spline(velocity.x, total.x),
+            y: spline(velocity.y, total.y),
+            request_times: [now, request_times[0], request_times[1]],
+        }
+    }
+
+    /// How far through its duration it is `seconds` after it started, from 0 to 1.
+    fn progress(&self, seconds: f32) -> f32 {
+        (seconds / self.duration).clamp(0.0, 1.0)
+    }
+
+    /// The distance covered of `total` at `progress`.
+    fn position(&self, total: LayoutVector2D, progress: f32) -> LayoutVector2D {
+        LayoutVector2D::new(
+            total.x * self.x.value(progress),
+            total.y * self.y.value(progress),
+        )
+    }
+
+    /// The velocity at `progress` (per second).
+    fn velocity(&self, total: LayoutVector2D, progress: f32) -> LayoutVector2D {
+        if progress >= 1.0 {
+            return LayoutVector2D::zero();
+        }
+        LayoutVector2D::new(
+            total.x * self.x.slope(progress),
+            total.y * self.y.slope(progress),
+        ) / self.duration
+    }
+}
+
+/// A cubic Bézier timing function from (0, 0) to (1, 1) with control points (x1, y1) and
+/// (x2, y2), as CSS's cubic-bezier() and Gecko's SMILKeySpline.
+#[derive(Clone, Copy)]
+struct KeySpline {
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+}
+
+impl KeySpline {
+    fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        Self { x1, y1, x2, y2 }
+    }
+
+    fn bezier(t: f32, p1: f32, p2: f32) -> f32 {
+        let u = 1.0 - t;
+        3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t
+    }
+
+    fn derivative(t: f32, p1: f32, p2: f32) -> f32 {
+        let u = 1.0 - t;
+        3.0 * u * u * p1 + 6.0 * u * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2)
+    }
+
+    /// The curve parameter at which it reaches `x`: Newton's method, falling back to bisection
+    /// (x is monotonic in t because x1 and x2 are within 0 and 1).
+    fn parameter(&self, x: f32) -> f32 {
+        let mut t = x;
+        for _ in 0..8 {
+            let error = Self::bezier(t, self.x1, self.x2) - x;
+            if error.abs() < 1e-6 {
+                return t;
+            }
+            let slope = Self::derivative(t, self.x1, self.x2);
+            if slope.abs() < 1e-6 {
+                break;
+            }
+            t -= error / slope;
+        }
+        let (mut low, mut high) = (0.0, 1.0);
+        t = x;
+        for _ in 0..30 {
+            if Self::bezier(t, self.x1, self.x2) < x {
+                low = t;
+            } else {
+                high = t;
+            }
+            t = (low + high) / 2.0;
+        }
+        t
+    }
+
+    fn value(&self, x: f32) -> f32 {
+        Self::bezier(self.parameter(x), self.y1, self.y2)
+    }
+
+    /// dy/dx at `x`.
+    fn slope(&self, x: f32) -> f32 {
+        let t = self.parameter(x);
+        let dx = Self::derivative(t, self.x1, self.x2);
+        match dx {
+            0.0 => 0.0,
+            _ => Self::derivative(t, self.y1, self.y2) / dx,
+        }
+    }
+}
+
 /// `layout.css.scroll-snap.spring-constant` ("Tuning of the smooth scroll motion used by
 /// CSSOM-View scroll-behavior"), with its `layout.css.scroll-snap.damping-ratio` of 1.
 const SPRING_CONSTANT: f32 = 250.0;
-
-/// The time since `start` at which a smooth scroll is sampled, in seconds: one display frame
-/// ahead, so that the frame right after a scroll started already moves (its result is
-/// displayed about a frame later anyway).
-fn sample_time(start: Instant) -> f32 {
-    (start.elapsed() + Duration::from_micros(16_667)).as_secs_f32()
-}
 
 /// The distance still to go and the velocity, `seconds` into a script smooth scroll that had
 /// `total` to go and started at `velocity` (CSS pixels per second). This is the motion of
@@ -1771,11 +1975,19 @@ fn script_scroll_destination(
 /// See [`WebViewRenderer::start_smooth_scroll`].
 struct SmoothScroll {
     target: SmoothScrollTarget,
-    start: Instant,
+    /// When it was asked for.
+    requested_at: Instant,
+    /// When its motion starts: the start of the frame before its first frame, set at its
+    /// first frame. See [`WebViewRenderer::smooth_scroll_step`].
+    start: Option<Instant>,
+    /// The time since `start` it was last sampled at, in seconds.
+    sampled: f32,
     total: LayoutVector2D,
     applied: LayoutVector2D,
     /// The velocity a script smooth scroll started with. See [`spring`].
     velocity: LayoutVector2D,
+    /// The motion of a keyboard or mouse-wheel smooth scroll.
+    bezier: Option<BezierMotion>,
     /// The scroll node it moved last, whose end script has to hear about.
     scrolled: Option<(PipelineId, ExternalScrollId)>,
     /// Whether it has started moving; a script smooth scroll of a node not displayed yet
@@ -1784,10 +1996,21 @@ struct SmoothScroll {
 }
 
 impl SmoothScroll {
-    /// Restart a script smooth scroll from `current` towards `destination`, keeping the
-    /// velocity it has now.
+    /// The velocity of a keyboard or mouse-wheel smooth scroll where it was last sampled.
+    fn bezier_velocity(&self) -> LayoutVector2D {
+        match (&self.bezier, self.start) {
+            (Some(motion), Some(_)) => motion.velocity(self.total, motion.progress(self.sampled)),
+            _ => LayoutVector2D::zero(),
+        }
+    }
+
+    /// Restart a script smooth scroll from `current` (where it was last sampled) towards
+    /// `destination`, keeping the velocity it has there.
     fn retarget_spring(&mut self, current: LayoutVector2D, destination: LayoutVector2D) {
-        let velocity = spring(self.total, self.velocity, sample_time(self.start)).1;
+        let velocity = match self.start {
+            Some(_) => spring(self.total, self.velocity, self.sampled).1,
+            None => self.velocity,
+        };
         self.total = destination - current;
         // Gecko's ClampVelocityToMaximum (ScrollAnimationMSDPhysics.cpp): no faster than the
         // spring could move from here, so the retargeted scroll does not overshoot.
@@ -1796,7 +2019,8 @@ impl SmoothScroll {
             velocity.x.clamp(-limit.x, limit.x),
             velocity.y.clamp(-limit.y, limit.y),
         );
-        self.start = Instant::now();
+        self.start = None;
+        self.sampled = 0.0;
         self.applied = LayoutVector2D::zero();
     }
 }
@@ -1825,6 +2049,59 @@ mod tests {
         let long = settle_time(2000.0);
         assert!((400..700).contains(&short), "{short}");
         assert!(long > short && long < 1000, "{long}");
+    }
+
+    #[test]
+    fn page_down_moves_as_in_firefox() {
+        let now = Instant::now();
+        let total = LayoutVector2D::new(0.0, 764.0);
+        let motion = BezierMotion::new(
+            &SmoothScrollTarget::Viewport,
+            now,
+            None,
+            LayoutVector2D::zero(),
+            total,
+        );
+        assert!((motion.duration - 0.15).abs() < 1e-6);
+        // Firefox on a 60 Hz display (bench-new/smoothfeel.py), a Page Down of 764 px, its
+        // first refresh sampled 25 ms after the key.
+        let firefox = [76.0, 110.0, 124.0, 130.0, 114.0, 96.0, 70.0, 38.0, 6.0];
+        let mut previous = 0.0;
+        for (frame, expected) in firefox.iter().enumerate() {
+            let seconds = 0.025 + frame as f32 / 60.0;
+            let position = motion.position(total, motion.progress(seconds)).y;
+            assert!((position - previous - expected).abs() < 10.0, "{frame}: {position}");
+            previous = position;
+        }
+        assert_eq!(motion.position(total, 1.0).y, 764.0);
+    }
+
+    #[test]
+    fn wheel_notches_are_shorter_when_spun_fast() {
+        let now = Instant::now();
+        let target = SmoothScrollTarget::NodeAt(DevicePoint::zero());
+        let delta = LayoutVector2D::new(0.0, 100.0);
+        let first = BezierMotion::new(&target, now, None, LayoutVector2D::zero(), delta);
+        assert!((first.duration - 0.2).abs() < 1e-6);
+        let mut motion = first;
+        for notch in 1..4 {
+            let at = now + Duration::from_millis(30 * notch);
+            motion = BezierMotion::new(&target, at, Some(&motion), LayoutVector2D::zero(), delta);
+        }
+        assert!(motion.duration < 0.1, "{}", motion.duration);
+    }
+
+    #[test]
+    fn added_scroll_carries_on_at_the_same_speed() {
+        let now = Instant::now();
+        let total = LayoutVector2D::new(0.0, 500.0);
+        let target = SmoothScrollTarget::Viewport;
+        let first = BezierMotion::new(&target, now, None, LayoutVector2D::zero(), total);
+        let velocity = first.velocity(total, 0.4);
+        let remaining = total - first.position(total, 0.4) + total;
+        let second = BezierMotion::new(&target, now, Some(&first), velocity, remaining);
+        let carried = second.velocity(remaining, 1e-4);
+        assert!((carried.y - velocity.y).abs() < 0.02 * velocity.y, "{carried:?} {velocity:?}");
     }
 
     #[test]

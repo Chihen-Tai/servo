@@ -4,10 +4,10 @@
 
 use std::cell::{Cell, LazyCell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{RecvTimeoutError, Sender};
 use embedder_traits::{EventLoopWaker, RefreshDriver};
@@ -34,6 +34,57 @@ pub(crate) struct BaseRefreshDriver {
     /// The implementation of the [`RefreshDriver`]. By default this is a simple timer, but the
     /// embedder can install a custom driver, such as one that is run via the hardware vsync signal.
     refresh_driver: Rc<dyn RefreshDriver>,
+    /// When the latest frame started, taken when the [`RefreshDriver`] signals it (at the
+    /// vblank, with a display link), and how long frames last.
+    frame_time: Arc<Mutex<FrameTime>>,
+}
+
+/// When a frame started and how long a frame lasts. See [`BaseRefreshDriver::frame_time`].
+#[derive(Clone, Copy)]
+pub(crate) struct FrameTime {
+    pub(crate) start: Instant,
+    pub(crate) interval: Duration,
+}
+
+impl FrameTime {
+    /// Note a frame start signaled at `now`. The signal comes a scheduling delay after the
+    /// vblank, never before it, and the delay varies by a millisecond or more, which made smooth
+    /// scrolls move by uneven steps (7% at full speed). So the start is predicted from the last
+    /// one at the interval; a signal before the prediction (closer to the vblank) moves it half
+    /// way there, a later one only by a sixteenth of the difference.
+    /// ponytail: guesses the vblank from the signal times; the display link's own timestamps
+    /// would be exact if `RefreshDriver` passed them on.
+    fn observe(&mut self, now: Instant) {
+        let since = now.saturating_duration_since(self.start);
+        // A second signal in the same frame.
+        if since < Duration::from_millis(4) {
+            return;
+        }
+        // A faster display.
+        if since < self.interval * 3 / 4 {
+            self.interval = since;
+            self.start = now;
+            return;
+        }
+        let frames = (since.as_secs_f64() / self.interval.as_secs_f64()).round();
+        // Nothing observed frames for a while: start over.
+        if frames > 4.0 {
+            self.start = now;
+            return;
+        }
+        let predicted = self.start + self.interval.mul_f64(frames);
+        let start = match now.checked_duration_since(predicted) {
+            Some(late) => predicted + late / 16,
+            None => predicted - (predicted - now) / 2,
+        };
+        self.interval = (self.interval * 15 + (start - self.start).div_f64(frames)) / 16;
+        self.start = start;
+    }
+
+    /// The start of the frame before this one.
+    pub(crate) fn previous_start(&self) -> Instant {
+        self.start.checked_sub(self.interval).unwrap_or(self.start)
+    }
 }
 
 impl BaseRefreshDriver {
@@ -48,7 +99,28 @@ impl BaseRefreshDriver {
             event_loop_waker,
             observers: Default::default(),
             refresh_driver,
+            frame_time: Arc::new(Mutex::new(FrameTime {
+                start: Instant::now(),
+                interval: Duration::from_micros(16_667),
+            })),
         }
+    }
+
+    /// When the latest frame started and how long frames last. Animations that Paint runs
+    /// itself (smooth scrolls) are sampled at the frame start rather than at the time their
+    /// step happens to run, which varies with what else the main thread is doing, so that
+    /// they move by even steps from one display refresh to the next, as Gecko samples APZ
+    /// animations with the vsync time.
+    ///
+    /// A paint can run a frame or more after the frame start it was woken for (a long task, or
+    /// a present held for the next refresh), and frames that nothing observed were not signaled:
+    /// the frame is then the latest one that started by now at the same interval.
+    pub(crate) fn frame_time(&self) -> FrameTime {
+        let mut frame_time = *self.frame_time.lock().unwrap();
+        let frames = (Instant::now() - frame_time.start).as_secs_f64() /
+            frame_time.interval.as_secs_f64();
+        frame_time.start += frame_time.interval.mul_f64(frames.floor());
+        frame_time
     }
 
     pub(crate) fn add_observer(&self, observer: Rc<dyn RefreshDriverObserver>) {
@@ -91,7 +163,9 @@ impl BaseRefreshDriver {
 
         let waiting_for_frame = self.waiting_for_frame.clone();
         let event_loop_waker = self.event_loop_waker.clone_box();
+        let frame_time = self.frame_time.clone();
         self.refresh_driver.observe_next_frame(Box::new(move || {
+            frame_time.lock().unwrap().observe(Instant::now());
             waiting_for_frame.store(false, Ordering::Relaxed);
             event_loop_waker.wake();
         }));
@@ -141,31 +215,17 @@ impl AnimationRefreshDriverObserver {
         }
     }
 
+    /// Returns whether this observer has to be added to the refresh driver. The animation is
+    /// ticked at the next frame start, not now: a tick here, outside the display's frame starts,
+    /// ran requestAnimationFrame callbacks requested outside a callback (from a timer, a promise
+    /// or an event) at once, every time, as fast as the page asked again.
     pub(crate) fn notify_animation_state_changed(
         &self,
         webview_renderer: &WebViewRenderer,
     ) -> bool {
-        if !webview_renderer.animating() {
-            // If no other WebView is animating we will officially stop animating once the
-            // next frame has been painted.
-            return false;
-        }
-
-        if let Err(error) =
-            self.constellation_sender
-                .send(EmbedderToConstellationMessage::TickAnimation(vec![
-                    webview_renderer.id,
-                ]))
-        {
-            warn!("Sending tick to constellation failed ({error:?}).");
-        }
-
-        if self.animating.get() {
-            return false;
-        }
-
-        self.animating.set(true);
-        true
+        // If no other WebView is animating we will officially stop animating at the next frame
+        // start.
+        webview_renderer.animating() && !self.animating.replace(true)
     }
 }
 
@@ -271,6 +331,32 @@ impl Drop for TimerRefreshDriver {
         let _ = self.sender.send(TimerThreadMessage::Quit);
         if let Some(join_handle) = self.join_handle.take() {
             let _ = join_handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_starts_follow_the_vblank_not_the_signal_delay() {
+        let vblank = Duration::from_micros(16_667);
+        let origin = Instant::now();
+        let mut frame_time = FrameTime {
+            start: origin,
+            interval: Duration::from_micros(16_000),
+        };
+        let mut previous = origin;
+        for frame in 1..200u32 {
+            // Signals 0-2 ms late, unevenly.
+            let delay = Duration::from_micros(u64::from(frame * 7919 % 2000));
+            frame_time.observe(origin + vblank * frame + delay);
+            if frame > 30 {
+                let step = (frame_time.start - previous).as_secs_f64() * 1000.0;
+                assert!((step - 16.667).abs() < 0.3, "{frame}: {step}");
+            }
+            previous = frame_time.start;
         }
     }
 }

@@ -822,9 +822,15 @@ impl Paint {
         // when calling `handle_new_webrender_frame_ready`.
         let mut saw_webrender_frame_ready_for_painter = HashMap::new();
         messages.retain(|message| match message {
-            PaintMessage::NewWebRenderFrameReady(painter_id, _document_id, need_repaint) => {
+            PaintMessage::NewWebRenderFrameReady(
+                painter_id,
+                _document_id,
+                need_repaint,
+                frame_publish_id,
+            ) => {
                 if let Some(painter) = self.maybe_painter(*painter_id) {
                     painter.decrement_pending_frames();
+                    painter.note_frame_published(*frame_publish_id);
                     *saw_webrender_frame_ready_for_painter
                         .entry(*painter_id)
                         .or_insert(*need_repaint) |= *need_repaint;
