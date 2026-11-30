@@ -31,6 +31,11 @@ fn main() {
         // Otherwise, the call will fail, which we can ignore.
         let _result = Console::AttachConsole(Console::ATTACH_PARENT_PROCESS);
     }
+    #[cfg(target_os = "macos")]
+    // SAFETY: this is the first thing `main` does; no other thread exists yet.
+    unsafe {
+        isolate_bundled_gstreamer();
+    }
     cfg_if::cfg_if! {
         if #[cfg(not(any(target_os = "android", target_env = "ohos")))] {
             servoshell::main()
@@ -43,6 +48,37 @@ fn main() {
                  the servoshell library as a `cdylib` and integrate it with the \
                  platform app code into an `apk` (android) or `hap` (OpenHarmony).\
                  For Android `mach build` will do these steps automatically for you."
+            );
+        }
+    }
+}
+
+/// Ferrate.app loads its GStreamer plugins by name from `Contents/MacOS/lib`. The bundled
+/// libraries still carry the plugin, helper and GIO module paths of the machine that built them;
+/// keep GStreamer and GIO from scanning those, and keep the plugin registry apart from
+/// development builds.
+#[cfg(target_os = "macos")]
+unsafe fn isolate_bundled_gstreamer() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if !exe
+        .parent()
+        .is_some_and(|dir| dir.ends_with("Contents/MacOS"))
+    {
+        return;
+    }
+    let missing = exe.with_file_name("lib").join("none");
+    // SAFETY: the caller guarantees no other thread exists.
+    unsafe {
+        std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", &missing);
+        std::env::set_var("GIO_MODULE_DIR", &missing);
+        std::env::set_var("GST_REGISTRY_FORK", "no");
+        if let Some(home) = std::env::var_os("HOME") {
+            std::env::set_var(
+                "GST_REGISTRY_1_0",
+                std::path::Path::new(&home)
+                    .join("Library/Caches/org.ferrate.Ferrate/gstreamer-registry.bin"),
             );
         }
     }
