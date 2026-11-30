@@ -39,7 +39,7 @@ tikv-jemallocator = { workspace = true, optional = true }
 tikv-jemalloc-sys = { workspace = true, optional = true, features = ["stats", "override_allocator_on_supported_platforms"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_Memory"] }
+windows-sys = { workspace = true, features = ["Win32_System_Memory", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
 libc = { workspace = true }

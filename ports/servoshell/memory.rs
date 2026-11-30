@@ -63,7 +63,35 @@ pub(crate) fn footprint() -> Option<u64> {
     Some(kib * 1024)
 }
 
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
+/// Private bytes of this process ("Memory" in Task Manager's Details tab).
+#[cfg(windows)]
+#[expect(unsafe_code)]
+pub(crate) fn footprint() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `counters` is writable and its size is passed; the pseudo handle needs no closing.
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            std::ptr::from_mut(&mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+    };
+    (ok != 0).then_some(counters.PrivateUsage as u64)
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    windows,
+    all(target_os = "linux", not(target_env = "ohos"))
+)))]
 pub(crate) fn footprint() -> Option<u64> {
     None
 }
@@ -71,7 +99,7 @@ pub(crate) fn footprint() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     #[test]
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn footprint_is_plausible() {
         let footprint = super::footprint().unwrap();
         let physical = servo_allocator::physical_memory().unwrap();
