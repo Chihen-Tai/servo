@@ -84,7 +84,7 @@ def analyse(t, fr, css_per_px):
     return {"steps": steps, "moved": sum(known), "back": sum(1 for s in known if s < 0),
             "unexplained": steps.count(None), "max_step": max(known, default=0),
             "still_max": round(max(still) * 1000 / 60), "end_steps": known[-4:],
-            "duration": round(float(t[z + 1] - t[a]))}
+            "duration": round(float(t[min(z + 1, len(t) - 1)] - t[a]))}
 
 
 ANCHOR = """const e = [...document.querySelectorAll('[id]')].find(e => {
