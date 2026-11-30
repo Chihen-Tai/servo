@@ -381,6 +381,15 @@ class PackageCommands(CommandBase):
                 if not name.startswith("."):
                     subprocess.check_call(sign + [path.join(lib_dir, name)])
             entitlements = path.join(dir_to_root, "support", "macos", "Ferrate.entitlements")
+            if identity == "-":
+                # Ad hoc signatures carry no Team ID, so the hardened runtime's library validation
+                # would refuse every bundled dylib. A Developer ID signature does not need this.
+                with open(entitlements, "rb") as f:
+                    adhoc_entitlements = plistlib.load(f)
+                adhoc_entitlements["com.apple.security.cs.disable-library-validation"] = True
+                entitlements = path.join(target_dir, "adhoc.entitlements")
+                with open(entitlements, "wb") as f:
+                    plistlib.dump(adhoc_entitlements, f)
             subprocess.check_call(sign + ["--options", "runtime", "--entitlements", entitlements, dir_to_app])
             subprocess.check_call(["codesign", "--verify", "--deep", "--strict", "--verbose=2", dir_to_app])
 
