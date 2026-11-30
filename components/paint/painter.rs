@@ -51,7 +51,7 @@ use webrender_api::{
     self, ApiHitTester, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect,
     DisplayListPayload, DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId,
     FontInstanceFlags, FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey,
-    FontVariation, HitTestResult, ImageData, ImageKey, NativeFontHandle,
+    FontVariation, FramePublishId, HitTestResult, ImageData, ImageKey, NativeFontHandle,
     PipelineId as WebRenderPipelineId, PropertyBinding, PropertyBindingKey, PropertyValue,
     ReferenceFrameKind, RenderReasons, SampledScrollOffset, SpaceAndClipInfo, SpatialId,
     TransformStyle,
@@ -96,6 +96,9 @@ pub(crate) struct Painter {
 
     /// The number of frames pending to receive from WebRender.
     pub(crate) pending_frames: Cell<usize>,
+    /// The newest WebRender frame `Paint` has heard is ready (its `FramePublishId`). A paint
+    /// shows that frame and no newer one. See [`Self::note_frame_published`].
+    published_frame: Cell<u64>,
 
     /// Whether a transaction was sent to WebRender since the scene builder was last flushed, so
     /// that its hit tester may not reflect the latest display lists yet.
@@ -303,6 +306,7 @@ impl Painter {
             rendering_context,
             needs_repaint: Cell::default(),
             pending_frames: Default::default(),
+            published_frame: Default::default(),
             scene_may_be_stale: Cell::default(),
             screenshot_taker: Default::default(),
             refresh_driver,
@@ -473,6 +477,8 @@ impl Painter {
             time_profiler_channel.clone(),
             || {
                 if let Some(renderer) = self.webrender_renderer.as_mut() {
+                    renderer
+                        .set_target_frame_publish_id(FramePublishId(self.published_frame.get()));
                     renderer.update();
                 }
 
@@ -945,6 +951,18 @@ impl Painter {
 
     pub(crate) fn decrement_pending_frames(&self) {
         self.pending_frames.set(self.pending_frames.get() - 1);
+    }
+
+    /// Note that WebRender published the frame `frame_publish_id`, as its new-frame message
+    /// says. A paint renders the newest frame noted before it, not one that WebRender
+    /// finishes while the paint runs: a smooth scroll steps at the frame start, just before
+    /// painting, and the frame for that step was otherwise painted at once when WebRender
+    /// built it before `Renderer::update` got to the end of its queue (a slow update, as
+    /// after a new display list) and at the next frame start when it did not. The screen
+    /// then stood still for a refresh and jumped twice as far in the next.
+    pub(crate) fn note_frame_published(&self, frame_publish_id: u64) {
+        self.published_frame
+            .set(self.published_frame.get().max(frame_publish_id));
     }
 
     pub(crate) fn report_memory(&self) -> MemoryReport {

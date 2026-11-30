@@ -34,13 +34,14 @@ impl webrender_api::RenderNotifier for RenderNotifier {
     fn new_frame_ready(
         &self,
         document_id: DocumentId,
-        _: FramePublishId,
+        frame_publish_id: FramePublishId,
         frame_ready_params: &FrameReadyParams,
     ) {
         self.paint_proxy.send(PaintMessage::NewWebRenderFrameReady(
             self.painter_id,
             document_id,
             frame_ready_params.render,
+            frame_publish_id.0,
         ));
     }
 }
