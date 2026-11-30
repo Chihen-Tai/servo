@@ -351,7 +351,7 @@ class PackageCommands(CommandBase):
             problems = servo.distribution.check(entries, content_dir, gstreamer_root)
             if problems:
                 print("The package is not distributable:\n  " + "\n  ".join(problems))
-                print("Package from the LGPL-only env: FERRATE_GSTREAMER_ROOT=/opt/anaconda3/envs/ferrate-dist")
+                print("Package from the LGPL-only env: conda activate ferrate-dist (see ADR-0047)")
                 return 1
 
             print("Writing licences and third-party notices")
