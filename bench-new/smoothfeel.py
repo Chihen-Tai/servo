@@ -31,21 +31,34 @@ PAGE = (b"<!doctype html><meta charset=utf-8><title>smooth</title><style>html{sc
             % (i, i * 7 % 360, i, b"x" * (i % 37)) for i in range(400)))
 
 
-def signed_shift(a, b, lo=-60, hi=200):
-    """Content movement from frame a to b in analysed px (positive: content moved up, i.e. scrolled
-    down), or None if nothing explains the change."""
-    if np.abs(a - b).mean() < 0.3:
-        return 0
+STRIP = 640  # screen pixels of the content's left edge recorded at full vertical resolution
+
+
+def shift_error(a, b, s):
     h = a.shape[0]
+    x, y = (a[s:], b[:h - s]) if s >= 0 else (a[:h + s], b[-s:])
+    return np.abs(x - y).mean()
+
+
+def signed_shift(a, b, lo=-120, hi=1000):
+    """Content movement from frame a to b in screen px (positive: content moved up, i.e. scrolled
+    down), or None if nothing explains the change. Searched on frames binned 4x vertically, then the
+    three best candidates are refined at full resolution, so that the test page's evenly spaced rows
+    do not pass for a shift one row off (the 400-line frames of an earlier version matched a
+    fractional shift worse than such an alias)."""
+    base = np.abs(a - b).mean()
+    if base < 0.3:
+        return 0
+    h = a.shape[0] // 4 * 4
+    ca, cb = (f[:h].reshape(h // 4, 4, -1).mean(axis=1) for f in (a, b))
+    coarse = [(shift_error(ca, cb, s), s) for s in range(lo // 4, hi // 4 + 1) if abs(s) < h // 4 - 25]
     best = None
-    for s in range(lo, hi + 1):
-        if abs(s) > h - 100:
-            continue
-        x, y = (a[s:], b[:h - s]) if s >= 0 else (a[:h + s], b[-s:])
-        e = np.abs(x - y).mean()
-        if best is None or e < best[0]:
-            best = (e, s)
-    return best[1] if best[0] < 0.7 * np.abs(a - b).mean() else None
+    for _, s in sorted(coarse)[:3]:
+        for f in range(4 * s - 4, 4 * s + 5):
+            e = shift_error(a, b, f)
+            if best is None or e < best[0]:
+                best = (e, f)
+    return best[1] if best[0] < 0.7 * base else None
 
 
 def analyse(t, fr, css_per_px):
@@ -54,7 +67,7 @@ def analyse(t, fr, css_per_px):
     if not moving:
         return {"moved": 0}
     a, z = moving[0], moving[-1]
-    steps = [None if s is None else round(s * css_per_px) for s in sh[a:z + 1]]
+    steps = [None if s is None else s * css_per_px for s in sh[a:z + 1]]
     still, run = [], 0
     for s in sh[a:z + 1]:
         run = run + 1 if s == 0 else 0
@@ -74,7 +87,7 @@ def case(b, rect, name):
     time.sleep(0.5)
     scrollfeel.front(b)
     before = scrollfeel.frontmost_pid()
-    rec = scrollfeel.Recorder(rect, 2.0)
+    rec = scrollfeel.Recorder(rect, 2.0, strip=STRIP)
     with osinput.Cursor(at):
         if name == "key":
             scrollfeel.page_down(b, 1)
@@ -85,7 +98,7 @@ def case(b, rect, name):
         elif name == "scrollto":
             b.js("scrollTo({top: 1500, behavior: 'smooth'})")
     t, fr = rec.frames()
-    out = analyse(t, fr, iw / scrollfeel.FW)
+    out = analyse(t, fr, 1 / scrollfeel.SCALE)
     out["focus"] = before == scrollfeel.frontmost_pid() == str(scrollfeel.pid_of(b))
     time.sleep(1)
     out["y"] = b.js("return scrollY")

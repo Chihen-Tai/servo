@@ -38,14 +38,19 @@ FW, FH = 640, 400  # analysed frame size
 
 
 class Recorder:
-    def __init__(self, rect, secs):
+    def __init__(self, rect, secs, strip=0):
+        """Record the content area scaled to FW x FH, or with `strip` the leftmost `strip` screen pixels
+        of it at full vertical resolution, 4 screen pixels to an analysed one horizontally."""
         x, y, ow, oh, iw, ih = rect
         cx, cy = (x + (ow - iw) // 2) * SCALE, (y + oh - ih) * SCALE
+        self.w, self.h = (strip // 4, ih * SCALE) if strip else (FW, FH)
+        crop = f"{strip}:{ih * SCALE}" if strip else f"{iw * SCALE}:{ih * SCALE}"
+        flags = ":flags=area" if strip else ""
         self.f = tempfile.mktemp(suffix=".mkv")
         self.p = subprocess.Popen(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "avfoundation", "-framerate", "60",
              "-capture_cursor", "0", "-t", str(secs), "-i", "Capture screen 0:none",
-             "-vf", f"crop={iw * SCALE}:{ih * SCALE}:{cx}:{cy},scale={FW}:{FH},format=gray",
+             "-vf", f"crop={crop}:{cx}:{cy},scale={self.w}:{self.h}{flags},format=gray",
              "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-qp", "0",
              "-progress", "pipe:1", "-stats_period", "0.05", self.f],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -75,7 +80,7 @@ class Recorder:
             print("kept", self.f, file=sys.stderr)
         else:
             os.unlink(self.f)
-        fr = np.frombuffer(raw, np.uint8).reshape(-1, FH, FW).astype(np.int16)
+        fr = np.frombuffer(raw, np.uint8).reshape(-1, self.h, self.w).astype(np.int16)
         t = np.array([float(x.split(",")[0]) for x in ts[:len(fr)]]) * 1000
         return t - (t[0] if len(t) else 0), fr
 
