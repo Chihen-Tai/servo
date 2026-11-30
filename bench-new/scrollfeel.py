@@ -15,7 +15,9 @@ From the recording: `moving` frames (content changed from the previous frame), `
 time the content stood still while the gesture was still going (first to last moving frame), `stalls50` /
 `stalls100`: such still runs of 50 / 100 ms or more, `first_move`: recording start to first move (rough
 input-to-photon; compare variants only), `blank_max`: the largest share of flat 16x16 blocks in any frame
-during the gesture beyond the settled frame after it (checkerboarding), `unexplained`: changed frames that
+during the gesture beyond the settled frame after it (checkerboarding, but also areas that are empty on
+the page where the gesture started, such as blocked ad slots: on udn that is all of it; jank.py's scroll
+`blank` compares the same scroll position), `unexplained`: changed frames that
 no vertical shift explains (animations, or another window over ours: check before trusting a run).
 Ferrate only, from FERRATE_JANK_LOG: `presents` and `main_max`, the longest main-thread handler.
 `focus`: our window stayed frontmost (runs without it are left out of summaries).
