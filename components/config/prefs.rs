@@ -535,6 +535,10 @@ pub struct Preferences {
     /// (sandboxed content processes shared by sites, `process_model_max_content_processes`,
     /// 4 if unset) or "strict" (one sandboxed process per site). `-M` forces multiprocess.
     pub shell_site_isolation: String,
+    /// Allow installing extensions by Chrome Web Store URL or id in about:addons, which downloads
+    /// the package from Google's update endpoint. Off until the store's terms are settled;
+    /// installing from a file or an unpacked folder does not depend on it.
+    pub shell_extensions_store_install_enabled: bool,
     pub webgl_testing_context_creation_error: bool,
     /// Maximum number of workers for the main thread pool
     pub thread_pool_workers_max: u64,
@@ -797,6 +801,7 @@ impl Preferences {
             shell_update_public_key: String::new(),
             shell_update_interval_hours: 24,
             shell_site_isolation: String::new(),
+            shell_extensions_store_install_enabled: false,
             log_filter: String::new(),
             thread_pool_workers_max: 4,
             thread_pool_async_runtime_workers_max: 6,

@@ -82,7 +82,7 @@ jobs:
           name: ${{ inputs.profile }}-binary-linux
           path: ${{ inputs.profile }}-binary-linux
       - name: unPackage binary
-        run: tar -xzf ${{ inputs.profile }}-binary-linux/servo-tech-demo.tar.gz
+        run: tar -xzf ${{ inputs.profile }}-binary-linux/ferrate.tar.gz
       - name: Setup Python
         if: ${{ runner.environment != 'self-hosted' }}
         uses: ./.github/actions/setup-python

@@ -251,6 +251,8 @@ fn unique_path(directory: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> P
 pub(crate) fn open(path: &Path) {
     let command = if cfg!(target_os = "macos") {
         "open"
+    } else if cfg!(windows) {
+        "explorer"
     } else {
         "xdg-open"
     };
@@ -261,6 +263,15 @@ pub(crate) fn open(path: &Path) {
 pub(crate) fn show_in_folder(path: &Path) {
     if cfg!(target_os = "macos") {
         spawn("open", &["-R".as_ref(), path.as_os_str()]);
+    } else if cfg!(windows) {
+        #[cfg(windows)]
+        {
+            // Explorer parses `/select,"path"` itself, so it must not be quoted as a whole.
+            use std::os::windows::process::CommandExt;
+            let mut command = std::process::Command::new("explorer");
+            command.raw_arg(format!("/select,\"{}\"", path.display()));
+            wait_in_background(command);
+        }
     } else if let Some(folder) = path.parent() {
         spawn("xdg-open", &[folder.as_os_str()]);
     }
@@ -269,6 +280,10 @@ pub(crate) fn show_in_folder(path: &Path) {
 fn spawn(command: &str, arguments: &[&std::ffi::OsStr]) {
     let mut command = std::process::Command::new(command);
     command.args(arguments);
+    wait_in_background(command);
+}
+
+fn wait_in_background(mut command: std::process::Command) {
     // Wait on a thread, so the child does not linger as a zombie.
     std::thread::spawn(move || {
         if let Err(error) = command.status() {

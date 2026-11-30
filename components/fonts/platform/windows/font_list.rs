@@ -231,6 +231,14 @@ pub fn fallback_font_families(options: FallbackFontSelectionOptions) -> Vec<&'st
                     UnicodeBlock::CJKStrokes |
                     UnicodeBlock::KatakanaPhoneticExtensions |
                     UnicodeBlock::CJKUnifiedIdeographs => {
+                        // Traditional Chinese users get Traditional glyph forms, as with
+                        // Firefox's zh-TW / zh-HK font prefs.
+                        if matches!(
+                            net_traits::get_current_locale().0.as_str(),
+                            "zh-TW" | "zh-HK" | "zh-MO"
+                        ) {
+                            families.push("Microsoft JhengHei");
+                        }
                         families.push("Microsoft YaHei");
                         families.push("Yu Gothic");
                     },
