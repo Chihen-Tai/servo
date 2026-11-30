@@ -24,6 +24,7 @@ use style_traits::{ParsingMode, ToCss};
 use crate::css::css::parser_context_for_document;
 use crate::dom::Window;
 use crate::dom::bindings::codegen::UnionTypes::UnrestrictedDoubleOrString;
+use crate::dom::document::RenderingUpdateReason;
 
 /// <https://drafts.csswg.org/web-animations-1/#animationeffect>
 #[dom_struct]
@@ -234,6 +235,14 @@ impl AnimationEffect {
         if let Some(easing) = easing {
             specified_timing_properties.easing_function = easing;
         }
+        drop(specified_timing_properties);
+
+        // The associated animation's finished state may have changed: it is updated at the next
+        // rendering update, which checks every relevant animation. Without asking for one, it
+        // waited for some other rendering update, which may never come.
+        self.window
+            .Document()
+            .add_rendering_update_reason(RenderingUpdateReason::ScriptAnimationUpdate);
         Ok(())
     }
 }
