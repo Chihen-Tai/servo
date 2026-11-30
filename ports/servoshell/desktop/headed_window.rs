@@ -1572,18 +1572,21 @@ impl TouchEventSimulator {
 }
 
 /// Browser shortcuts that still apply while typing in the address bar, as in Firefox: those with
-/// the command key, except the text editing ones and caret movement.
+/// the command key, except the text editing ones and caret movement, and Ctrl+(Shift+)Tab /
+/// Ctrl+PageUp / Ctrl+PageDown (Control on every platform, also where the command key is Cmd).
 fn is_browser_shortcut_while_editing(event: &KeyboardEvent) -> bool {
     let modifiers = event.event.modifiers;
-    if !modifiers.contains(CMD_OR_CONTROL) {
-        return false;
-    }
     match &event.event.key {
-        Key::Character(text) => !matches!(
-            text.to_lowercase().as_str(),
-            "a" | "c" | "v" | "x" | "z" | "y"
-        ),
-        Key::Named(NamedKey::Tab | NamedKey::PageUp | NamedKey::PageDown) => true,
+        Key::Character(text) => {
+            modifiers.contains(CMD_OR_CONTROL) &&
+                !matches!(
+                    text.to_lowercase().as_str(),
+                    "a" | "c" | "v" | "x" | "z" | "y"
+                )
+        },
+        Key::Named(NamedKey::Tab | NamedKey::PageUp | NamedKey::PageDown) => {
+            modifiers.contains(Modifiers::CONTROL)
+        },
         _ => false,
     }
 }
