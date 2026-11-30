@@ -329,8 +329,7 @@ fn get_preferences(prefs_files: &[PathBuf], config_dir: &Option<PathBuf>) -> Pre
     let mut preferences = Preferences::default();
     // Keep the HTTP cache on disk by default, like other browsers, so the memory cache can stay small.
     if let Some(config_dir) = config_dir {
-        preferences.network_http_disk_cache = config_dir
-            .join("cache.sqlite3")
+        preferences.network_http_disk_cache = http_cache_file(config_dir)
             .to_string_lossy()
             .into_owned();
     }
@@ -340,6 +339,20 @@ fn get_preferences(prefs_files: &[PathBuf], config_dir: &Option<PathBuf>) -> Pre
     }
 
     preferences
+}
+
+/// The HTTP disk cache file. Linux and Windows keep the cache of the default profile apart from
+/// it, as Firefox does: in `$XDG_CACHE_HOME` and in `%LOCALAPPDATA%` (not the roaming `%APPDATA%`).
+fn http_cache_file(config_dir: &Path) -> PathBuf {
+    #[cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))]
+    if Some(config_dir) == default_config_dir().as_deref() &&
+        let Some(dir) = ::dirs::cache_dir()
+            .map(|cache| cache.join(if cfg!(windows) { "Ferrate" } else { "ferrate/default" }))
+            .filter(|dir| fs::create_dir_all(dir).is_ok())
+    {
+        return dir.join("cache.sqlite3");
+    }
+    config_dir.join("cache.sqlite3")
 }
 
 fn read_prefs_file<P: AsRef<Path>>(path: P) -> HashMap<String, PrefValue> {
