@@ -1,24 +1,24 @@
-# You can use this file to get a menu entry on Linux and so you can pin Servo to your taskbar.
+# You can use this file to get a menu entry on Linux and so you can pin Ferrate to your taskbar.
 #
 # Steps:
 #   1. Create the applications folder if it doesn't exist:
 #           mkdir -p ~/.local/share/applications/
 #   2. Copy this file:
-#           cp org.servo.Servo.desktop ~/.local/share/applications
+#           cp org.ferrate.Ferrate.desktop ~/.local/share/applications
 #   3. Edit the copied file and replace the two SERVO_SRC_PATH occurrences
-#      with the path to the Servo sources.
+#      with the path to the Ferrate (Servo fork) sources.
 #   4. Create the icons folder if it doesn't exist:
 #          mkdir -p ~/.local/share/icons/hicolor/scalable/apps
 #   5. Create a link for the icon:
-#          ln -s servo.svg ~/.local/share/icons/hicolor/scalable/apps/servo.svg
+#          ln -s ferrate.svg ~/.local/share/icons/hicolor/scalable/apps/ferrate.svg
 [Desktop Entry]
 Version=1.0
-Name=Servo
+Name=Ferrate
 GenericName=Web Browser
 Comment=Browse the Web
-# TODO: Replace SERVO_SRC_PATH with the path to the Servo sources
+# TODO: Replace SERVO_SRC_PATH with the path to the sources
 Exec=SERVO_SRC_PATH/target/release/servoshell %u
-Icon=servo
+Icon=ferrate
 Terminal=false
 Type=Application
 MimeType=text/html;text/xml;application/xhtml+xml;text/mml;x-scheme-handler/http;x-scheme-handler/https;
