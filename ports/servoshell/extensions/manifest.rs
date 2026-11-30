@@ -1,6 +1,7 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+// Portions Copyright 2014 The Chromium Authors. BSD-3-Clause; see LICENSE-CHROMIUM.
 
 // Parts of the parsed data are only read by tests and future APIs.
 #![allow(dead_code)]
