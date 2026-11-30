@@ -48,7 +48,7 @@
 </div>
 <main>
   <h1>Manage Your Extensions</h1>
-  <div class="toolbar">
+  <div class="toolbar" id="store-toolbar" style="display: none">
     <input id="store" placeholder="Chrome Web Store URL or extension ID" aria-label="Chrome Web Store URL or extension ID">
     <button id="install-store">Install</button>
   </div>
@@ -118,6 +118,7 @@ function confirmInstall(staged) {
 const fail = (e) => say(e.message, true);
 $("install-file").onclick = () => api("pickFile").then(confirmInstall, fail);
 $("load-unpacked").onclick = () => api("pickFolder").then(confirmInstall, fail);
+api("storeInstallEnabled").then((on) => { if (on) $("store-toolbar").style.display = ""; });
 $("install-store").onclick = () => { say("Downloading…"); api("fromStore", $("store").value).then((s) => { say(""); confirmInstall(s); }, fail); };
 const drop = $("drop");
 drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };

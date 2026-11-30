@@ -2201,6 +2201,7 @@ impl Host {
         let arg_str = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default().to_owned();
         match method {
             "list" => Some(Ok(addons_list())),
+            "storeInstallEnabled" => Some(Ok(json!(servo::pref!(shell_extensions_store_install_enabled)))),
             "enable" | "disable" => {
                 super::with(|e| e.set_enabled(&arg_str(0), method == "enable"));
                 self.addons_changed();
@@ -2239,6 +2240,9 @@ impl Host {
                 Some(super::prepare_unpacked(&dir).map(|p| self.stage(p)))
             },
             "fromStore" => {
+                if !servo::pref!(shell_extensions_store_install_enabled) {
+                    return Some(Err("Installing from the Chrome Web Store is turned off (shell_extensions_store_install_enabled)".into()));
+                }
                 let Some(ext_id) = chrome_web_store_id(&arg_str(0)) else {
                     return Some(Err("Not a Chrome Web Store extension URL or ID".into()));
                 };
