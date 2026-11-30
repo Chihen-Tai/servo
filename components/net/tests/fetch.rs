@@ -1644,6 +1644,15 @@ fn navigation_request_headers(browser_ui: bool) -> HeaderMap {
 }
 
 #[test]
+fn test_navigation_to_trustworthy_non_hsts_url_sends_upgrade_insecure_requests() {
+    let headers = navigation_request_headers(false);
+    assert_eq!(
+        headers.get("upgrade-insecure-requests"),
+        Some(&HeaderValue::from_static("1"))
+    );
+}
+
+#[test]
 fn test_browser_ui_navigation_sec_fetch_site_none_and_user() {
     let headers = navigation_request_headers(true);
     assert_eq!(headers.get("sec-fetch-site"), Some(&HeaderValue::from_static("none")));

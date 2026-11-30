@@ -1460,7 +1460,7 @@ fn should_upgrade_request_to_potentially_trustworthy(
             request
                 .current_url()
                 .host_str()
-                .is_none_or(|host| context.state.hsts_list.read().is_host_secure(host))
+                .is_none_or(|host| !context.state.hsts_list.read().is_host_secure(host))
         {
             debug!("Appending the Upgrade-Insecure-Requests header to request’s header list");
             request
