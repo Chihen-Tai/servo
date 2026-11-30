@@ -109,7 +109,7 @@ def case(b, rect, name, strip_x=0):
         elif name == "notch":
             osinput.wheel(scrollfeel.pid_of(b), at, notches=1)
         elif name == "anchor":
-            b.js(ANCHOR)
+            b.js("const go = document.getElementById('go'); if (go) { go.click(); return true; }" + ANCHOR)
         elif name == "scrollto":
             b.js("scrollTo({top: 1500, behavior: 'smooth'})")
     t, fr = rec.frames()
