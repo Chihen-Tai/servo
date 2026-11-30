@@ -3,13 +3,15 @@
 screen-record the content area at 60 fps and track the content's position frame by frame, both
 directions, so a jump, a stutter at the end or an overshoot shows.
 
-`python bench-new/smoothfeel.py [--browsers ferrate,firefox] [--shells name=path,...] [--reps N] --out r.json`
+`python bench-new/smoothfeel.py [--browsers ferrate,firefox] [--shells name=path,...] [--reps N] [--url U] --out r.json`
 
 Cases, each from the top of a local page with `html { scroll-behavior: smooth }`:
   key       one Page Down (WebDriver key action)
   notch     one mouse-wheel notch (real Quartz event, osinput.wheel)
   anchor    click a link to an anchor 2400 px down
   scrollto  scrollTo({top: 1500, behavior: 'smooth'})
+With --url, the same cases on that page (anchor: a link to the first element with an id 2000-3200 px
+down; it is smooth only if the page asks for it), tracked in the middle of the content.
 Per case: `steps` (CSS px moved in each refresh while moving, positive = down), `back` (refreshes that
 moved up: overshoot or a jump back), `max_step`, `still_max` (longest still run between the first and
 last move, ms), `end_steps` (the last 4 steps: a smooth ending decreases), `moved` vs `y` (scrollY after).
@@ -40,12 +42,13 @@ def shift_error(a, b, s):
     return np.abs(x - y).mean()
 
 
-def signed_shift(a, b, lo=-120, hi=1000):
+def signed_shift(a, b, lo=-120, hi=1000, top=160, bottom=80):
     """Content movement from frame a to b in screen px (positive: content moved up, i.e. scrolled
     down), or None if nothing explains the change. Searched on frames binned 4x vertically, then the
     three best candidates are refined at full resolution, so that the test page's evenly spaced rows
     do not pass for a shift one row off (the 400-line frames of an earlier version matched a
     fractional shift worse than such an alias)."""
+    a, b = a[top:a.shape[0] - bottom], b[top:b.shape[0] - bottom]  # fixed headers and footers
     base = np.abs(a - b).mean()
     if base < 0.3:
         return 0
@@ -79,7 +82,14 @@ def analyse(t, fr, css_per_px):
             "duration": round(float(t[z + 1] - t[a]))}
 
 
-def case(b, rect, name):
+ANCHOR = """const e = [...document.querySelectorAll('[id]')].find(e => {
+  const y = e.getBoundingClientRect().top + scrollY; return y > 2000 && y < 3200; });
+if (!e) return false;
+const a = document.createElement('a'); a.href = '#' + encodeURIComponent(e.id); document.body.append(a); a.click();
+a.remove(); return true;"""
+
+
+def case(b, rect, name, strip_x=0):
     x, y, ow, oh, iw, ih = rect
     at = (x + ow / 2, y + oh - ih / 2)
     b.js("document.documentElement.style.scrollBehavior='auto'; scrollTo(0, 0);"
@@ -87,14 +97,14 @@ def case(b, rect, name):
     time.sleep(0.5)
     scrollfeel.front(b)
     before = scrollfeel.frontmost_pid()
-    rec = scrollfeel.Recorder(rect, 2.0, strip=STRIP)
+    rec = scrollfeel.Recorder(rect, 2.0, strip=STRIP, strip_x=strip_x)
     with osinput.Cursor(at):
         if name == "key":
             scrollfeel.page_down(b, 1)
         elif name == "notch":
             osinput.wheel(scrollfeel.pid_of(b), at, notches=1)
         elif name == "anchor":
-            b.js("document.getElementById('go').click()")
+            b.js(ANCHOR)
         elif name == "scrollto":
             b.js("scrollTo({top: 1500, behavior: 'smooth'})")
     t, fr = rec.frames()
@@ -110,6 +120,7 @@ def main():
     ap.add_argument("--browsers", default="ferrate,firefox")
     ap.add_argument("--shells", default="")
     ap.add_argument("--reps", type=int, default=1)
+    ap.add_argument("--url", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())])
@@ -128,11 +139,12 @@ def main():
             b = (jank.Firefox if name == "firefox" else jank.Ferrate)(warm)
             r = {"variant": name, "rep": rep, "load_avg": jank.load_avg()}
             try:
-                b.get(srv.url)
-                time.sleep(1)
+                b.get(a.url or srv.url)
+                time.sleep(4 if a.url else 1)
                 rect = jank.nav_rect(b)
+                strip_x = (rect[4] * scrollfeel.SCALE - STRIP) // 2 if a.url else 0
                 for c in ("key", "notch", "anchor", "scrollto"):
-                    r[c] = case(b, rect, c)
+                    r[c] = case(b, rect, c, strip_x)
             except Exception as e:
                 r["error"] = f"{type(e).__name__}: {e}"[:300]
             finally:

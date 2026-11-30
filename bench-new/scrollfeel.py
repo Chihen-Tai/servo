@@ -38,11 +38,11 @@ FW, FH = 640, 400  # analysed frame size
 
 
 class Recorder:
-    def __init__(self, rect, secs, strip=0):
-        """Record the content area scaled to FW x FH, or with `strip` the leftmost `strip` screen pixels
-        of it at full vertical resolution, 4 screen pixels to an analysed one horizontally."""
+    def __init__(self, rect, secs, strip=0, strip_x=0):
+        """Record the content area scaled to FW x FH, or with `strip` `strip` screen pixels of it from
+        `strip_x` at full vertical resolution, 4 screen pixels to an analysed one horizontally."""
         x, y, ow, oh, iw, ih = rect
-        cx, cy = (x + (ow - iw) // 2) * SCALE, (y + oh - ih) * SCALE
+        cx, cy = (x + (ow - iw) // 2) * SCALE + strip_x, (y + oh - ih) * SCALE
         self.w, self.h = (strip // 4, ih * SCALE) if strip else (FW, FH)
         crop = f"{strip}:{ih * SCALE}" if strip else f"{iw * SCALE}:{ih * SCALE}"
         flags = ":flags=area" if strip else ""
