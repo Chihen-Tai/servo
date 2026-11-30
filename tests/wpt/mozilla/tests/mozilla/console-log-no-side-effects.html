@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Logging an object to the console does not run page script</title>
+<link rel="help" href="https://console.spec.whatwg.org/#printer">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+const cases = {
+  "getter on a plain object": hit => {
+    const o = {};
+    Object.defineProperty(o, "a", {get() { hit(); return 1; }, enumerable: true});
+    return o;
+  },
+  "getter inside an array": hit => {
+    const o = {};
+    Object.defineProperty(o, "a", {get() { hit(); return 1; }, enumerable: true});
+    return [o];
+  },
+  "Error with message and name getters": hit => {
+    const e = new Error("x");
+    Object.defineProperty(e, "message", {get() { hit(); return ""; }});
+    Object.defineProperty(e, "name", {get() { hit(); return ""; }});
+    Object.defineProperty(e, "stack", {get() { hit(); return ""; }});
+    return e;
+  },
+  "element with an id getter": hit => {
+    const el = document.createElement("div");
+    Object.defineProperty(el, "id", {get() { hit(); return ""; }, enumerable: true});
+    return el;
+  },
+  "element with toJSON": hit => {
+    const el = document.createElement("div");
+    el.toJSON = () => { hit(); return {}; };
+    return el;
+  },
+  "proxy": hit => new Proxy({}, {
+    ownKeys() { hit(); return []; },
+    get() { hit(); },
+    getOwnPropertyDescriptor() { hit(); },
+    getPrototypeOf() { hit(); return null; },
+  }),
+  "proxy as prototype of an Error": hit => Object.setPrototypeOf(new Error("x"), new Proxy({}, {
+    get() { hit(); },
+    getOwnPropertyDescriptor() { hit(); },
+    getPrototypeOf() { hit(); return null; },
+  })),
+};
+for (const [name, make] of Object.entries(cases)) {
+  for (const method of ["log", "info", "warn", "error", "debug"]) {
+    test(() => {
+      let calls = 0;
+      const value = make(() => calls++);
+      console[method](value);
+      console[method]("%o", value);
+      assert_equals(calls, 0);
+    }, `console.${method}: ${name}`);
+  }
+}
+</script>
