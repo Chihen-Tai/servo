@@ -4114,6 +4114,7 @@ impl ScriptThread {
         //   navigation start time set to navigationParams's response's timing
         //   info's start time.
         document.set_navigation_start(incomplete.navigation_start);
+        document.set_navigation_initiator(incomplete.load_data.load_origin.clone());
 
         let referrer_policy = metadata
             .headers

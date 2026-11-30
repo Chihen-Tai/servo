@@ -77,7 +77,7 @@ use servo_base::id::{ContainerTimingID, LCPCandidateID, PipelineId, WebViewId};
 use servo_base::{Epoch, generic_channel};
 use servo_config::pref;
 use servo_constellation_traits::{
-    NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
+    LoadOrigin, NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
 };
 use servo_media::{ClientContextId, ServoMedia};
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
@@ -579,6 +579,10 @@ pub(crate) struct Document {
     origin: DomRefCell<MutableOrigin>,
     /// <https://html.spec.whatwg.org/multipage/#dom-document-referrer>
     referrer: Option<String>,
+    /// <https://html.spec.whatwg.org/multipage/#document-state-initiator-origin>
+    #[no_trace]
+    #[ignore_malloc_size_of = "LoadOrigin"]
+    navigation_initiator: DomRefCell<Option<LoadOrigin>>,
     /// <https://html.spec.whatwg.org/multipage/#target-element>
     target_element: MutNullableDom<Element>,
     /// <https://html.spec.whatwg.org/multipage/#concept-document-policy-container>
@@ -4519,6 +4523,7 @@ impl Document {
             needs_restyle: Cell::new(RestyleReason::DOMChanged),
             origin: DomRefCell::new(origin),
             referrer,
+            navigation_initiator: Default::default(),
             target_element: MutNullableDom::new(None),
             policy_container: DomRefCell::new(StdArc::new(PolicyContainer::default())),
             preloaded_resources: Default::default(),
@@ -5225,6 +5230,14 @@ impl Document {
                 .collect();
             snapshot.attrs = Some(attrs);
         }
+    }
+
+    pub(crate) fn set_navigation_initiator(&self, initiator: LoadOrigin) {
+        *self.navigation_initiator.borrow_mut() = Some(initiator);
+    }
+
+    pub(crate) fn navigation_initiator(&self) -> Option<LoadOrigin> {
+        self.navigation_initiator.borrow().clone()
     }
 
     pub(crate) fn set_referrer_policy(&self, policy: ReferrerPolicy) {

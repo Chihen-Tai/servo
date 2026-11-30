@@ -4,12 +4,14 @@
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
+use net_traits::ReferrerPolicy;
 use net_traits::request::Referrer;
 use script_bindings::dom::MutNullableDom;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_constellation_traits::{LoadData, LoadOrigin, NavigationHistoryBehavior};
 use servo_url::ServoUrl;
 
+use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::LocationBinding::LocationMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
 use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
@@ -165,8 +167,18 @@ impl Location {
         };
         let source_document = source_window.Document();
 
-        let referrer = Referrer::ReferrerUrl(source_document.url());
-        let referrer_policy = source_document.get_referrer_policy();
+        let (referrer, referrer_policy) = match navigation_type {
+            NavigationType::ReloadByScript | NavigationType::ReloadByConstellation => {
+                match ServoUrl::parse(&source_document.Referrer().str()) {
+                    Ok(url) => (Referrer::ReferrerUrl(url), ReferrerPolicy::UnsafeUrl),
+                    Err(_) => (Referrer::NoReferrer, source_document.get_referrer_policy()),
+                }
+            },
+            NavigationType::Normal => (
+                Referrer::ReferrerUrl(source_document.url()),
+                source_document.get_referrer_policy(),
+            ),
+        };
 
         // <https://html.spec.whatwg.org/multipage/#navigate>
         // > Let `incumbentNavigationOrigin` be the origin of the incumbent
@@ -176,10 +188,14 @@ impl Location {
             NavigationType::Normal | NavigationType::ReloadByScript => incumbent_window(),
             NavigationType::ReloadByConstellation => DomRoot::from_ref(window),
         };
-        let (load_origin, creator_pipeline_id) = (
-            navigation_origin_window.origin().snapshot(),
-            Some(navigation_origin_window.pipeline_id()),
-        );
+        let creator_pipeline_id = Some(navigation_origin_window.pipeline_id());
+        let load_origin = match navigation_type {
+            NavigationType::ReloadByScript | NavigationType::ReloadByConstellation => {
+                source_document.navigation_initiator()
+            },
+            NavigationType::Normal => None,
+        }
+        .unwrap_or_else(|| LoadOrigin::Script(navigation_origin_window.origin().snapshot()));
 
         // Is `historyHandling` `reload`?
         let reload_triggered = match navigation_type {
@@ -190,7 +206,7 @@ impl Location {
         // Initiate navigation
         // TODO: rethrow exceptions, set exceptions enabled flag.
         let load_data = LoadData::new(
-            LoadOrigin::Script(load_origin),
+            load_origin,
             url,
             source_document.about_base_url(),
             creator_pipeline_id,

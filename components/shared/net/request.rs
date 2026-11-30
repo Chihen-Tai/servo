@@ -473,6 +473,8 @@ pub struct RequestBuilder {
     /// <https://fetch.spec.whatwg.org/#concept-request-history-navigation-flag>
     /// A request has an associated history-navigation flag. Unless stated otherwise, it is unset.
     pub history_navigation: bool,
+    /// <https://w3c.github.io/webappsec-fetch-metadata/#abstract-opdef-set-site>
+    pub browser_ui_navigation: bool,
 
     /// <https://fetch.spec.whatwg.org/#request-service-workers-mode>
     pub service_workers_mode: ServiceWorkersMode,
@@ -551,6 +553,7 @@ impl RequestBuilder {
             unsafe_request: false,
             body: None,
             reload_navigation: false,
+            browser_ui_navigation: false,
             history_navigation: false,
             service_workers_mode: ServiceWorkersMode::All,
             destination: Destination::None,
@@ -766,6 +769,7 @@ impl RequestBuilder {
         request.unsafe_request = self.unsafe_request;
         request.body = self.body;
         request.reload_navigation = self.reload_navigation;
+        request.browser_ui_navigation = self.browser_ui_navigation;
         request.history_navigation = self.history_navigation;
         request.service_workers_mode = self.service_workers_mode;
         request.destination = self.destination;
@@ -828,6 +832,8 @@ pub struct Request {
     /// <https://fetch.spec.whatwg.org/#concept-request-history-navigation-flag>
     /// A request has an associated history-navigation flag. Unless stated otherwise, it is unset.
     pub history_navigation: bool,
+    /// <https://w3c.github.io/webappsec-fetch-metadata/#abstract-opdef-set-site>
+    pub browser_ui_navigation: bool,
     /// <https://fetch.spec.whatwg.org/#concept-request-client>
     pub client: Option<RequestClient>,
     /// <https://fetch.spec.whatwg.org/#concept-request-window>
@@ -903,6 +909,7 @@ impl Request {
             unsafe_request: false,
             body: None,
             reload_navigation: false,
+            browser_ui_navigation: false,
             history_navigation: false,
             client: None,
             traversable_for_user_prompts: TraversableForUserPrompts::Client,

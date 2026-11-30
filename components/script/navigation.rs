@@ -275,6 +275,12 @@ impl InProgressLoad {
 
         request_builder.reload_navigation = self.load_data.reload_navigation;
         request_builder.history_navigation = self.load_data.history_navigation;
+        request_builder.browser_ui_navigation = matches!(
+            self.load_data.load_origin,
+            LoadOrigin::Constellation | LoadOrigin::WebDriver
+        ) && self.parent_info.is_none();
+        request_builder.user_activation |=
+            request_builder.browser_ui_navigation && !self.load_data.reload_navigation;
 
         if !request_builder.headers.contains_key(header::ACCEPT) {
             request_builder

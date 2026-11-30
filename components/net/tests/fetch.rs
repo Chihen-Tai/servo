@@ -1617,3 +1617,42 @@ fn test_fetch_request_intercepted() {
         "The status_message was not set correctly!"
     );
 }
+
+fn navigation_request_headers(browser_ui: bool) -> HeaderMap {
+    let seen = Arc::new(std::sync::Mutex::new(HeaderMap::new()));
+    let seen_in_handler = seen.clone();
+    let handler =
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            *seen_in_handler.lock().unwrap() = request.headers().clone();
+            *response.body_mut() = make_body(b"".to_vec());
+        };
+    let (server, url) = make_server(handler);
+
+    let mut builder = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+        .mode(RequestMode::Navigate)
+        .destination(Destination::Document)
+        .origin(ImmutableOrigin::new_opaque())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .user_activation(browser_ui)
+        .policy_container(Default::default());
+    builder.browser_ui_navigation = browser_ui;
+    let response = fetch(builder.build(), None);
+    let _ = server.close();
+    assert!(!response.is_network_error());
+    seen.lock().unwrap().clone()
+}
+
+#[test]
+fn test_browser_ui_navigation_sec_fetch_site_none_and_user() {
+    let headers = navigation_request_headers(true);
+    assert_eq!(headers.get("sec-fetch-site"), Some(&HeaderValue::from_static("none")));
+    assert_eq!(headers.get("sec-fetch-user"), Some(&HeaderValue::from_static("?1")));
+
+    let headers = navigation_request_headers(false);
+    assert_eq!(
+        headers.get("sec-fetch-site"),
+        Some(&HeaderValue::from_static("cross-site"))
+    );
+    assert_eq!(headers.get("sec-fetch-user"), None);
+}
