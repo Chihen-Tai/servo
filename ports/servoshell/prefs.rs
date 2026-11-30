@@ -970,7 +970,14 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         hard_fail: cmd_args.hard_fail,
         multiprocess: cmd_args.multiprocess || isolated,
         background_hang_monitor: cmd_args.background_hang_monitor,
-        sandbox: cmd_args.sandbox || isolated,
+        // Servo has no content sandbox on Windows or non-x86_64 Linux (activating it panics), so
+        // site isolation runs its processes unsandboxed there.
+        sandbox: cmd_args.sandbox ||
+            (isolated &&
+                cfg!(any(
+                    target_os = "macos",
+                    all(target_os = "linux", not(target_env = "ohos"), target_arch = "x86_64")
+                ))),
         random_pipeline_closure_probability: cmd_args.random_pipeline_closure_probability,
         random_pipeline_closure_seed: cmd_args.random_pipeline_closure_seed,
         config_dir,
