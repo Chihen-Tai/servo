@@ -10,6 +10,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use euclid::{Angle, Length, Point2D, Rect, Rotation3D, Scale, Size2D, UnknownUnit, Vector3D};
 use keyboard_types::ShortcutMatcher;
@@ -103,6 +105,48 @@ pub struct HeadedWindow {
     visible_input_method: Cell<Option<EmbedderControlId>>,
     /// The position of the mouse cursor after the most recent `MouseMove` event.
     last_mouse_position: Cell<Option<Point2D<f32, DeviceIndependentPixel>>>,
+    /// One present per display refresh, when there is a display refresh driver.
+    present_pacing: Option<PresentPacing>,
+}
+
+/// Holds redraws until the next display refresh once a frame was presented since the last one.
+/// Every input event asks egui for a redraw, so a trackpad scroll (120 events a second, plus
+/// page frames) presented about 180 frames a second. The display shows 60; the rest only
+/// filled the surface pool, and presents then blocked the main thread until a vblank, for up
+/// to 25 ms, with scroll input waiting. Gecko and Chromium composite once per vsync too.
+struct PresentPacing {
+    refresh_driver: Rc<dyn servo::RefreshDriver>,
+    /// A frame was presented since the last refresh.
+    presented: Arc<AtomicBool>,
+    /// A redraw was held back and is to be requested at the next refresh.
+    deferred: Arc<AtomicBool>,
+}
+
+impl PresentPacing {
+    /// Whether to draw now; otherwise the redraw is requested again at the next refresh.
+    fn may_draw(&self) -> bool {
+        if !self.presented.load(Ordering::Acquire) {
+            return true;
+        }
+        self.deferred.store(true, Ordering::Release);
+        // The refresh may have passed between the two: it then found nothing deferred.
+        !self.presented.load(Ordering::Acquire) && self.deferred.swap(false, Ordering::AcqRel)
+    }
+
+    fn did_present(&self, proxy: &EventLoopProxy<AppEvent>, window_id: ServoShellWindowId) {
+        self.deferred.store(false, Ordering::Release);
+        if self.presented.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (presented, deferred, proxy) =
+            (self.presented.clone(), self.deferred.clone(), proxy.clone());
+        self.refresh_driver.observe_next_frame(Box::new(move || {
+            presented.store(false, Ordering::Release);
+            if deferred.swap(false, Ordering::AcqRel) {
+                let _ = proxy.send_event(AppEvent::RequestRepaint(window_id));
+            }
+        }));
+    }
 }
 
 impl HeadedWindow {
@@ -217,6 +261,13 @@ impl HeadedWindow {
             .make_current()
             .expect("Could not make window RenderingContext current");
 
+        let present_pacing = window_rendering_context
+            .refresh_driver()
+            .map(|refresh_driver| PresentPacing {
+                refresh_driver,
+                presented: Default::default(),
+                deferred: Default::default(),
+            });
         let rendering_context = Rc::new(window_rendering_context.offscreen_context(inner_size));
         let gui = RefCell::new(Gui::new(
             &winit_window,
@@ -250,6 +301,7 @@ impl HeadedWindow {
             dialogs: Default::default(),
             visible_input_method: Default::default(),
             last_mouse_position: Default::default(),
+            present_pacing,
         })
     }
 
@@ -648,7 +700,11 @@ impl HeadedWindow {
 
         // If requested to redraw or resized, repaint as soon as possible, so that new buffer
         // contents are available to the window manager.
-        if (event == WindowEvent::RedrawRequested && !window.webview_collection().occluded()) ||
+        if (event == WindowEvent::RedrawRequested &&
+            !window.webview_collection().occluded() &&
+            self.present_pacing
+                .as_ref()
+                .is_none_or(PresentPacing::may_draw)) ||
             resized
         {
             let mut gui = self.gui.borrow_mut();
@@ -656,6 +712,9 @@ impl HeadedWindow {
             gui.update(&state, &window, self);
             super::tracing::jank::log("Q", &[jank_start], 8.0);
             gui.paint(&self.winit_window);
+            if let Some(present_pacing) = &self.present_pacing {
+                present_pacing.did_present(&self.event_loop_proxy, self.id());
+            }
             self.keep_page_ime_allowed(&gui);
         }
 
