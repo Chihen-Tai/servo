@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Firefox side of a sweep finding: load URLs in headless Firefox (Marionette, throwaway profile)
 with the same hook-ext installed as a temporary add-on, and print the errors it recorded, so a
 Ferrate error can be checked against Firefox before it is called a Ferrate bug.

@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Common web features on local pages: each probe runs in Ferrate and in Firefox (Marionette,
 headless, throwaway profile), so a failure is only a finding when Firefox passes. Probes that
 need input use real WebDriver actions (pointer, wheel, key) in Ferrate.

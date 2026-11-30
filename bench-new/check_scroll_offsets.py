@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Regression check: the screen shows the scroll offset script reports after Paint scrolled a box by
 wheel input and a new display list brought its offset back to 0 (the box's content shrank, then grew).
 Paint's scroll offset sampler once kept WebRender's last offset instead. Real wheel events (osinput.py);

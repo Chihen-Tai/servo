@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Regression check for script and CSS smooth scrolling (ADR-0043), through WebDriver only (no OS
 input, so it runs with the screen locked). A Bootstrap-5-style page with `html { scroll-behavior:
 smooth }`: an anchor link, a "back to top" button using scrollTo({behavior: 'smooth'}), a nested

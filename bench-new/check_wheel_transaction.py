@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Regression check for wheel gestures over a page with a non-passive wheel listener (Paint's
 WheelTransaction): only the first event of a gesture waits for script; the rest scroll at once and
 reach script as not cancelable (those sent before script answered the first stay cancelable), unless script canceled the first, which keeps every event of the

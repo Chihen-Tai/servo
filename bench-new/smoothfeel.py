@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """How animated scrolls look on screen (ADR-0040 keys and wheel, ADR-0043 script and anchor scrolls):
 screen-record the content area at 60 fps and track the content's position frame by frame, both
 directions, so a jump, a stutter at the end or an overshoot shows.

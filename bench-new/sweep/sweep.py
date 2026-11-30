@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Exploratory site sweep: drive Ferrate over WebDriver with real input (pointer, wheel, key)
 and record what breaks. One fresh Ferrate process per entry of sites.py (synthetic profile,
 visible window); Firefox (headless Marionette, throwaway profile, bench/compat.py) screenshots

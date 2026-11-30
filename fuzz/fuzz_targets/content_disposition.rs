@@ -1,3 +1,7 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 #![no_main]
 //! Content-Disposition parsing and download file name sanitizing. The sanitized name must be
 //! safe to join to the downloads directory.
