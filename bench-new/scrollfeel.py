@@ -18,6 +18,7 @@ input-to-photon; compare variants only), `blank_max`: the largest share of flat 
 during the gesture beyond the settled frame after it (checkerboarding), `unexplained`: changed frames that
 no vertical shift explains (animations, or another window over ours: check before trusting a run).
 Ferrate only, from FERRATE_JANK_LOG: `presents` and `main_max`, the longest main-thread handler.
+`focus`: our window stayed frontmost (runs without it are left out of summaries).
 `--summarize a.json ...` prints a table of medians. SCROLLFEEL_KEEP=1 keeps the recordings and adds the
 per-frame shifts.
 """
@@ -154,6 +155,11 @@ def front(b):
     time.sleep(0.3)
 
 
+def frontmost_pid():
+    return subprocess.run(["osascript", "-e", 'tell application "System Events" to get unix id of first process '
+                           'whose frontmost is true'], capture_output=True, text=True).stdout.strip()
+
+
 def pid_of(b):
     return b.proc.pid if hasattr(b, "proc") else b.p.pid
 
@@ -163,12 +169,15 @@ def scroll_once(b, rect, gesture):
     x, y, ow, oh, iw, ih = rect
     at = (x + ow / 2, y + oh - ih / 2)
     front(b)
+    front_before = frontmost_pid()
     rec = Recorder(rect, secs + 1.6)
     t0 = time.time()
     with osinput.Cursor(at):
         fn(b, pid_of(b), at)
     t_rec = rec.frames()
     out = analyse(*t_rec)
+    # Another window in front during the recording invalidates it (the user may be at the machine).
+    out["focus"] = front_before == frontmost_pid() == str(pid_of(b))
     if os.environ.get("SCROLLFEEL_KEEP"):
         t, fr = t_rec
         out["shifts"] = [shift(fr[i - 1], fr[i]) for i in range(1, len(fr))]
@@ -231,7 +240,8 @@ def summarize(paths):
             for v in variants:
                 xs = []
                 for r in rows:
-                    if r["site"] != site or r["variant"] != v or g not in r or "span" not in r[g]:
+                    if r["site"] != site or r["variant"] != v or g not in r or "span" not in r[g] or \
+                            not r[g].get("focus", True):
                         continue
                     x = r[g]
                     xs.append(round(x["moving"] / max(1, x["span"] / 16.7 + 1), 2) if k == "moving_share" else x[k])
