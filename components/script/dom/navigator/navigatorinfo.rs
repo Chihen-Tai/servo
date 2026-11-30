@@ -54,7 +54,7 @@ pub(crate) fn Platform() -> DOMString {
 #[expect(non_snake_case)]
 #[cfg(target_os = "macos")]
 pub(crate) fn Platform() -> DOMString {
-    DOMString::from_static("Mac")
+    DOMString::from_static("MacIntel")
 }
 
 #[expect(non_snake_case)]
@@ -69,8 +69,31 @@ pub(crate) fn UserAgent(user_agent: &str) -> DOMString {
 }
 
 #[expect(non_snake_case)]
-pub(crate) fn AppVersion() -> DOMString {
-    DOMString::from_static("4.0")
+pub(crate) fn AppVersion(user_agent: &str) -> DOMString {
+    if !user_agent.starts_with("Mozilla/5.0 (") {
+        return DOMString::new();
+    }
+    let trail = &user_agent["Mozilla/".len()..];
+    if trail.starts_with("5.0 (Windows") {
+        return DOMString::from_static("5.0 (Windows)");
+    }
+    let prefix = trail.split(';').next().unwrap_or(trail);
+    DOMString::from(format!("{prefix})"))
+}
+
+#[expect(non_snake_case)]
+pub(crate) fn Oscpu(user_agent: &str) -> DOMString {
+    let Some(comment) = user_agent
+        .strip_prefix("Mozilla/5.0 (")
+        .and_then(|rest| rest.split(')').next())
+    else {
+        return DOMString::new();
+    };
+    let tokens: Vec<&str> = comment
+        .split("; ")
+        .filter(|token| !token.starts_with("rv:") && !matches!(*token, "Macintosh" | "X11"))
+        .collect();
+    DOMString::from(tokens.join("; "))
 }
 
 #[expect(non_snake_case)]

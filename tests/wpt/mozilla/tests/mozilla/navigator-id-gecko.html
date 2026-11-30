@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>NavigatorID values in Gecko compatibility mode follow the User-Agent string</title>
+<link rel="help" href="https://html.spec.whatwg.org/multipage/#client-identification">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+function expectedAppVersion(userAgent) {
+  if (!userAgent.startsWith("Mozilla/5.0 (")) {
+    return "";
+  }
+  const trail = userAgent.slice("Mozilla/".length);
+  if (trail.startsWith("5.0 (Windows")) {
+    return "5.0 (Windows)";
+  }
+  return trail.split(";")[0] + ")";
+}
+
+test(() => {
+  assert_equals(navigator.appVersion, expectedAppVersion(navigator.userAgent));
+}, "appVersion is derived from the User-Agent string");
+
+test(() => {
+  assert_equals(typeof navigator.oscpu, "string");
+  assert_true(navigator.userAgent.includes(navigator.oscpu.split("; ")[0]),
+              "oscpu names the platform of the User-Agent string");
+}, "oscpu");
+
+async_test(t => {
+  const source = `postMessage({
+    appVersion: navigator.appVersion, userAgent: navigator.userAgent, platform: navigator.platform,
+    oscpu: "oscpu" in navigator, taintEnabled: "taintEnabled" in navigator,
+  });`;
+  const worker = new Worker(URL.createObjectURL(new Blob([source])));
+  worker.onmessage = t.step_func_done(e => {
+    assert_equals(e.data.userAgent, navigator.userAgent);
+    assert_equals(e.data.appVersion, navigator.appVersion);
+    assert_equals(e.data.platform, navigator.platform);
+    assert_false(e.data.oscpu, "oscpu is Window-only");
+    assert_false(e.data.taintEnabled, "taintEnabled is Window-only");
+  });
+}, "WorkerNavigator agrees with Navigator");
+</script>

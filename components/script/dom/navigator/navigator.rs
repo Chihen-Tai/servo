@@ -353,7 +353,12 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-appversion>
     fn AppVersion(&self) -> DOMString {
-        navigatorinfo::AppVersion()
+        navigatorinfo::AppVersion(&pref!(user_agent))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-navigator-oscpu>
+    fn Oscpu(&self) -> DOMString {
+        navigatorinfo::Oscpu(&pref!(user_agent))
     }
 
     // https://webbluetoothcg.github.io/web-bluetooth/#dom-navigator-bluetooth
