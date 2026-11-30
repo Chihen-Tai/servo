@@ -1,0 +1,68 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<!-- Inserted into etc/about.hbs by `mach package` (python/servo/distribution.py). -->
+<h2 id="ferrate">Ferrate</h2>
+<p>
+    Ferrate is a web browser built on the Servo web engine. Ferrate and its modifications to Servo are
+    licensed under the <a href="#MPL-2.0-text">Mozilla Public License 2.0</a>, as is Servo itself
+    (copyright The Servo Project Developers). Ferrate comes with no warranty.
+</p>
+<p>
+    Source code: <a href="https://github.com/Chihen-Tai/ferrate">https://github.com/Chihen-Tai/ferrate</a>
+    (Ferrate) and <a href="https://github.com/Chihen-Tai/servo/tree/ferrate">https://github.com/Chihen-Tai/servo</a>,
+    branch <code>ferrate</code> (the Servo engine as used by Ferrate).
+</p>
+<p>
+    "Firefox" and "Mozilla" are trademarks of the Mozilla Foundation, "Servo" is a registered trademark of
+    LF Projects, LLC, and "Chrome" and "Chromium" are trademarks of Google LLC. Ferrate is not affiliated
+    with or endorsed by the Mozilla Foundation, the Servo project, LF Projects or Google.
+</p>
+
+<h2 id="firefox">Code and assets from Firefox (MPL-2.0)</h2>
+<p>
+    Adapted from Firefox (<a href="https://github.com/mozilla-firefox/firefox">https://github.com/mozilla-firefox/firefox</a>),
+    under the Mozilla Public License 2.0: toolbar, identity, bookmark, download, find-bar, extension and
+    container icons; Reader View styles and icons; the about:addons layout; the HTTPS-Only error page
+    strings; the menu bar structure; the macOS content sandbox policy; timeout budget throttling; Media
+    Source Extensions eviction thresholds; the default MV2 extension content security policy.
+</p>
+
+<h2 id="chromium">Code from Chromium (BSD-3-Clause)</h2>
+<p>
+    Parts of the extension support (CRX verification, message bundles, URL patterns, declarativeNetRequest
+    rule matching, query escaping) and the HTML parser fast path are ported from Chromium
+    (<a href="https://chromium.googlesource.com/chromium/src">https://chromium.googlesource.com/chromium/src</a>)
+    under this licence:
+</p>
+<pre class="license-text">{{chromium}}</pre>
+
+<h2 id="resources">JavaScript libraries shipped as resources</h2>
+<p>
+    pdf.js 6.5.438 (Apache-2.0; <code>Contents/Resources/resource_protocol/pdfjs/LICENSE</code>), with its
+    Adobe CMaps (BSD-3-Clause), Foxit fonts and JBIG2 decoder (BSD-3-Clause, from PDFium), OpenJPEG
+    (BSD-2-Clause), qcms (MIT) and an ICC profile (CC0-1.0). Readability.js 0.6.0 (Apache-2.0;
+    <code>Contents/Resources/resource_protocol/reader/LICENSE-readability.md</code>).
+</p>
+
+<h2 id="native">Libraries bundled in Ferrate.app/Contents/MacOS/lib</h2>
+<p>
+    Media playback uses GStreamer and FFmpeg. These and their dependencies are separate dynamic libraries
+    in <code>Ferrate.app/Contents/MacOS/lib</code>, so you can replace any of them with a compatible
+    modified version. None of them is under the GPL. The libraries under the GNU Lesser General Public
+    License (LGPL) are listed with their exact versions and the upstream source and conda-forge build
+    recipe they were built from; Ferrate's maintainers will also provide a copy of that source on request
+    (<a href="https://github.com/Chihen-Tai/ferrate/issues">https://github.com/Chihen-Tai/ferrate/issues</a>).
+</p>
+{{native}}
+
+<h2 id="embedded">Other notices</h2>
+<p>
+    NOTICE files of Apache-2.0 Rust crates, and the licences of third-party code that SpiderMonkey (the
+    JavaScript engine, in the <code>mozjs_sys</code> crate, MPL-2.0) compiles in. SpiderMonkey also embeds
+    ICU (Unicode-3.0) and zlib (Zlib); those licence texts are in the Rust crates section.
+</p>
+<ul class="licenses-list">{{embedded}}</ul>
+
+<h2 id="MPL-2.0-text">Mozilla Public License 2.0</h2>
+<pre class="license-text">{{mpl}}</pre>
