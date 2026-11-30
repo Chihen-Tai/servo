@@ -322,7 +322,9 @@ class PackageCommands(CommandBase):
             info_plist = path.join(dir_to_app, "Contents", "Info.plist")
             with open(path.join(dir_to_root, "ports/servoshell/platform/macos/Info.plist"), "rb") as f:
                 info = plistlib.load(f)
-            info["CFBundleVersion"] = subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=dir_to_root).decode().strip()
+            info["CFBundleVersion"] = (
+                subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=dir_to_root).decode().strip()
+            )
             info["CFBundleGetInfoString"] = version.removeprefix("Version: ")
             with open(info_plist, "wb") as f:
                 plistlib.dump(info, f)

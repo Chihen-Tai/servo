@@ -17,6 +17,9 @@ import os
 import re
 import subprocess
 import tempfile
+from typing import Any
+
+Entry = dict[str, Any]
 
 # Libraries that are GPL or non-free whatever conda's metadata says.
 DENIED_NAMES = re.compile(
@@ -40,7 +43,7 @@ LICENSE_OVERRIDES = {
 }
 
 
-def _conda_owners(root):
+def _conda_owners(root: str) -> dict[str, tuple[dict[str, Any], str]]:
     owners = {}
     for meta_path in glob.glob(os.path.join(root, "conda-meta", "*.json")):
         with open(meta_path) as meta_file:
@@ -51,9 +54,11 @@ def _conda_owners(root):
     return owners
 
 
-def _licence_files(meta, all_metas):
-    def files(m):
-        return sorted(glob.glob(os.path.join(m.get("extracted_package_dir", ""), "info", "licenses", "**", "*"), recursive=True))
+def _licence_files(meta: dict[str, Any], all_metas: list[dict[str, Any]]) -> list[str]:
+    def files(m: dict[str, Any]) -> list[str]:
+        return sorted(
+            glob.glob(os.path.join(m.get("extracted_package_dir", ""), "info", "licenses", "**", "*"), recursive=True)
+        )
 
     found = [f for f in files(meta) if os.path.isfile(f)]
     if found:
@@ -68,7 +73,7 @@ def _licence_files(meta, all_metas):
     return []
 
 
-def _about(meta):
+def _about(meta: dict[str, Any]) -> dict[str, Any]:
     path = os.path.join(meta.get("extracted_package_dir", ""), "info", "about.json")
     if not os.path.exists(path):
         return {}
@@ -76,7 +81,7 @@ def _about(meta):
         return json.load(about_file)
 
 
-def _source_urls(meta):
+def _source_urls(meta: dict[str, Any]) -> list[str]:
     path = os.path.join(meta.get("extracted_package_dir", ""), "info", "recipe", "meta.yaml")
     if not os.path.exists(path):
         return []
@@ -92,7 +97,7 @@ def _source_urls(meta):
     return urls
 
 
-def inventory(lib_dir, root):
+def inventory(lib_dir: str, root: str) -> list[Entry]:
     """One entry per bundled file in `lib_dir`, traced to the conda package in `root` that installed it."""
     owners = _conda_owners(root)
     all_metas = list({id(meta): meta for meta, _ in owners.values()}.values())
@@ -101,9 +106,9 @@ def inventory(lib_dir, root):
         path = os.path.join(lib_dir, name)
         if name.startswith(".") or not os.path.isfile(path):
             continue
-        meta, conda_path = owners.get(name, (None, None))
-        entry = {"file": name, "package": None}
-        if meta:
+        entry: Entry = {"file": name, "package": None}
+        if name in owners:
+            meta, conda_path = owners[name]
             about = _about(meta)
             entry.update(
                 package=meta["name"],
@@ -122,7 +127,7 @@ def inventory(lib_dir, root):
     return entries
 
 
-def _gst_plugin_license(root, plugin_path):
+def _gst_plugin_license(root: str, plugin_path: str) -> str | None:
     with tempfile.TemporaryDirectory() as temp:
         env = dict(os.environ, GST_REGISTRY_1_0=os.path.join(temp, "registry.bin"), GST_PLUGIN_SYSTEM_PATH_1_0="")
         output = subprocess.run(
@@ -132,7 +137,7 @@ def _gst_plugin_license(root, plugin_path):
     return match.group(1).strip() if match else None
 
 
-def _load_commands(binary):
+def _load_commands(binary: str) -> list[tuple[str, str]]:
     """(kind, value) for every LC_ID_DYLIB, LC_*LOAD*_DYLIB / LC_REEXPORT_DYLIB and LC_RPATH."""
     output = subprocess.run(["otool", "-l", binary], capture_output=True, text=True, check=True).stdout
     commands, current = [], None
@@ -146,12 +151,12 @@ def _load_commands(binary):
     return commands
 
 
-def _is_macho(path):
+def _is_macho(path: str) -> bool:
     with open(path, "rb") as f:
         return f.read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
 
 
-def check(entries, macos_dir, root):
+def check(entries: list[Entry], macos_dir: str, root: str) -> list[str]:
     """Problems that make the bundle non-distributable; empty if it is fine."""
     lib_dir = os.path.join(macos_dir, "lib")
     bundled = set(os.listdir(lib_dir))
@@ -200,7 +205,7 @@ def check(entries, macos_dir, root):
     return problems
 
 
-def native_notices_html(entries):
+def native_notices_html(entries: list[Entry]) -> str:
     """HTML for the bundled native libraries: table plus each distinct licence text once."""
     texts, rows, by_package = {}, [], {}
     for entry in entries:
@@ -216,7 +221,9 @@ def native_notices_html(entries):
             refs.append(f'<a href="#native-{key}">{html.escape(os.path.basename(path))}</a>')
         links = [f'<a href="{html.escape(u)}">{html.escape(u)}</a>' for u in entry["sources"]]
         if entry["feedstock"]:
-            links.append(f'build recipe and patches: <a href="{html.escape(entry["feedstock"])}">{html.escape(entry["feedstock"])}</a>')
+            links.append(
+                f'build recipe and patches: <a href="{html.escape(entry["feedstock"])}">{html.escape(entry["feedstock"])}</a>'
+            )
         if entry["conda_url"]:
             links.append(f'binary: <a href="{html.escape(entry["conda_url"])}">{html.escape(entry["conda_url"])}</a>')
         rows.append(
@@ -238,10 +245,14 @@ def native_notices_html(entries):
     )
 
 
-def inventory_text(entries):
+def inventory_text(entries: list[Entry]) -> str:
     lines = ["file\tpackage\tversion\tbuild\tlicense\tconda license"]
     for e in entries:
-        lines.append("\t".join([e["file"]] + [str(e.get(k, "")) for k in ("package", "version", "build", "license", "conda_license")]))
+        lines.append(
+            "\t".join(
+                [e["file"]] + [str(e.get(k, "")) for k in ("package", "version", "build", "license", "conda_license")]
+            )
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -259,7 +270,7 @@ MOZJS_LICENCES = [
 ]
 
 
-def embedded_notices(top_dir):
+def embedded_notices(top_dir: str) -> list[tuple[str, str]]:
     """NOTICE files of Apache-2.0 crates (Apache-2.0 section 4(d)) and licences of the C/C++ code
     that SpiderMonkey embeds, which cargo-about cannot see."""
     metadata = json.loads(
@@ -287,11 +298,14 @@ def embedded_notices(top_dir):
     return notices
 
 
-def write_notices(top_dir, resources_dir, entries, mpl_text):
+def write_notices(top_dir: str, resources_dir: str, entries: list[Entry], mpl_text: str) -> None:
     """Generate THIRD-PARTY-NOTICES.html (also served as servo:license / about:license) and LICENSE."""
     rendered = subprocess.run(
         ["cargo", "about", "generate", "--locked", "--offline", "etc/about.hbs"],
-        cwd=top_dir, capture_output=True, text=True, check=True,
+        cwd=top_dir,
+        capture_output=True,
+        text=True,
+        check=True,
         env=dict(os.environ, RAYON_NUM_THREADS="3"),
     ).stdout
     with open(os.path.join(top_dir, "LICENSE-CHROMIUM")) as f:
