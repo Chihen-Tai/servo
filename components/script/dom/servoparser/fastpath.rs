@@ -1,6 +1,7 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+// Portions Copyright 2022 The Chromium Authors. BSD-3-Clause; see LICENSE-CHROMIUM.
 
 //! A fast path for the HTML fragment parsing algorithm (`innerHTML` and friends).
 //!
@@ -10,7 +11,7 @@
 //! > Use of this source code is governed by a BSD-style license that can be
 //! > found in the LICENSE file.
 //!
-//! (BSD-3-Clause, see `THIRD_PARTY.md` of the Ferrate repository.)
+//! (BSD-3-Clause, see `LICENSE-CHROMIUM`.)
 //!
 //! It only accepts markup for which the HTML tree builder would build exactly the nesting the
 //! tags spell out: a small set of tags, every container closed by its own end tag, no nesting

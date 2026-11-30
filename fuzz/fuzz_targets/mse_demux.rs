@@ -1,3 +1,7 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 #![no_main]
 //! Append the input to a fragmented-MP4 or WebM source buffer in chunks (as script does with
 //! appendBuffer), then run the coded frames through the track buffers.

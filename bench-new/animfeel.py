@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Do animations run at the display's rate? A local page with a box moved by requestAnimationFrame (top
 half) and one moved by a CSS animation (bottom half), screen-recorded for 3 s at 60 fps: the share of
 recorded frames in which each box moved (1.0 = every display refresh), the longest still run, and the

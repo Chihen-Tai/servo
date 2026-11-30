@@ -608,7 +608,23 @@ pub(crate) fn local_midnight() -> Option<i64> {
     }
 }
 
-#[cfg(not(unix))]
+/// The start of today in local time, in microseconds since the epoch (an hour off on the day
+/// daylight saving time changes).
+#[cfg(windows)]
+pub(crate) fn local_midnight() -> Option<i64> {
+    // SAFETY: `localtime_s` only reads `now` and writes the `tm` passed to it.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_s(&mut tm, &now) != 0 {
+            return None;
+        }
+        let since_midnight = tm.tm_hour as i64 * 3600 + tm.tm_min as i64 * 60 + tm.tm_sec as i64;
+        Some((now as i64 - since_midnight) * 1_000_000)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn local_midnight() -> Option<i64> {
     None
 }

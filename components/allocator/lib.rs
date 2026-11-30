@@ -72,7 +72,19 @@ pub fn physical_memory() -> Option<u64> {
     (pages > 0 && page_size > 0).then(|| pages as u64 * page_size as u64)
 }
 
-#[cfg(any(windows, target_env = "ohos"))]
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn physical_memory() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `status` is writable and `dwLength` is set as the call requires.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullTotalPhys)
+}
+
+#[cfg(target_env = "ohos")]
 pub fn physical_memory() -> Option<u64> {
     None
 }

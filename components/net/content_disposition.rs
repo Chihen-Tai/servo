@@ -1,6 +1,7 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+// Portions Copyright 2012 The Chromium Authors. BSD-3-Clause; see LICENSE-CHROMIUM.
 
 //! `Content-Disposition` parsing and download file name sanitizing. Dependency-free apart from
 //! `base64` and `percent_encoding`, so that `fuzz/` can build it on its own.
@@ -9,7 +10,7 @@
 // copes with the broken headers found on real servers (unknown types, a missing type, RFC 2047
 // and percent-escaped file names):
 //   Copyright 2012 The Chromium Authors. Use of this source code is governed by a BSD-style
-//   license (BSD-3-Clause) that can be found at https://chromium.googlesource.com/chromium/src/+/main/LICENSE
+//   license (BSD-3-Clause) that can be found in LICENSE-CHROMIUM.
 
 fn is_token(value: &str) -> bool {
     !value.is_empty() &&

@@ -7,6 +7,7 @@
 # option. This file may not be copied, modified, or distributed
 # except according to those terms.
 
+import glob
 import gzip
 import os
 import os.path as path
@@ -291,6 +292,19 @@ class PackageCommands(CommandBase):
                 print("Packaging OpenHarmony exited with return value %d" % e.returncode)
                 return e.returncode
         elif "darwin" in self.target.triple():
+            import plistlib
+
+            import servo.distribution
+            import servo.platform
+
+            gstreamer_root = servo.platform.get().gstreamer_root(self.target)
+            version = subprocess.check_output([binary_path, "--version"]).decode().strip()
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=dir_to_root).decode().strip()
+            built_sha = version.split()[-3].rsplit("-", 1)[-1]
+            if not head.startswith(built_sha):
+                print(f"{binary_path} was built from {built_sha}, but HEAD is {head}. Rebuild before packaging.")
+                return 1
+
             print("Creating Ferrate.app")
             dir_to_dmg = path.join(target_dir, "dmg")
             dir_to_app = path.join(dir_to_dmg, "Ferrate.app")
@@ -301,33 +315,53 @@ class PackageCommands(CommandBase):
 
             print("Copying files")
             copy_packaged_resources(dir_to_root, dir_to_resources)
-            shutil.copy2(
-                path.join(dir_to_root, "ports/servoshell/platform/macos/Info.plist"),
-                path.join(dir_to_app, "Contents", "Info.plist"),
+            # The Linux desktop entry has no use in a macOS bundle.
+            for name in os.listdir(dir_to_resources):
+                if name.endswith(".desktop"):
+                    os.remove(path.join(dir_to_resources, name))
+            info_plist = path.join(dir_to_app, "Contents", "Info.plist")
+            with open(path.join(dir_to_root, "ports/servoshell/platform/macos/Info.plist"), "rb") as f:
+                info = plistlib.load(f)
+            info["CFBundleVersion"] = (
+                subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=dir_to_root).decode().strip()
             )
+            info["CFBundleGetInfoString"] = version.removeprefix("Version: ")
+            with open(info_plist, "wb") as f:
+                plistlib.dump(info, f)
 
             content_dir = path.join(dir_to_app, "Contents", "MacOS")
             lib_dir = path.join(content_dir, "lib")
             os.makedirs(lib_dir)
             shutil.copy2(binary_path, content_dir)
 
-            print("Packaging GStreamer...")
+            print(f"Packaging GStreamer from {gstreamer_root}...")
             dmg_binary = path.join(content_dir, "servoshell")
             servo.gstreamer.package_gstreamer_dylibs(dmg_binary, lib_dir, self.target)
+            # The packaging marker is not code; codesign rejects it inside Contents/MacOS.
+            for marker in glob.glob(path.join(lib_dir, ".gstreamer-*")):
+                os.remove(marker)
             # Local symbols are only needed for debugging; strip them from the shipped binary
-            # (about 38 MB). strip re-signs the binary ad hoc.
+            # (about 38 MB).
             subprocess.check_call(["strip", "-x", dmg_binary])
 
-            print("Adding version to Credits.rtf")
-            version_command = [binary_path, "--version"]
-            p = subprocess.Popen(
-                version_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True
-            )
-            version, stderr = p.communicate()
-            if p.returncode != 0:
-                raise Exception("Error occurred when getting Servo version: " + stderr)
-            version = "Nightly version: " + version
+            # Distribution checks run on every package (ADR-0047): no GPL, non-free or untraceable
+            # library, and nothing loaded from outside the bundle.
+            print("Checking bundled libraries")
+            entries = servo.distribution.inventory(lib_dir, gstreamer_root)
+            with open(path.join(target_dir, "bundled-libraries.tsv"), "w") as f:
+                f.write(servo.distribution.inventory_text(entries))
+            problems = servo.distribution.check(entries, content_dir, gstreamer_root)
+            if problems:
+                print("The package is not distributable:\n  " + "\n  ".join(problems))
+                print("Package from the LGPL-only env: conda activate ferrate-dist (see ADR-0047)")
+                return 1
 
+            print("Writing licences and third-party notices")
+            with open(path.join(dir_to_root, "LICENSE")) as f:
+                mpl_text = f.read()
+            servo.distribution.write_notices(dir_to_root, dir_to_resources, entries, mpl_text)
+
+            print("Writing Credits.rtf")
             import mako.template
 
             template_path = path.join(dir_to_resources, "Credits.rtf.mako")
@@ -335,11 +369,36 @@ class PackageCommands(CommandBase):
             with open(template_path) as template_file:
                 template = mako.template.Template(template_file.read())
                 with open(credits_path, "w") as credits_file:
-                    credits_file.write(template.render(version=version))
+                    credits_file.write(template.render(version=version.removeprefix("Version: ")))
             delete(template_path)
+
+            # Sign inside out: every library, then the executable and bundle with the hardened
+            # runtime. Ad hoc ("-") unless FERRATE_CODESIGN_IDENTITY names a Developer ID.
+            identity = os.environ.get("FERRATE_CODESIGN_IDENTITY", "-")
+            print(f"Signing with identity {identity!r}")
+            sign = ["codesign", "--force", "--sign", identity]
+            if identity != "-":
+                sign.append("--timestamp")
+            for name in sorted(os.listdir(lib_dir)):
+                if not name.startswith("."):
+                    subprocess.check_call(sign + [path.join(lib_dir, name)])
+            entitlements = path.join(dir_to_root, "support", "macos", "Ferrate.entitlements")
+            if identity == "-":
+                # Ad hoc signatures carry no Team ID, so the hardened runtime's library validation
+                # would refuse every bundled dylib. A Developer ID signature does not need this.
+                with open(entitlements, "rb") as f:
+                    adhoc_entitlements = plistlib.load(f)
+                adhoc_entitlements["com.apple.security.cs.disable-library-validation"] = True
+                entitlements = path.join(target_dir, "adhoc.entitlements")
+                with open(entitlements, "wb") as f:
+                    plistlib.dump(adhoc_entitlements, f)
+            subprocess.check_call(sign + ["--options", "runtime", "--entitlements", entitlements, dir_to_app])
+            subprocess.check_call(["codesign", "--verify", "--deep", "--strict", "--verbose=2", dir_to_app])
 
             print("Creating dmg")
             os.symlink("/Applications", path.join(dir_to_dmg, "Applications"))
+            shutil.copy2(path.join(dir_to_resources, "THIRD-PARTY-NOTICES.html"), dir_to_dmg)
+            shutil.copy2(path.join(dir_to_resources, "LICENSE"), path.join(dir_to_dmg, "LICENSE.txt"))
             dmg_path = path.join(target_dir, "ferrate.dmg")
 
             if path.exists(dmg_path):
@@ -409,7 +468,7 @@ class PackageCommands(CommandBase):
                 print("WiX build exited with return value %d" % e.returncode)
                 return e.returncode
             dir_to_installer = path.join(dir_to_msi, "Installer.msi")
-            print("Packaged Servo into " + dir_to_installer)
+            print("Packaged Ferrate into " + dir_to_installer)
 
             # Register the WiX extension used by the bundle below. The extension is fetched
             # from NuGet and cached under %USERPROFILE%\.wix\extensions. Pin the version to
@@ -434,10 +493,10 @@ class PackageCommands(CommandBase):
                 )
                 return result.returncode
 
-            # Generate bundle with Servo installer.
+            # Generate bundle with Ferrate installer; WiX names it after the .wxs file.
             print("Creating bundle")
-            shutil.copy(path.join(dir_to_root, "support", "windows", "ServoShell.wxs"), dir_to_msi)
-            bundle_wxs_path = path.join(dir_to_msi, "ServoShell.wxs")
+            bundle_wxs_path = path.join(dir_to_msi, "FerrateSetup.wxs")
+            shutil.copy(path.join(dir_to_root, "support", "windows", "ServoShell.wxs"), bundle_wxs_path)
             try:
                 with cd(dir_to_msi):
                     subprocess.check_call(
@@ -454,12 +513,12 @@ class PackageCommands(CommandBase):
             except subprocess.CalledProcessError as e:
                 print("WiX build exited with return value %d" % e.returncode)
                 return e.returncode
-            print("Packaged Servo into " + path.join(dir_to_msi, "ServoShell.exe"))
+            print("Packaged Ferrate into " + path.join(dir_to_msi, "FerrateSetup.exe"))
 
             print("Creating ZIP")
-            zip_path = path.join(dir_to_msi, "ServoShell.zip")
-            archive_deterministically(dir_to_temp, zip_path, prepend_path="servo/")
-            print("Packaged Servo into " + zip_path)
+            zip_path = path.join(dir_to_msi, "Ferrate.zip")
+            archive_deterministically(dir_to_temp, zip_path, prepend_path="ferrate/")
+            print("Packaged Ferrate into " + zip_path)
 
             print("Cleaning up")
             delete(dir_to_temp)
@@ -477,13 +536,13 @@ class PackageCommands(CommandBase):
             shutil.copy(binary_path, dir_to_temp)
 
             print("Creating tarball")
-            tar_path = path.join(target_dir, "servo-tech-demo.tar.gz")
+            tar_path = path.join(target_dir, "ferrate.tar.gz")
 
-            archive_deterministically(dir_to_temp, tar_path, prepend_path="servo/")
+            archive_deterministically(dir_to_temp, tar_path, prepend_path="ferrate/")
 
             print("Cleaning up")
             delete(dir_to_temp)
-            print("Packaged Servo into " + tar_path)
+            print("Packaged Ferrate into " + tar_path)
 
     @Command("install", description="Install Servo (currently, Android and Windows only)", category="package")
     @CommandArgument("--android", action="store_true", help="Install on Android")
@@ -531,8 +590,9 @@ class PackageCommands(CommandBase):
             hdc_path = path.join(env["OHOS_SDK_NATIVE"], "../", "toolchains", "hdc")
             exec_command = [hdc_path, "install", "-r", pkg_path]
         elif is_windows():
-            pkg_path = path.join(path.dirname(binary_path), "msi", "Servo.msi")
-            exec_command = ["msiexec", "/i", pkg_path]
+            # The bundle runs the MSI it contains (packaging deletes the bare Installer.msi).
+            pkg_path = path.join(path.dirname(binary_path), "msi", "FerrateSetup.exe")
+            exec_command = [pkg_path]
         else:
             print("install command not supported for the current target")
             return 1

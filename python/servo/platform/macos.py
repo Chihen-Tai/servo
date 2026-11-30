@@ -26,7 +26,9 @@ GSTREAMER_ROOT = "/Library/Frameworks/GStreamer.framework/Versions/1.0"
 
 
 def _conda_gstreamer_root() -> Optional[str]:
-    prefix = os.environ.get("CONDA_PREFIX")
+    # FERRATE_GSTREAMER_ROOT selects another conda env, e.g. the LGPL-only `ferrate-dist` that
+    # distributable packages are made from (ADR-0047).
+    prefix = os.environ.get("FERRATE_GSTREAMER_ROOT") or os.environ.get("CONDA_PREFIX")
     if prefix and os.path.exists(os.path.join(prefix, "lib", "pkgconfig", "gstreamer-1.0.pc")):
         return prefix
     return None

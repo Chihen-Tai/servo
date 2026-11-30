@@ -1,3 +1,13 @@
+# Ferrate's fork of Servo
+
+This is the Servo fork used by [Ferrate](https://github.com/Chihen-Tai/ferrate), an experimental desktop
+browser. Ferrate's work is on the `ferrate` branch, on top of servo/servo `main` at `2c70a27b1`
+(tag `upstream-base`); `main` tracks upstream unchanged. Check this repository out as `servo/` inside
+the Ferrate repository: the build uses `../third_party/surfman` from there. Build instructions, design
+decisions and third-party notices (THIRD_PARTY.md) are in the Ferrate repository. Ferrate is not
+affiliated with or endorsed by the Servo project; for Servo itself see https://github.com/servo/servo.
+The original Servo README follows.
+
 # The Servo Parallel Browser Engine Project
 
 Servo is a prototype web browser engine written in the

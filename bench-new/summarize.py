@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Markdown tables from bench-new/jank.py results: `summarize.py a.json [b.json ...] [--label browser=name]`.
 Each result file may hold several browsers; `--as name` relabels every Ferrate row of the following
 files (for A/B binaries). Medians over repetitions."""

@@ -1,6 +1,8 @@
 <html>
 
 <head>
+    <meta charset="utf-8">
+    <title>Ferrate licences</title>
     <style>
         @media (prefers-color-scheme: dark) {
             body {
@@ -27,6 +29,17 @@
         .license-used-by {
             margin-top: -10px;
         }
+        table {
+            border-collapse: collapse;
+            font-size: 0.85em;
+        }
+        td, th {
+            border: 1px solid #888;
+            padding: 4px;
+            text-align: left;
+            vertical-align: top;
+            overflow-wrap: anywhere;
+        }
         .license-text {
             max-height: 200px;
             overflow-y: scroll;
@@ -38,14 +51,11 @@
 <body>
     <main class="container">
         <div class="intro">
-            <h1>Third Party Licenses</h1>
-            <p>
-                This binary has been made available by the <a href="https://servo.org/">Servo Project</a>
-                under the terms of the <a href="https://www.mozilla.org/en-US/MPL/2.0/">Mozilla Public License Version 2.0 (MPL)</a>.
-                The source code of the Servo Project is licensed under MPL. The remaining third party components
-                are licensed by one or more of the enumerated free software licenses.
-            </p>
+            <h1>Ferrate: licences and third-party notices</h1>
         </div>
+        <!-- ferrate:notices -->
+        <h2>Rust crates</h2>
+        <p>Ferrate is compiled from the Rust crates below, each under the licence shown.</p>
 
         <ul class="licenses-overview">
             <li><a href="#FTL">FTL</a></li>

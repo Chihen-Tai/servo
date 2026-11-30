@@ -54,6 +54,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             let mut res = winresource::WindowsResource::new();
             res.set_icon("../../resources/ferrate.ico");
             res.set_manifest_file("platform/windows/servoshell.exe.manifest");
+            println!("cargo:rerun-if-changed=../../resources/ferrate.ico");
+            println!("cargo:rerun-if-changed=platform/windows/servoshell.exe.manifest");
+            println!("cargo:rerun-if-changed=Cargo.toml");
             res.compile().unwrap();
         }
         #[cfg(not(windows))]
@@ -70,6 +73,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("cargo:rustc-link-search=native={}", out.display());
     }
 
+    // Restamp the version whenever HEAD moves (commit, merge, checkout), not only when this
+    // package's own files change.
+    if let Ok(output) = Command::new("git")
+        .args(["rev-parse", "--git-path", "logs/HEAD"])
+        .output() &&
+        output.status.success()
+    {
+        println!(
+            "cargo:rerun-if-changed={}",
+            String::from_utf8_lossy(&output.stdout).trim()
+        );
+    }
     match git_sha() {
         Ok(hash) => println!("cargo:rustc-env=GIT_SHA={}", hash),
         Err(error) => {

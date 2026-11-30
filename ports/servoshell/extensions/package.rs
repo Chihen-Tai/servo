@@ -1,6 +1,7 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+// Portions Copyright 2017 The Chromium Authors. BSD-3-Clause; see LICENSE-CHROMIUM.
 
 // Parts of the parsed data are only read by tests and future APIs.
 #![allow(dead_code)]
@@ -621,7 +622,11 @@ mod tests {
         // sha256("") = e3b0c442...: e->o, 3->d, b->l, 0->a
         assert!(id_from_bytes(b"").starts_with("odlameec"));
         let p = PathBuf::from("/nonexistent/ferrate/ext");
-        assert_eq!(id_from_path(&p), id_from_bytes(b"/nonexistent/ferrate/ext"));
+        let abs = std::path::absolute(&p).unwrap();
+        assert_eq!(
+            id_from_path(&p),
+            id_from_bytes(abs.as_os_str().as_encoded_bytes())
+        );
     }
 
     #[test]
