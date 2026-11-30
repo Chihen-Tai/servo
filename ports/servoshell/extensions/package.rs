@@ -622,7 +622,11 @@ mod tests {
         // sha256("") = e3b0c442...: e->o, 3->d, b->l, 0->a
         assert!(id_from_bytes(b"").starts_with("odlameec"));
         let p = PathBuf::from("/nonexistent/ferrate/ext");
-        assert_eq!(id_from_path(&p), id_from_bytes(b"/nonexistent/ferrate/ext"));
+        let abs = std::path::absolute(&p).unwrap();
+        assert_eq!(
+            id_from_path(&p),
+            id_from_bytes(abs.as_os_str().as_encoded_bytes())
+        );
     }
 
     #[test]

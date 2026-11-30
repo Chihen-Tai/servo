@@ -29,6 +29,11 @@ jobs:
             mv ../third_party/surfman-0.14.0 ../third_party/surfman
           fi
       - uses: ./.github/actions/setup-python
+      # `mach bootstrap` builds the newest cargo-binstall from source, which can need a newer
+      # rustc than rust-toolchain.toml pins. A prebuilt one on PATH makes bootstrap skip that.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
       - name: Bootstrap
         run: ./mach bootstrap --yes --skip-lints
       - name: Build
