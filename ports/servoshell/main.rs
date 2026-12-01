@@ -36,6 +36,10 @@ fn main() {
     unsafe {
         isolate_bundled_gstreamer();
     }
+    // SAFETY: this is the first thing `main` does; no other thread exists yet.
+    unsafe {
+        use_playbin3();
+    }
     cfg_if::cfg_if! {
         if #[cfg(not(any(target_os = "android", target_env = "ohos")))] {
             servoshell::main()
@@ -80,6 +84,20 @@ unsafe fn isolate_bundled_gstreamer() {
                 std::path::Path::new(&home)
                     .join("Library/Caches/org.ferrate.Ferrate/gstreamer-registry.bin"),
             );
+        }
+    }
+}
+
+/// The Media Source Extensions source (`mse_source.rs`) expects playbin3 and decodebin3.
+/// GstPlay uses playbin3 by default from GStreamer 1.24 on, but older versions, such as the
+/// 1.22 that `mach bootstrap` installs on Windows, use playbin2 unless
+/// `GST_PLAY_USE_PLAYBIN3` is set. With playbin2 every MSE stream fails with "not-linked",
+/// so YouTube does not play. Ask for playbin3 everywhere, unless the user chose otherwise.
+unsafe fn use_playbin3() {
+    if std::env::var_os("GST_PLAY_USE_PLAYBIN3").is_none() {
+        // SAFETY: the caller guarantees no other thread exists.
+        unsafe {
+            std::env::set_var("GST_PLAY_USE_PLAYBIN3", "1");
         }
     }
 }
